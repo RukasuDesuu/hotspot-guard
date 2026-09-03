@@ -1,5 +1,7 @@
 # Twin Trafo — Digital Twin de Transformador de Potência
 
+[![CI](https://github.com/RukasuDesuu/hotspot-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/RukasuDesuu/hotspot-guard/actions/workflows/ci.yml)
+
 Digital twin de um transformador de potência de distribuição (classe ONAN),
 rodando em paralelo a uma planta térmica simulada num ESP32 (Wokwi), com
 detecção de falhas incipientes via CUSUM sobre o resíduo térmico e estimativa
