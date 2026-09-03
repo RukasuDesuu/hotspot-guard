@@ -1,0 +1,262 @@
+---
+title: Plano de Execução — Digital Twin de Transformador
+projeto: spec-twin-transformador.md v0.1
+versão: 0.1
+formato: WBS + decisões técnicas + gates
+---
+
+# 0. Como ler este documento
+
+Este plano opera sobre a spec do sistema (`spec-twin-transformador.md`). Aqui está **como construir**, não o que construir. Cada fase termina com um *gate*: critério objetivo que precisa passar antes de abrir a próxima. Se um gate não passa, corrige na fase atual — não empilha débito técnico pra frente.
+
+# 1. Decisões técnicas globais (lock-in antes da fase 1)
+
+| Decisão               | Escolha                              | Justificativa                                                         |
+|-----------------------|--------------------------------------|-----------------------------------------------------------------------|
+| Framework ESP32       | Arduino-ESP32                        | Wokwi suporta bem; ciclo de build rápido; libs HTTP/JSON prontas      |
+| Build system firmware | PlatformIO                           | Reprodutível, lock de versões, integra com Wokwi CLI                  |
+| Integração numérica MCU | RK4 passo fixo (dt = 1 s)          | Determinístico, sem alocação dinâmica, cabe em stack pequeno          |
+| Integração backend    | `scipy.integrate.solve_ivp` (LSODA)  | Rigidez do sistema (τ_o >> τ_w) exige stiff solver                    |
+| Transporte planta→twin| HTTP POST JSON                       | Simples, debugável, latência aceitável (twin não está no laço)        |
+| Backend               | FastAPI + uvicorn (Python 3.11+)     | Async, tipagem forte, OpenAPI grátis                                  |
+| Serialização          | Pydantic v2                          | Validação no boundary, contratos versionados                          |
+| Persistência log      | SQLite (arquivo único) + Parquet dump| Zero-config; Parquet pra análise offline                              |
+| Time-series (opc.)    | InfluxDB 2.x via docker-compose      | Só liga se quiser Grafana                                             |
+| Otimização (ident.)   | `scipy.optimize.least_squares` (TRF) | Robusto a mal-condicionamento, aceita bounds                          |
+| Detecção              | CUSUM bilateral (Page)               | Ótimo pra detecção rápida de mudança em média; parâmetros conhecidos  |
+| Propagação incerteza  | Monte Carlo (N=500) cacheado         | Simples, sem linearização; roda 1x pós-identificação                  |
+| Testes                | pytest + hypothesis                  | Fuzzing pra ruído; snapshot pra regressão de curvas                   |
+| CI                    | GitHub Actions                       | Grátis; matriz Python + build PlatformIO                              |
+| Dashboard local       | HTML estático + Chart.js via CDN     | Sem framework, servido do próprio ESP32 em <20 KB                     |
+
+**Convenção de unidades:** SI em todo o código (Kelvin internamente, converter só na UI). Tempo em segundos, temperatura em K, corrente normalizada K = I/I_r.
+
+# 2. Estrutura do repositório
+
+```
+twin-trafo/
+├── firmware/                  # PlatformIO project
+│   ├── platformio.ini
+│   ├── src/
+│   │   ├── main.cpp
+│   │   ├── plant.{h,cpp}      # EDO da planta + RK4
+│   │   ├── load_profile.h     # curva embarcada (PROGMEM)
+│   │   ├── twin_client.{h,cpp}# HTTP + retry + buffer
+│   │   ├── fault_inject.{h,cpp}
+│   │   └── dashboard.{h,cpp}  # HTTP server + HTML
+│   └── test/                  # unity tests offline
+├── backend/                   # FastAPI
+│   ├── pyproject.toml
+│   ├── src/twin/
+│   │   ├── api.py             # endpoints
+│   │   ├── model.py           # EDO IEC (Python)
+│   │   ├── identify.py        # LS + IC
+│   │   ├── detect.py          # CUSUM + classificação
+│   │   ├── life.py            # Arrhenius/Montsinger
+│   │   └── storage.py         # SQLite
+│   └── tests/
+├── wokwi/
+│   ├── diagram.json
+│   └── wokwi.toml
+├── suite/                     # suíte de testes de sistema
+│   ├── scenarios/             # F-001…F-005, N-001 (YAML)
+│   ├── run_suite.py
+│   └── report_gen.py
+├── docker-compose.yml         # InfluxDB + Grafana (opcional)
+├── .github/workflows/
+│   └── ci.yml
+└── docs/
+    ├── spec-twin-transformador.md
+    └── plano-twin-transformador.md   # este arquivo
+```
+
+# 3. WBS por fase
+
+Cada tarefa tem: entrada (o que precisa existir antes), saída (o que produz), DoD, estimativa em horas focadas.
+
+---
+
+## Fase 0 — Fundação (12 h)
+
+| ID    | Tarefa                                            | h  | DoD                                                    |
+|-------|---------------------------------------------------|----|--------------------------------------------------------|
+| 0.1   | Repo + estrutura de pastas + README stub          | 1  | `tree` bate com seção 2                                |
+| 0.2   | PlatformIO project que builda hello-world no Wokwi| 2  | `pio run` verde; LED pisca no diagrama                 |
+| 0.3   | FastAPI skeleton com `/health` + Pydantic         | 2  | `uvicorn` sobe; `GET /health` retorna 200              |
+| 0.4   | docker-compose (InfluxDB + Grafana), opcional     | 2  | `docker compose up` sobe os dois; healthchecks OK      |
+| 0.5   | GitHub Actions: lint + build firmware + pytest    | 3  | Push dispara pipeline; badge verde no README           |
+| 0.6   | Diagrama Wokwi inicial (ESP32 + 4 LEDs + OLED)    | 2  | Simula sem erros; LEDs endereçáveis por GPIO           |
+
+**Gate 0 → 1:** CI verde end-to-end num commit trivial.
+
+---
+
+## Fase 1 — Planta simulada + link (16 h)
+
+| ID    | Tarefa                                                    | h  | DoD                                             |
+|-------|-----------------------------------------------------------|----|-------------------------------------------------|
+| 1.1   | `plant.cpp`: EDO IEC + RK4 dt=1s, tempo comprimido 60×    | 4  | Rodar 24 h sim em 24 min; θ_o estabiliza sob K constante |
+| 1.2   | Perfil de carga embarcado em PROGMEM (1440 pts / 24 h)    | 2  | Interpolação linear entre pontos; wrap diário   |
+| 1.3   | Ruído gaussiano + bias configurável nos "sensores"        | 1  | Distribuição verificável em log offline         |
+| 1.4   | `twin_client.cpp`: POST JSON, timeout 500 ms, retry 3×    | 3  | ArduinoJson + HTTPClient; sem alloc em runtime  |
+| 1.5   | Buffer circular offline (300 amostras)                    | 2  | Drop WiFi 60 s, envia backlog ao voltar         |
+| 1.6   | Endpoint `/twin/step` (ecoa entrada, sem lógica ainda)    | 1  | Contrato Pydantic valida request/response       |
+| 1.7   | Teste de integração: 3600 amostras sem perda              | 3  | 0 drops; drift temporal < 1 %                   |
+
+**Gate 1 → 2:**
+- Round-trip mediano < 200 ms.
+- 3600 amostras consecutivas sem perda.
+- Log Parquet gerado no backend com todas as amostras.
+
+---
+
+## Fase 2 — Twin nominal (14 h)
+
+| ID    | Tarefa                                                    | h  | DoD                                              |
+|-------|-----------------------------------------------------------|----|--------------------------------------------------|
+| 2.1   | `model.py`: EDO IEC vetorizada, `solve_ivp` LSODA         | 3  | Reproduz curva analítica pra K constante ±0.01 K |
+| 2.2   | Estado do twin persistente por `session_id`               | 2  | Reboot backend: retomar via SQLite               |
+| 2.3   | Cálculo de resíduo (θ_oil, θ_hs) na resposta              | 1  | Campo `residual_*` populado                      |
+| 2.4   | Cálculo de vida útil por integração de V(θ_h)             | 2  | Sob carga nominal 24 h, L ≈ 24 h                 |
+| 2.5   | Rota `/twin/state` (params, IC placeholder, vida)         | 1  | JSON estável                                     |
+| 2.6   | Teste: planta==twin (params iguais) → resíduo < 3σ_ruído  | 3  | pytest passa 100 runs com seeds diferentes      |
+| 2.7   | Painel HTML embarcado v0 (2 curvas + resíduo)             | 2  | Atualiza a cada 2 s via fetch; sem framework     |
+
+**Gate 2 → 3:** Com params nominais, resíduo tem média |μ| < 0.1 K e σ compatível com ruído injetado (teste de Kolmogorov-Smirnov, p > 0.05).
+
+---
+
+## Fase 3 — Identificação com incerteza (18 h)
+
+| ID    | Tarefa                                                       | h  | DoD                                              |
+|-------|--------------------------------------------------------------|----|--------------------------------------------------|
+| 3.1   | Gerador de sinal de ensaio: degrau + PRBS ±0.15 sobreposto   | 3  | Escrita direta no perfil ativo do ESP32          |
+| 3.2   | `identify.py`: LS não-linear sobre {τ_o, τ_w, Δθ_or, Δθ_hr} | 5  | Convergência < 30 s pra 6 h de dados             |
+| 3.3   | Bounds físicos + valores iniciais de placa                   | 1  | Rejeita ótimos absurdos                          |
+| 3.4   | Matriz de covariância via `J^T J` no ótimo, IC 95 %          | 3  | IC coerente em Monte Carlo com ground-truth      |
+| 3.5   | Rota `/twin/identify` orquestrando ensaio + fit              | 2  | Uma chamada → JSON com params, IC, resíduo RMS   |
+| 3.6   | Critério de aceitação (±10 % vs placa) + estado do twin      | 1  | Twin marca-se como `qualified` ou `rejected`     |
+| 3.7   | Teste: planta com params off-nominal → recuperar dentro IC   | 3  | 20 seeds, taxa de recuperação ≥ 95 %             |
+
+**Gate 3 → 4:**
+- Planta sintética com params conhecidos: recuperação dentro de IC 95 % em ≥ 95 % das runs.
+- Condicionamento de `J^T J` < 10⁸ (senão o ensaio precisa mais excitação).
+
+---
+
+## Fase 4 — Detecção e diagnóstico (16 h)
+
+| ID    | Tarefa                                                       | h  | DoD                                              |
+|-------|--------------------------------------------------------------|----|--------------------------------------------------|
+| 4.1   | Monte Carlo (N=500) → banda de incerteza no resíduo, cache   | 3  | Cache invalidado ao re-identificar               |
+| 4.2   | `detect.py`: CUSUM bilateral, params (k=0.5, h=5.0) config   | 3  | Testes unitários com sequências canônicas Page  |
+| 4.3   | Máquina de estados de alarme (none/warning/critical)         | 2  | Histerese pra evitar chattering                  |
+| 4.4   | Classificação heurística de hipótese de falha                | 3  | Árvore de decisão simples; ≥ 80 % de acerto      |
+| 4.5   | Endpoint POST `/fault/inject` no ESP32 (local, autenticado)  | 2  | Whitelist de tipos; log de ativação              |
+| 4.6   | Painel: overlay do CUSUM + banda + hipótese ativa            | 3  | Alarme muda cor do card em < 2 s da detecção     |
+
+**Gate 4 → 5:** Injetar F-001 (ventilador queimado) manualmente e observar: alarme `warning` < 30 min sim, `critical` < 45 min sim, hipótese classificada corretamente.
+
+---
+
+## Fase 5 — Suíte de testes automatizada (14 h)
+
+| ID    | Tarefa                                                       | h  | DoD                                              |
+|-------|--------------------------------------------------------------|----|--------------------------------------------------|
+| 5.1   | Cenários F-001…F-005, N-001 em YAML (params + timeline)      | 2  | Schema validado por Pydantic                     |
+| 5.2   | `run_suite.py`: orquestra ESP32 (via API `/fault/inject`)    | 3  | Run headless, log estruturado, exit code útil    |
+| 5.3   | Métricas: atraso de detecção, TPR, FPR, curva ROC            | 3  | Salva CSV + plots PNG                            |
+| 5.4   | pytest + hypothesis: fuzzing de σ_ruído em N-001             | 3  | 100 seeds, FPR < 1/mês simulado                  |
+| 5.5   | Integração no CI (job separado, roda em nightly)             | 3  | Badge de saúde da suíte no README                |
+
+**Gate 5 → 6:** Suíte completa verde em ambiente limpo; ROC AUC > 0.95 para F-001..F-004.
+
+---
+
+## Fase 6 — Entrega (12 h)
+
+| ID    | Tarefa                                                       | h  | DoD                                              |
+|-------|--------------------------------------------------------------|----|--------------------------------------------------|
+| 6.1   | `report_gen.py`: relatório PDF (weasyprint) por run          | 4  | Params + IC + testes + ROC + vida + commit hash  |
+| 6.2   | Dashboards Grafana provisionados via JSON                    | 3  | `docker compose up` já sobe com painéis prontos  |
+| 6.3   | README completo: setup < 10 min do zero                      | 2  | Testado em VM limpa                              |
+| 6.4   | Vídeo demo 3 min (screencast Wokwi + painel)                 | 2  | Upload; link no README                           |
+| 6.5   | Tag `v1.0.0` + release notes                                 | 1  | GitHub release com artefatos                     |
+
+**Gate 6 → done:** Avaliador externo clona o repo, roda `make demo`, vê a suíte verde em < 15 min.
+
+---
+
+**Total estimado:** ~102 h focadas ≈ 6 semanas a 17 h/sem.
+
+# 4. Dependências entre fases
+
+```
+[F0] ── [F1] ── [F2] ── [F3] ── [F4] ── [F5] ── [F6]
+                  │       │
+                  └──── [F4] (detecção independe da qualidade da identificação;
+                              mas classificação heurística precisa da banda)
+```
+
+Paralelizável se houver mais de uma pessoa: F5.1 (YAML dos cenários) e F6.1 (relatório) podem começar durante F4.
+
+# 5. Riscos técnicos mapeados
+
+| Risco                                              | Prob | Impacto | Mitigação                                                   | Fase de detecção |
+|----------------------------------------------------|------|---------|-------------------------------------------------------------|------------------|
+| RK4 no ESP32 diverge com dt=1 s (rigidez)          | Baixa| Alto    | Verificar autovalor mais rápido; se |λ_max·dt|>2, reduzir dt| F1               |
+| `J^T J` mal-condicionado (parâmetros correlatos)   | Média| Médio   | PRBS + degrau; fixar R,x,y; verificar cond() no gate 3      | F3               |
+| Latência HTTP prejudicando controle                | Baixa| Baixo   | Twin não está no laço; controle é local no ESP32            | F1               |
+| Falso alarme alto em F-003 (envelhecimento lento)  | Alta | Médio   | Janela adaptativa no CUSUM; k menor pra deriva lenta        | F5               |
+| Wokwi não roda backend local (CORS/rede)           | Média| Alto    | Wokwi gateway + túnel (ngrok) ou rodar backend público      | F1               |
+| Perfil de carga não excita τ_o (só regime perm.)   | Média| Alto    | Ensaio dedicado 3.1 tem degrau grande + PRBS de baixa freq. | F3               |
+| Divergência de "clock" ESP32 vs backend            | Baixa| Baixo   | ESP32 é fonte de verdade do tempo; backend usa `t` da msg   | F2               |
+
+# 6. Ambientes e reprodutibilidade
+
+- **Dev local:** Python 3.11+, uv (ou poetry), PlatformIO Core, Wokwi CLI, Docker.
+- **Simulação:** Wokwi via CLI headless nos testes (`wokwi-cli run --scenario ...`).
+- **CI:** matriz {Python 3.11, 3.12} × {ubuntu-latest}. Cache de venv e PlatformIO.
+- **Versões locked:** `pyproject.toml` com `>=` mas `uv.lock`/`poetry.lock` commitado. `platformio.ini` com `platform = espressif32@^6.5.0`.
+- **Seeds:** todos os testes com ruído usam `np.random.default_rng(seed)` explícito.
+
+# 7. Definição de pronto (global)
+
+Qualquer entregável só é considerado pronto se:
+
+1. Código passa lint (`ruff` + `clang-format`) e type-check (`mypy --strict` no backend).
+2. Cobertura de testes ≥ 80 % nas linhas novas.
+3. Docstring/comentário explica **por que**, não o quê.
+4. CI verde no PR.
+5. Mudança em contrato de API bump de versão + entrada no CHANGELOG.
+6. Nenhum `TODO` ou `FIXME` sem issue vinculada.
+
+# 8. Instrumentação mínima desde a fase 1
+
+- Log estruturado JSON (nível INFO no happy path, DEBUG só com flag).
+- Métricas: contadores de requests, histograma de latência, gauge de resíduo atual, gauge de vida acumulada.
+- Endpoint `/metrics` em formato Prometheus (10 linhas com `prometheus-client`).
+- Se algo quebra e não tem log/metric, adicionar **antes** de consertar.
+
+# 9. Anti-escopo (não fazer na V1)
+
+- Autenticação/autorização além do `/fault/inject` local.
+- Multi-tenancy no backend.
+- UI web bonita (framework, componentes, tema): HTML cru resolve.
+- Otimização prematura de latência abaixo de 100 ms.
+- Modelagem eletromagnética, harmônicos, correntes de inrush.
+- Deploy em cloud gerenciada (roda local + docker basta).
+
+# 10. Próximo passo imediato
+
+Fechar Fase 0. Concretamente:
+
+1. `git init twin-trafo && cd twin-trafo`
+2. Criar `firmware/`, `backend/`, `wokwi/` conforme seção 2.
+3. `pio project init --board esp32dev` dentro de `firmware/`.
+4. `uv init` (ou `poetry init`) dentro de `backend/`.
+5. Commit inicial com README stub + `.gitignore` (Python + PlatformIO + macOS + IDE).
+6. Diagrama Wokwi mínimo: ESP32 + 4 LEDs + OLED SSD1306.
+7. GitHub Actions: workflow com `pio check`, `pio run`, `pytest`.
+
+Quando o CI ficar verde nesse commit inicial, abre-se a Fase 1.

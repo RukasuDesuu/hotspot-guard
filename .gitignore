@@ -1,0 +1,37 @@
+# --- Python / backend ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.db
+*.sqlite3
+*.parquet
+.coverage
+htmlcov/
+
+# --- PlatformIO / firmware ---
+firmware/.pio/
+firmware/.vscode/
+firmware/**/compile_commands.json
+
+# --- Wokwi ---
+wokwi/.wokwi/
+
+# --- Docker / data volumes ---
+influxdb-data/
+grafana-data/
+
+# --- macOS ---
+.DS_Store
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+
+# --- Reports / build artifacts ---
+suite/reports/
+*.pdf

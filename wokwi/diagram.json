@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "author": "twin-trafo",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "wokwi-esp32-devkit-v1",
+      "id": "esp",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-ssd1306",
+      "id": "oled1",
+      "top": -60,
+      "left": 160,
+      "attrs": { "i2cAddress": "0x3c" }
+    },
+    { "type": "wokwi-led", "id": "led1", "top": 120, "left": 220, "attrs": { "color": "red", "label": "alarm" } },
+    { "type": "wokwi-led", "id": "led2", "top": 120, "left": 260, "attrs": { "color": "yellow", "label": "warning" } },
+    { "type": "wokwi-led", "id": "led3", "top": 120, "left": 300, "attrs": { "color": "green", "label": "ok" } },
+    { "type": "wokwi-led", "id": "led4", "top": 120, "left": 340, "attrs": { "color": "blue", "label": "link" } },
+    { "type": "wokwi-resistor", "id": "r1", "top": 160, "left": 218, "rotate": 90, "attrs": { "value": "220" } },
+    { "type": "wokwi-resistor", "id": "r2", "top": 160, "left": 258, "rotate": 90, "attrs": { "value": "220" } },
+    { "type": "wokwi-resistor", "id": "r3", "top": 160, "left": 298, "rotate": 90, "attrs": { "value": "220" } },
+    { "type": "wokwi-resistor", "id": "r4", "top": 160, "left": 338, "rotate": 90, "attrs": { "value": "220" } }
+  ],
+  "connections": [
+    [ "esp:TX0", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX0", "$serialMonitor:TX", "", [] ],
+
+    [ "esp:D21", "oled1:SDA", "green", [] ],
+    [ "esp:D22", "oled1:SCL", "yellow", [] ],
+    [ "esp:3V3", "oled1:VCC", "red", [] ],
+    [ "esp:GND.1", "oled1:GND", "black", [] ],
+
+    [ "esp:D2", "led1:A", "red", [] ],
+    [ "led1:C", "r1:1", "black", [] ],
+    [ "r1:2", "esp:GND.2", "black", [] ],
+
+    [ "esp:D4", "led2:A", "red", [] ],
+    [ "led2:C", "r2:1", "black", [] ],
+    [ "r2:2", "esp:GND.2", "black", [] ],
+
+    [ "esp:D5", "led3:A", "red", [] ],
+    [ "led3:C", "r3:1", "black", [] ],
+    [ "r3:2", "esp:GND.2", "black", [] ],
+
+    [ "esp:D18", "led4:A", "red", [] ],
+    [ "led4:C", "r4:1", "black", [] ],
+    [ "r4:2", "esp:GND.2", "black", [] ]
+  ],
+  "dependencies": {}
+}

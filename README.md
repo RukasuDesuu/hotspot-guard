@@ -1,0 +1,60 @@
+# Twin Trafo — Digital Twin de Transformador de Potência
+
+Digital twin de um transformador de potência de distribuição (classe ONAN),
+rodando em paralelo a uma planta térmica simulada num ESP32 (Wokwi), com
+detecção de falhas incipientes via CUSUM sobre o resíduo térmico e estimativa
+de perda de vida útil da isolação (IEC 60076-7).
+
+**Status:** Fase 0 — Fundação (em andamento).
+
+Documentação completa:
+- [`docs/spec-twin-transformador.md`](docs/spec-twin-transformador.md) — especificação do sistema.
+- [`docs/plano-twin-transformador.md`](docs/plano-twin-transformador.md) — plano de execução (WBS, gates, decisões técnicas).
+
+## Estrutura do repositório
+
+```
+firmware/    Projeto PlatformIO (ESP32/Arduino) — planta simulada, cliente HTTP, dashboard local
+backend/     FastAPI — modelo IEC 60076-7, identificação, detecção CUSUM, vida útil
+wokwi/       Diagrama de simulação Wokwi
+suite/       Suíte de testes de sistema (cenários de falha F-001..F-005, N-001)
+docker-compose.yml   InfluxDB + Grafana (opcional)
+docs/        Especificação e plano de execução
+```
+
+## Setup local
+
+Pré-requisitos: Python 3.11+, [`uv`](https://docs.astral.sh/uv/), [PlatformIO Core](https://platformio.org/install/cli), Docker (opcional, para InfluxDB/Grafana).
+
+### Backend
+
+```bash
+cd backend
+uv sync
+uv run uvicorn twin.api:app --reload
+# GET http://localhost:8000/health -> {"status": "ok"}
+```
+
+### Firmware
+
+```bash
+cd firmware
+pio run           # build
+pio run -t upload # flash (hardware físico — fora do escopo V1)
+```
+
+Simulação: abra `wokwi/diagram.json` na extensão Wokwi do VS Code, ou via `wokwi-cli`.
+
+### Stack opcional (InfluxDB + Grafana)
+
+```bash
+docker compose up -d
+```
+
+## Testes
+
+```bash
+cd backend && uv run pytest
+```
+
+A suíte de testes de sistema (cenários de falha, `suite/`) é adicionada na Fase 5 — ver o plano de execução.

@@ -1,0 +1,182 @@
+---
+title: Digital Twin de Transformador de Potência com Detecção de Falhas
+plataforma: ESP32 (Wokwi) + serviço Python (FastAPI)
+norma-base: IEC 60076-7 (loading guide for oil-immersed transformers)
+versão: 0.1
+---
+
+# 1. Objetivo
+
+Implementar um digital twin de um transformador de potência (classe distribuição, ONAN) rodando em paralelo a uma planta simulada num ESP32, detectando falhas incipientes via análise estatística do resíduo térmico e estimando perda de vida útil da isolação.
+
+# 2. Escopo
+
+**Dentro:**
+- Planta simulada no firmware do ESP32 (modelo térmico + injeção de falhas).
+- Modelo IEC 60076-7 executando no backend como twin.
+- Identificação paramétrica com quantificação de incerteza.
+- Detecção de falha por CUSUM sobre resíduo normalizado.
+- Cálculo de perda de vida útil (Arrhenius/Montsinger).
+- Suíte de testes automatizada + relatório versionado.
+
+**Fora:**
+- Hardware físico (fica pra V2).
+- Modelagem eletromagnética; só térmica.
+- Múltiplas unidades / SCADA hierárquico.
+
+# 3. Arquitetura
+
+```
+┌─────────────────────────┐         HTTP           ┌──────────────────────────┐
+│  ESP32 (Wokwi)          │ ─── POST /twin/step ─→ │  FastAPI backend         │
+│  ─ planta térmica sim.  │ ←─── JSON response ─── │  ─ modelo IEC nominal    │
+│  ─ leitura "sensores"   │                        │  ─ CUSUM + banda incert. │
+│  ─ injeção de falha     │                        │  ─ estimador de vida     │
+│  ─ dashboard local HTML │                        │  ─ log estruturado       │
+└─────────────────────────┘                        └──────────────────────────┘
+                                                              │
+                                                              ▼
+                                                    ┌──────────────────┐
+                                                    │  InfluxDB +       │
+                                                    │  Grafana (opc.)   │
+                                                    └──────────────────┘
+```
+
+# 4. Modelo físico (IEC 60076-7)
+
+**Óleo de topo:**
+$$\tau_o \frac{d\theta_o}{dt} = -(\theta_o - \theta_a) + \Delta\theta_{or}\left[\frac{1 + R K^2}{1+R}\right]^x$$
+
+**Ponto quente (hotspot):**
+$$\tau_w \frac{d\Delta\theta_h}{dt} = -\Delta\theta_h + \Delta\theta_{hr} K^y$$
+$$\theta_h = \theta_o + \Delta\theta_h$$
+
+**Parâmetros nominais (unidade de referência 25 MVA ONAN):**
+
+| Símbolo         | Valor típico | Descrição                                  |
+|-----------------|--------------|--------------------------------------------|
+| τ_o             | 150 min      | Constante de tempo do óleo                 |
+| τ_w             | 7 min        | Constante de tempo do enrolamento          |
+| Δθ_or           | 55 K         | Elevação nominal do óleo                   |
+| Δθ_hr           | 23 K         | Gradiente hotspot-óleo nominal             |
+| R               | 6            | Razão perdas em carga / perdas em vazio    |
+| x               | 0.8          | Expoente do óleo (ONAN)                    |
+| y               | 1.3          | Expoente do enrolamento (ONAN)             |
+| K = I/I_r       | 0–1.5        | Fator de carga instantâneo                 |
+
+**Perda de vida (referência 98 °C):**
+$$V = 2^{(\theta_h - 98)/6}, \qquad L(t) = \int_0^t V(\tau)\, d\tau$$
+
+# 5. Firmware (ESP32)
+
+- Loop principal 1 Hz (compressão de tempo: 1 s real = 60 s simulados → 24 h em 24 min).
+- Integração numérica: RK4 passo fixo.
+- Entradas: perfil diário de carga I(t) — curva ONS residencial padrão embarcada em flash.
+- "Sensores" simulados: θ_óleo + θ_hotspot com ruído gaussiano configurável (σ ≈ 0.3 K) + bias opcional (falha).
+- Injeção de falha via endpoint POST local `/fault/inject` do próprio ESP32 (não expor à internet).
+- Comunicação com backend via HTTP JSON, retry exponencial, buffer circular de 300 amostras se offline.
+- Dashboard HTML servido no `/`: duas curvas sobrepostas (medido vs. previsto), resíduo, CUSUM, LEDs de status.
+
+# 6. Backend (FastAPI)
+
+**Endpoints:**
+
+| Método | Rota                | Descrição                                              |
+|--------|---------------------|--------------------------------------------------------|
+| POST   | `/twin/step`        | Recebe amostra, retorna predição + resíduo + estado    |
+| POST   | `/twin/identify`    | Executa LS sobre janela de dados de ensaio             |
+| GET    | `/twin/state`       | Estado atual: parâmetros, IC, vida acumulada           |
+| POST   | `/tests/run`        | Dispara suíte de testes contra planta simulada         |
+| GET    | `/report/latest`    | PDF/HTML do último relatório                           |
+
+**Contrato `/twin/step`:**
+```json
+// request
+{ "t": 1234.5, "I_load": 0.82, "theta_amb": 25.0,
+  "theta_oil_meas": 68.4, "theta_hs_meas": 84.2 }
+
+// response
+{ "theta_oil_pred": 67.9, "theta_hs_pred": 83.7,
+  "residual_oil": 0.5, "residual_hs": 0.5,
+  "cusum_pos": 2.1, "cusum_neg": 0.0,
+  "alarm": "none",                    // none | warning | critical
+  "fault_hypothesis": null,           // cooling_loss | sensor_bias | aging | overload
+  "life_consumed_h": 0.0142 }
+```
+
+# 7. Identificação paramétrica
+
+- Ensaio automatizado: degrau de K = 0.3 → 1.0, mantido até estado estacionário; PRBS de amplitude ±0.15 sobreposto por 6 h simuladas.
+- Estimador: mínimos quadrados não-lineares (`scipy.optimize.least_squares`) sobre {τ_o, τ_w, Δθ_or, Δθ_hr}.
+- Fixos por placa: R, x, y (não identificáveis com boa condição no ensaio proposto).
+- Incerteza: matriz de covariância via jacobiano no ótimo → IC 95% para cada parâmetro.
+- Critério de aceitação do twin: cada parâmetro identificado deve cair dentro de ±10 % do valor de placa; caso contrário, alerta e não entra em serviço.
+
+# 8. Detecção de falhas
+
+- Resíduo normalizado: r̃(t) = r(t) / σ_r, onde σ_r vem da banda de incerteza propagada (Monte Carlo 500 amostras, cache).
+- CUSUM bilateral com k = 0.5, h = 5.0 (defaults; ajustáveis por config).
+- Classificação heurística da hipótese de falha pelo padrão do resíduo:
+  - Bias constante no óleo → deriva de sensor
+  - Rampa positiva no hotspot com carga estável → perda parcial de refrigeração
+  - Aumento de σ_r sem bias → folga mecânica / cavitação (menos aplicável a trafo, mais a bomba forçada)
+  - Deriva lenta do ganho estático → envelhecimento do óleo
+- Estados de alarme: `none` (CUSUM < h), `warning` (h ≤ CUSUM < 2h), `critical` (CUSUM ≥ 2h).
+
+# 9. Suíte de testes (falhas injetáveis)
+
+Cada teste roda 24 h simuladas com perfil de carga padrão + falha injetada em t = 6 h.
+
+| ID     | Falha                        | Parâmetro alterado         | Métrica de sucesso                    |
+|--------|------------------------------|----------------------------|---------------------------------------|
+| F-001  | Ventilador queimado          | τ_o × 1.4                  | Detecção < 45 min sim; TP > 95 %      |
+| F-002  | Radiador parcialmente obstr. | Δθ_or × 1.15               | Detecção < 90 min sim; TP > 90 %      |
+| F-003  | Envelhecimento óleo (lento)  | Δθ_or +0.02 K/dia          | Detecção em ≤ 30 dias sim             |
+| F-004  | Bias sensor hotspot          | +2 K constante             | Classificação correta > 80 %          |
+| F-005  | Sobrecarga cíclica           | K_pico 1.0 → 1.3           | Alarme crítico; vida > 2× nominal     |
+| N-001  | Sem falha (controle)         | —                          | Falso alarme < 1 em 30 dias sim       |
+
+CI: `pytest` + `hypothesis` pra fuzzing dos parâmetros de ruído. Cada PR roda a suíte, gera curva ROC, compara com baseline.
+
+# 10. Entregáveis
+
+- Firmware ESP32 (PlatformIO, C++).
+- Backend Python (FastAPI + uvicorn + scipy + numpy).
+- Diagrama Wokwi (`diagram.json`) reproduzível.
+- Dashboard: HTML embarcado + Grafana opcional (docker-compose).
+- Relatório automático PDF por run: parâmetros identificados com IC, resultados dos testes, curva ROC, curva de vida útil, hash do commit.
+- README com instruções de setup em < 10 min.
+
+# 11. Cronograma sugerido
+
+| Semana | Marco                                                              |
+|--------|--------------------------------------------------------------------|
+| 1      | Firmware base + planta simulada + comunicação HTTP funcionando     |
+| 2      | Modelo IEC no backend + twin rodando em paralelo, resíduo visível  |
+| 3      | Rotina de identificação + intervalos de confiança                  |
+| 4      | Injeção de falhas + CUSUM + classificação heurística               |
+| 5      | Suíte de testes automatizada + integração CI                       |
+| 6      | Dashboard, gerador de relatório, documentação, vídeo demo          |
+
+# 12. Métricas de sucesso do projeto
+
+- Twin identificado com todos os parâmetros dentro de ±10 % dos valores de placa.
+- Todas as falhas F-001…F-005 detectadas dentro do tempo especificado.
+- Taxa de falso alarme em N-001 abaixo de 1/mês simulado.
+- Reprodutibilidade: qualquer avaliador clona o repo, roda `make demo` e vê a suíte verde em < 15 min.
+
+# 13. Riscos e mitigações
+
+| Risco                                              | Mitigação                                          |
+|----------------------------------------------------|----------------------------------------------------|
+| Ensaio de identificação mal-condicionado           | PRBS + degrau combinados; verificar cond(J^T J)    |
+| Ruído dominar resíduo em falhas lentas             | Janela adaptativa no CUSUM; filtro passa-baixa     |
+| Latência HTTP quebrar loop de controle             | Buffer local no ESP32; twin não está no lace       |
+| Wokwi não suportar carga computacional             | Twin roda no backend; ESP32 só integra planta      |
+
+# 14. Extensões futuras (não-escopo V1)
+
+- Hardware físico: trafo de bancada com PT100 real.
+- Modelo eletromagnético (perdas em vazio dependentes de U).
+- Manutenção preditiva com LSTM sobre janelas de resíduo.
+- Federação de múltiplas unidades com agregação em subestação virtual.
