@@ -12,6 +12,7 @@ de perda de vida útil da isolação (IEC 60076-7).
 Documentação completa:
 - [`docs/spec-twin-transformador.md`](docs/spec-twin-transformador.md) — especificação do sistema.
 - [`docs/plano-twin-transformador.md`](docs/plano-twin-transformador.md) — plano de execução (WBS, gates, decisões técnicas).
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — fluxo de trabalho: branches, rebase, PR, definition of done.
 
 ## Estrutura do repositório
 
