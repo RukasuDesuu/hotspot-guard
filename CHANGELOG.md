@@ -10,8 +10,26 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ## [Não lançado]
 
-_Fase 1 congela o contrato de `POST /twin/step` (tarefa 1.6). A entrada
-correspondente e o bump de versão entram aqui quando isso acontecer._
+Fase 1, tarefa 1.6: primeiro corte de `POST /twin/step`. O contrato do
+endpoint fica **congelado** antes da Fase 2 — ainda sem modelo por trás.
+
+### Adicionado
+- `POST /twin/step`: request Pydantic v2 (`StepRequest`, `extra="forbid"`)
+  valida `t` ≥ 0, `I_load` ≥ 0, `theta_amb`, `theta_oil_meas`,
+  `theta_hs_meas`; entrada malformada → 422.
+- Response (`StepResponse`) com a forma final do contrato (spec §6):
+  `theta_oil_pred`, `theta_hs_pred`, `residual_oil`, `residual_hs`,
+  `cusum_pos`, `cusum_neg`, `alarm`, `fault_hypothesis`, `life_consumed_h`.
+- `alarm` e `fault_hypothesis` como enums (`Alarm`, `FaultHypothesis`), não
+  strings livres.
+
+### Comportamento provisório
+- O endpoint ecoa `theta_*_meas` em `theta_*_pred` e zera resíduo, CUSUM e
+  vida; `alarm = none`, `fault_hypothesis = null`. Modelo IEC 60076-7,
+  CUSUM e estimador de vida entram nas Fases 2-4.
+
+### Alterado
+- `FastAPI(version=...)`: `0.1.0` → `0.2.0` (primeiro contrato `/twin/*`).
 
 ## [0.1.0] — 2026-09-02
 
