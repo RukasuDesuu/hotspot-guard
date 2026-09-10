@@ -10,6 +10,19 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ## [Não lançado]
 
+### Adicionado
+- Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
+  JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
+  `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por
+  request.
+- `GET /metrics` em formato Prometheus (`prometheus-client`): contador
+  `twin_requests_total`, histograma `twin_request_latency_seconds`,
+  gauges `twin_residual_oil` / `twin_residual_hs` / `twin_life_consumed_hours`
+  (em 0 até a Fase 2 alimentá-los).
+
+`/metrics` é operacional, não faz parte do contrato `/twin/*` — sem bump
+de versão.
+
 ## [0.2.0] — 2026-09-11
 
 Fase 1, tarefa 1.6: primeiro corte de `POST /twin/step`. O contrato do
