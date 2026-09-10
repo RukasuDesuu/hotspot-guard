@@ -4,14 +4,20 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project state
 
-This repository currently contains **only planning documents** — no firmware, backend, or infrastructure code has been written yet. The two files under `docs/` are the authoritative source of truth for what to build and how:
+**Fase 0 (Fundação) is complete and Gate 0 → 1 ("CI verde end-to-end num commit trivial") is met** — CI runs green on `main`. The repo is therefore no longer plans-only: the firmware, backend, Wokwi and infrastructure skeletons all exist (see the repo layout below). What exists is scaffolding — none of the thermal plant, twin model, identification, detection or life-estimation logic has been written yet.
+
+**Fase 1 — Planta simulada + link is the phase currently open.** Before starting work, read `docs/plano-twin-transformador.md` §3, section "Fase 1": tasks 1.1–1.7 and the **Gate 1 → 2** criteria (median round-trip < 200 ms, 3600 consecutive samples with no loss, Parquet log written by the backend). Ignore §10 ("Próximo passo imediato") — it describes the Fase 0 bootstrap, which is already done; following it would recreate a structure that is already in place.
+
+The two files under `docs/` remain the authoritative source of truth for what to build and how:
 
 - `docs/spec-twin-transformador.md` — the **what**: system spec (objective, scope, physics model, API contracts, fault-detection design, success metrics).
-- `docs/plano-twin-transformador.md` — the **how**: execution plan (WBS by phase, technical decisions, repo layout to create, gates, risks, definition of done).
+- `docs/plano-twin-transformador.md` — the **how**: execution plan (WBS by phase, technical decisions, repo layout, gates, risks, definition of done).
 
-Both docs are in Portuguese. Read `plano-twin-transformador.md` §10 ("Próximo passo imediato") before starting any work — it lists the exact bootstrap steps for Phase 0 (repo layout, PlatformIO init, backend init, CI workflow). Do not invent a different repo structure; follow §2 of the plan.
+Both docs are in Portuguese; this file is in English — keep it that way. `CONTRIBUTING.md` is the process source of truth (branches, rebase, PR rules, phase/gate discipline); do not restate its rules here, link to it.
 
-When implementing, work phase by phase as laid out in the plan (`## Fase 0` through `## Fase 6`), and do not start a phase until the previous phase's **Gate** criteria (stated at the end of each phase section) are met. Each phase's DoD/gate is an objective, testable condition — treat it as a checklist, not a suggestion.
+Work phase by phase as laid out in the plan (`## Fase 0` through `## Fase 6`), and do not start a phase until the previous phase's **Gate** criteria (stated at the end of each phase section) are met. Each gate is an objective, testable condition — treat it as a checklist, not a suggestion.
+
+**Routine — keep this file current:** reviewing `CLAUDE.md` is part of closing a phase gate. When a gate passes, the "Project state" section above (phase completed, phase now open, the next-step pointer) and the repo layout below get updated to match reality, in a `docs/` PR of their own — the same separation `CONTRIBUTING.md` requires between measuring a gate and changing what it says. A reader who follows a stale pointer redoes finished work.
 
 ## What this project is
 
@@ -37,16 +43,23 @@ ESP32 (Wokwi)                          FastAPI backend
                                                         InfluxDB + Grafana (optional)
 ```
 
-Planned repo layout (create per `plano-twin-transformador.md` §2 when bootstrapping):
+## Repo layout (already exists — do not recreate it)
+
+Created at the Fase 0 bootstrap, matching §2 of the plan. Several directories hold only a skeleton; the phase that fills each one in is noted, so an empty-looking directory is not an invitation to restructure the repo.
 
 ```
-firmware/    PlatformIO project (Arduino-ESP32), plant ODE + RK4, HTTP client, dashboard
-backend/     FastAPI, src/twin/{api,model,identify,detect,life,storage}.py
-wokwi/       diagram.json + wokwi.toml
-suite/       system test suite: scenarios/ (YAML fault definitions F-001..F-005, N-001), run_suite.py, report_gen.py
-docker-compose.yml   InfluxDB + Grafana (optional)
-.github/workflows/ci.yml
-docs/        copies of the two spec files
+firmware/    PlatformIO project (Arduino-ESP32); src/main.cpp is still the blink from Fase 0.
+             Plant ODE + RK4, HTTP client, fault injection and dashboard arrive in Fase 1.
+backend/     FastAPI; src/twin/api.py serves /health only.
+             model/identify/detect/life/storage modules arrive in Fases 2-4.
+wokwi/       diagram.json (ESP32 devkit + SSD1306 OLED + 4 LEDs) + wokwi.toml
+suite/       system test suite: README + empty scenarios/;
+             F-001..F-005, N-001, run_suite.py and report_gen.py arrive in Fase 5.
+docker-compose.yml   InfluxDB + Grafana (optional), with healthchecks
+.github/workflows/ci.yml   jobs: backend (Python 3.11 and 3.12) + firmware (pio check/run, clang-format)
+CONTRIBUTING.md   branch naming, rebase policy, PR requirements, phase/gate discipline
+README.md    setup instructions + CI badge + current-phase status line
+docs/        the spec and the plan
 ```
 
 ## Locked technical decisions (do not deviate without updating the plan)
