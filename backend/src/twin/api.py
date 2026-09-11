@@ -21,7 +21,7 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
         [{k: v for k, v in err.items() if k != "input"} for err in exc.errors()]
     )
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": detail}
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": detail}
     )
 
 

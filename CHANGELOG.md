@@ -10,7 +10,7 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ## [Não lançado]
 
-## [0.2.0] — 2026-09-10
+## [0.2.0] — 2026-09-11
 
 Fase 1, tarefa 1.6: primeiro corte de `POST /twin/step`. O contrato do
 endpoint fica **congelado** antes da Fase 2 — ainda sem modelo por trás. O

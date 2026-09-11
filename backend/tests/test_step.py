@@ -63,6 +63,16 @@ def test_step_wrong_type_is_rejected() -> None:
     assert client.post("/twin/step", json=payload).status_code == 422
 
 
+@pytest.mark.parametrize("bad", ["0.82", True])
+def test_step_coercible_wrong_type_is_rejected(bad: object) -> None:
+    # strict=True no model_config: um contrato máquina-a-máquina não coage
+    # "0.82" nem true para float. Sem strict, o modo lax aceitaria os dois e
+    # este 422 sumiria — daí o teste segurar a propriedade que o CHANGELOG
+    # anuncia como parte do contrato congelado.
+    payload = {**VALID_REQUEST, "I_load": bad}
+    assert client.post("/twin/step", json=payload).status_code == 422
+
+
 def test_step_negative_load_is_rejected() -> None:
     payload = {**VALID_REQUEST, "I_load": -0.1}
     assert client.post("/twin/step", json=payload).status_code == 422
