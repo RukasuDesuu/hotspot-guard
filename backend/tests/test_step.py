@@ -1,3 +1,6 @@
+import json
+
+import pytest
 from fastapi.testclient import TestClient
 
 from twin.api import app
@@ -73,3 +76,21 @@ def test_step_negative_time_is_rejected() -> None:
 def test_step_unknown_field_is_rejected() -> None:
     payload = {**VALID_REQUEST, "theta_core_meas": 90.0}
     assert client.post("/twin/step", json=payload).status_code == 422
+
+
+@pytest.mark.parametrize("field", sorted(VALID_REQUEST))
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity"])
+def test_step_non_finite_value_is_rejected(field: str, bad: str) -> None:
+    # A planta roda RK4 no ESP32: divergência numérica ou sensor falho vira
+    # NaN/±inf, e o json.dumps do firmware serializa isso sem reclamar. Sem
+    # allow_inf_nan=False + handler de erro, isto dava 200-com-null (campos sem
+    # bound) ou 500 (campos com ge=, ao serializar o valor recusado no 422).
+    payload = {**VALID_REQUEST, field: float(bad)}
+    response = client.post(
+        "/twin/step",
+        content=json.dumps(payload),
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 422
+    # O corpo do 422 tem que ser JSON válido — é aqui que o 500 aparecia.
+    assert response.json()["detail"]
