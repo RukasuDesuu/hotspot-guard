@@ -1,5 +1,6 @@
 import json
 import logging
+from collections.abc import Iterator
 
 import pytest
 from fastapi import FastAPI
@@ -7,7 +8,13 @@ from fastapi.testclient import TestClient
 from prometheus_client import CONTENT_TYPE_LATEST
 
 from twin.api import app
-from twin.instrumentation import UNMATCHED_PATH, JsonFormatter, install_instrumentation
+from twin.instrumentation import (
+    _UVICORN_LOGGERS,
+    UNMATCHED_PATH,
+    JsonFormatter,
+    configure_logging,
+    install_instrumentation,
+)
 
 client = TestClient(app)
 
@@ -119,3 +126,81 @@ def test_unmatched_paths_collapse_into_a_single_label() -> None:
     body = client.get("/metrics").text
     assert f'twin_requests_total{{method="GET",path="{UNMATCHED_PATH}",status="404"}} 3.0' in body
     assert "/nope/0" not in body
+
+
+@pytest.fixture
+def isolated_logging() -> Iterator[None]:
+    """Restore global logging state around tests that call configure_logging().
+
+    configure_logging() rewires the root logger and the uvicorn loggers by
+    design; without this, whichever test ran last would dictate the logging
+    setup for the rest of the session.
+    """
+    root = logging.getLogger()
+    saved = [(root, root.handlers[:], root.level, root.propagate)] + [
+        (logger, logger.handlers[:], logger.level, logger.propagate)
+        for logger in (logging.getLogger(name) for name in _UVICORN_LOGGERS)
+    ]
+    try:
+        yield
+    finally:
+        for logger, handlers, level, propagate in saved:
+            logger.handlers = handlers
+            logger.level = level
+            logger.propagate = propagate
+
+
+def test_unknown_log_level_warns_and_falls_back_to_info(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], isolated_logging: None
+) -> None:
+    # A typo must not silently degrade the debug flag to INFO. Asserted on the
+    # real stream rather than via caplog: configure_logging() replaces the root
+    # handlers, which is exactly the handler caplog installs.
+    monkeypatch.setenv("TWIN_LOG_LEVEL", "TRACE")
+    configure_logging()
+    assert logging.getLogger().level == logging.INFO
+    warnings = [
+        json.loads(line)
+        for line in capsys.readouterr().err.splitlines()
+        if "unknown_log_level" in line
+    ]
+    assert len(warnings) == 1
+    assert warnings[0]["level"] == "WARNING"
+    assert warnings[0]["requested"] == "TRACE"
+    assert warnings[0]["using"] == "INFO"
+
+
+def test_known_log_level_is_applied_without_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], isolated_logging: None
+) -> None:
+    monkeypatch.setenv("TWIN_LOG_LEVEL", "debug")
+    configure_logging()
+    assert logging.getLogger().level == logging.DEBUG
+    assert "unknown_log_level" not in capsys.readouterr().err
+
+
+def test_uvicorn_loggers_propagate_to_the_json_root(
+    monkeypatch: pytest.MonkeyPatch, isolated_logging: None
+) -> None:
+    # Otherwise uvicorn's access log stays plain text in the middle of the JSON.
+    monkeypatch.setenv("TWIN_LOG_LEVEL", "INFO")
+    for name in _UVICORN_LOGGERS:
+        logging.getLogger(name).handlers = [logging.StreamHandler()]
+        logging.getLogger(name).propagate = False
+    configure_logging()
+    for name in _UVICORN_LOGGERS:
+        assert logging.getLogger(name).handlers == []
+        assert logging.getLogger(name).propagate is True
+
+
+def test_latency_buckets_resolve_the_gate_threshold() -> None:
+    # Gate 1 -> 2 is a median under 200 ms: the default buckets jump 0.1 -> 0.25
+    # and cannot answer it.
+    body = client.get("/metrics").text
+    assert 'twin_request_latency_seconds_bucket{le="0.2",' in body
+    assert 'twin_request_latency_seconds_bucket{le="0.15",' in body
+
+
+def test_metrics_is_absent_from_the_openapi_contract() -> None:
+    # /metrics is operational; the frozen schema is the /twin/* contract only.
+    assert "/metrics" not in client.get("/openapi.json").json()["paths"]

@@ -46,18 +46,39 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
+# uvicorn ships its own handlers and sets ``propagate = False``, so without
+# this its access/error lines would stay plain text in the middle of the JSON
+# stream and half of stdout would be unparseable for whoever ingests it.
+_UVICORN_LOGGERS = ("uvicorn", "uvicorn.access", "uvicorn.error")
+
+
 def configure_logging() -> None:
     """Send the root logger through the JSON formatter once.
 
     Level comes from ``TWIN_LOG_LEVEL`` (default ``INFO``); setting it to
-    ``DEBUG`` is the flag that plano §8 asks for.
+    ``DEBUG`` is the flag that plano §8 asks for. An unknown value warns and
+    falls back to ``INFO``: silently degrading the debug flag to INFO is the
+    costliest failure mode for an observability module — you turn it on to
+    investigate something, see no DEBUG lines, and blame the code instead of
+    the typo. Crashing the whole backend over a misspelled env var would be
+    worse, hence warn-and-continue rather than letting ``setLevel`` raise.
     """
-    level_name = os.getenv("TWIN_LOG_LEVEL", "INFO").upper()
+    requested = os.getenv("TWIN_LOG_LEVEL", "INFO").upper()
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
     root.handlers = [handler]
-    root.setLevel(getattr(logging, level_name, logging.INFO))
+    known_levels = logging.getLevelNamesMapping()
+    root.setLevel(known_levels.get(requested, logging.INFO))
+    for name in _UVICORN_LOGGERS:
+        uvicorn_logger = logging.getLogger(name)
+        uvicorn_logger.handlers = []
+        uvicorn_logger.propagate = True
+    if requested not in known_levels:
+        logging.getLogger(__name__).warning(
+            "unknown_log_level",
+            extra={"requested": requested, "using": "INFO", "env": "TWIN_LOG_LEVEL"},
+        )
 
 
 REQUESTS = Counter(
@@ -69,7 +90,14 @@ REQUEST_LATENCY = Histogram(
     "twin_request_latency_seconds",
     "Wall-clock time spent handling a request.",
     ["method", "path"],
+    # Gate 1 -> 2 is a median round-trip under 200 ms, which falls in the gap
+    # between the 0.1 and 0.25 default buckets — those cannot tell 110 ms from
+    # 240 ms. Densify around the target so this histogram can answer the gate.
+    buckets=(0.01, 0.025, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 1.0, 2.5, float("inf")),
 )
+# Exported at 0.0 until Fase 2 feeds them. A gauge reading 0.0 is *not*
+# distinguishable from "residual is zero, no fault" — do not alarm on these
+# three before Fase 2 (noted in CHANGELOG.md for whoever builds the panels).
 RESIDUAL_OIL = Gauge("twin_residual_oil", "Latest top-oil residual (plant - twin) [K].")
 RESIDUAL_HS = Gauge("twin_residual_hs", "Latest hot-spot residual (plant - twin) [K].")
 LIFE_CONSUMED = Gauge("twin_life_consumed_hours", "Accumulated insulation life consumed [h].")
@@ -139,6 +167,8 @@ def install_instrumentation(app: FastAPI) -> None:
         )
         return response
 
-    @app.get("/metrics")
+    # Operational endpoint, not part of the versioned /twin/* contract, so it
+    # stays out of the schema that tarefa 1.6 froze.
+    @app.get("/metrics", include_in_schema=False)
     def metrics() -> Response:
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)

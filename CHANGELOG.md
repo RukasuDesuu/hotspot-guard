@@ -15,10 +15,18 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
   `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por
   request.
-- `GET /metrics` em formato Prometheus (`prometheus-client`): contador
-  `twin_requests_total`, histograma `twin_request_latency_seconds`,
-  gauges `twin_residual_oil` / `twin_residual_hs` / `twin_life_consumed_hours`
-  (em 0 até a Fase 2 alimentá-los).
+- `GET /metrics` em formato Prometheus (`prometheus-client`), fora do
+  schema OpenAPI: contador `twin_requests_total`, histograma
+  `twin_request_latency_seconds` (buckets densos em torno de 200 ms, o alvo
+  do Gate 1 → 2), gauges `twin_residual_oil` / `twin_residual_hs` /
+  `twin_life_consumed_hours`.
+- **Atenção:** os três gauges são exportados em `0.0` até a Fase 2 alimentá-los,
+  e `0.0` é indistinguível de "resíduo nulo, sem falha". Não montar alarme nem
+  painel sobre eles antes da Fase 2.
+- `TWIN_LOG_LEVEL` com valor desconhecido emite um aviso e cai para `INFO`,
+  em vez de degradar a flag de debug em silêncio.
+- Os loggers do uvicorn (`uvicorn`, `uvicorn.access`, `uvicorn.error`) passam
+  a propagar para o root, de modo que o access log também sai em JSON.
 - Requests que terminam em exceção não tratada também são contados
   (`status="500"`) e logados (nível `ERROR`, com traceback) — antes o 500
   não deixava rastro em nenhum dos dois canais.
