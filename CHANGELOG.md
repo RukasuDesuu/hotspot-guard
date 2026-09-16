@@ -10,8 +10,32 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ## [Não lançado]
 
-_Fase 1 congela o contrato de `POST /twin/step` (tarefa 1.6). A entrada
-correspondente e o bump de versão entram aqui quando isso acontecer._
+## [0.2.0] — 2026-09-11
+
+Fase 1, tarefa 1.6: primeiro corte de `POST /twin/step`. O contrato do
+endpoint fica **congelado** antes da Fase 2 — ainda sem modelo por trás. O
+endpoint ecoa `theta_*_meas` em `theta_*_pred` e zera resíduo, CUSUM e vida
+(`alarm = none`, `fault_hypothesis = null`); o modelo IEC 60076-7, o CUSUM e
+o estimador de vida entram nas Fases 2-4.
+
+### Adicionado
+- `POST /twin/step`: request Pydantic v2 (`StepRequest`, `extra="forbid"`,
+  `strict=True`) valida `t` ≥ 0, `I_load` ≥ 0, `theta_amb`, `theta_oil_meas`,
+  `theta_hs_meas`, todos finitos (`allow_inf_nan=False`); entrada malformada,
+  de tipo errado ou não-finita → 422.
+- Response (`StepResponse`) com a forma final do contrato (spec §6):
+  `theta_oil_pred`, `theta_hs_pred`, `residual_oil`, `residual_hs`,
+  `cusum_pos`, `cusum_neg`, `alarm`, `fault_hypothesis`, `life_consumed_h`.
+- `alarm` e `fault_hypothesis` como enums (`Alarm`, `FaultHypothesis`), não
+  strings livres; `fault_hypothesis` é obrigatório e anulável no schema
+  (sem default — o servidor sempre emite a chave).
+- Handler de `RequestValidationError` que remove o valor recusado do corpo do
+  422; um float não-finito ali quebraria a serialização e viraria 500.
+- Unidade do fio é °C (spec §6); a conversão para SI/Kelvin acontece na
+  fronteira da API (entra na Fase 2 junto com o modelo).
+
+### Alterado
+- `FastAPI(version=...)`: `0.1.0` → `0.2.0` (primeiro contrato `/twin/*`).
 
 ## [0.1.0] — 2026-09-02
 
@@ -32,5 +56,6 @@ apenas `GET /health` existe, e a versão `0.1.0` marca o ponto de partida.
 - CI GitHub Actions: matriz `{3.11, 3.12}`, lint + mypy + pytest no backend,
   `pio check` + `pio run` + `clang-format` no firmware.
 
-[Não lançado]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.1.0...HEAD
+[Não lançado]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/RukasuDesuu/hotspot-guard/releases/tag/v0.1.0
