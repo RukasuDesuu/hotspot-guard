@@ -77,6 +77,22 @@ LIFE_CONSUMED = Gauge("twin_life_consumed_hours", "Accumulated insulation life c
 _request_log = logging.getLogger("twin.request")
 
 
+# Label used when no route matched. The raw path of an unmatched request is
+# caller-controlled, so using it would mint a new time series per 404 and grow
+# the registry without bound in a long-lived process.
+UNMATCHED_PATH = "<unmatched>"
+
+
+def _label_path(request: Request) -> str:
+    """Metric/log label for a request: templated route path, or a fixed stand-in.
+
+    Only readable after the route has been resolved downstream, hence the reads
+    of ``request.scope`` below happen after ``call_next``.
+    """
+    route = request.scope.get("route")
+    return str(getattr(route, "path", UNMATCHED_PATH))
+
+
 def install_instrumentation(app: FastAPI) -> None:
     """Attach the request middleware and the ``GET /metrics`` route."""
 
@@ -86,12 +102,30 @@ def install_instrumentation(app: FastAPI) -> None:
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
         start = time.perf_counter()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            # Starlette's ServerErrorMiddleware sits *outside* this one, so an
+            # unhandled exception turns into a 500 only after it has passed
+            # through here. Without this branch the one failure that most needs
+            # a trace would leave neither a metric nor a log line (plano §8).
+            duration = time.perf_counter() - start
+            path = _label_path(request)
+            REQUESTS.labels(request.method, path, "500").inc()
+            REQUEST_LATENCY.labels(request.method, path).observe(duration)
+            _request_log.error(
+                "request_failed",
+                exc_info=True,
+                extra={
+                    "method": request.method,
+                    "path": path,
+                    "status": 500,
+                    "duration_ms": round(duration * 1000, 3),
+                },
+            )
+            raise
         duration = time.perf_counter() - start
-        # `route.path` keeps the templated form (no path params leaking as labels);
-        # fall back to the raw path for unmatched requests.
-        route = request.scope.get("route")
-        path = getattr(route, "path", request.url.path)
+        path = _label_path(request)
         REQUESTS.labels(request.method, path, str(response.status_code)).inc()
         REQUEST_LATENCY.labels(request.method, path).observe(duration)
         _request_log.info(

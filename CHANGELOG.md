@@ -19,6 +19,11 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `twin_requests_total`, histograma `twin_request_latency_seconds`,
   gauges `twin_residual_oil` / `twin_residual_hs` / `twin_life_consumed_hours`
   (em 0 até a Fase 2 alimentá-los).
+- Requests que terminam em exceção não tratada também são contados
+  (`status="500"`) e logados (nível `ERROR`, com traceback) — antes o 500
+  não deixava rastro em nenhum dos dois canais.
+- Requests sem rota correspondente são agrupados sob `path="<unmatched>"`:
+  o path cru é controlado por quem chama e criaria uma série nova por 404.
 
 `/metrics` é operacional, não faz parte do contrato `/twin/*` — sem bump
 de versão.
