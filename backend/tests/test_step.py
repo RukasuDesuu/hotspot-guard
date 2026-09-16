@@ -78,6 +78,18 @@ def test_step_negative_load_is_rejected() -> None:
     assert client.post("/twin/step", json=payload).status_code == 422
 
 
+def test_step_overload_factor_is_rejected() -> None:
+    # Spec §4: K = I/I_r é 0…1.5 — acima disso não há significado físico, e um
+    # payload assim é sinal de bug (ex: unidade errada) do lado do ESP32.
+    payload = {**VALID_REQUEST, "I_load": 1.51}
+    assert client.post("/twin/step", json=payload).status_code == 422
+
+
+def test_step_load_at_upper_bound_is_accepted() -> None:
+    payload = {**VALID_REQUEST, "I_load": 1.5}
+    assert client.post("/twin/step", json=payload).status_code == 200
+
+
 def test_step_negative_time_is_rejected() -> None:
     payload = {**VALID_REQUEST, "t": -1.0}
     assert client.post("/twin/step", json=payload).status_code == 422
@@ -104,3 +116,24 @@ def test_step_non_finite_value_is_rejected(field: str, bad: str) -> None:
     assert response.status_code == 422
     # O corpo do 422 tem que ser JSON válido — é aqui que o 500 aparecia.
     assert response.json()["detail"]
+
+
+def test_step_non_finite_value_error_omits_unserializable_input() -> None:
+    # O valor não-finito não pode ir para o JSON (o encoder usa allow_nan=False);
+    # só esse caso precisa sumir do detail.
+    payload = {**VALID_REQUEST, "I_load": float("nan")}
+    response = client.post(
+        "/twin/step",
+        content=json.dumps(payload),
+        headers={"content-type": "application/json"},
+    )
+    assert "input" not in response.json()["detail"][0]
+
+
+def test_step_ordinary_validation_error_keeps_input_for_debugging() -> None:
+    # Ao contrário do caso não-finito acima: um 422 comum (tipo errado) é
+    # perfeitamente serializável, então `input` deve sobreviver — é o valor que
+    # quem está depurando o payload do ESP32 quer ver.
+    payload = {**VALID_REQUEST, "I_load": "not-a-number"}
+    body = client.post("/twin/step", json=payload).json()
+    assert body["detail"][0]["input"] == "not-a-number"

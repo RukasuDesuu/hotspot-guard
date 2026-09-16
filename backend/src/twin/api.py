@@ -1,3 +1,4 @@
+import math
 from enum import StrEnum
 
 from fastapi import FastAPI, Request, status
@@ -16,14 +17,25 @@ app = FastAPI(title="Twin Trafo Backend", version="0.2.0")
 install_instrumentation(app)
 
 
+def _is_non_finite_float(value: object) -> bool:
+    return isinstance(value, float) and not math.isfinite(value)
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     # Pydantic echoes the rejected value back under `input`. A non-finite float
     # there — NaN/±inf from a diverging RK4 step or a failed sensor on the ESP32,
     # which the firmware's json.dumps serializes without complaint — is not
-    # JSON-serializable, so the default handler turns this 422 into a 500.
+    # JSON-serializable, so the default handler turns this 422 into a 500. Only
+    # that case needs sanitizing: dropping `input` for every error would also
+    # hide the rejected value on the far more common missing-field/wrong-type
+    # 422s, which serialize to JSON just fine and are the ones most worth
+    # debugging.
     detail = jsonable_encoder(
-        [{k: v for k, v in err.items() if k != "input"} for err in exc.errors()]
+        [
+            {k: v for k, v in err.items() if not (k == "input" and _is_non_finite_float(v))}
+            for err in exc.errors()
+        ]
     )
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": detail}
@@ -71,7 +83,9 @@ class StepRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     t: float = Field(ge=0.0, allow_inf_nan=False, description="Plant simulation time [s]")
-    I_load: float = Field(ge=0.0, allow_inf_nan=False, description="Load factor K [p.u.]")
+    # Spec §4: K = I/I_r é definido em 0…1.5; acima disso não há significado
+    # físico (nem a planta, em firmware/src/plant.h, aceita K fora dessa faixa).
+    I_load: float = Field(ge=0.0, le=1.5, allow_inf_nan=False, description="Load factor K [p.u.]")
     theta_amb: float = Field(allow_inf_nan=False, description="Ambient temperature [°C]")
     theta_oil_meas: float = Field(
         allow_inf_nan=False, description="Measured top-oil temperature [°C]"
