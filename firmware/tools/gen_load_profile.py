@@ -7,10 +7,16 @@ dos 1440 números é digitado à mão, todos saem das 24 âncoras horárias abai
 
 Uso:
     python3 firmware/tools/gen_load_profile.py
+    python3 firmware/tools/gen_load_profile.py --check
 
-Imprime na stdout o bloco C++ da tabela, pronto para colar em
-`load_profile.cpp`. Sem dependências: só a stdlib, para que qualquer pessoa
-consiga regenerar e conferir byte a byte o que está commitado.
+Sem argumento, imprime na stdout o bloco C++ da tabela, pronto para colar em
+`load_profile.cpp`. Com `--check`, não imprime nada em stdout: regenera a
+tabela, extrai a que está commitada em `src/load_profile.cpp` e sai com
+código 1 se divergirem — é o que o CI roda para garantir que o script continua
+sendo, de fato, a fonte da tabela (nada aqui builda com PlatformIO nem passa
+pelo clang-format, então sem esse passo uma tabela desatualizada não seria
+pega por nenhum outro job). Sem dependências: só a stdlib, para que qualquer
+pessoa consiga regenerar e conferir byte a byte o que está commitado.
 
 Por que spline cúbica periódica e não interpolação linear das âncoras:
 a DoD da issue #2 exige que a emenda do dia (ponto 1439 → ponto 0) case em
@@ -23,7 +29,12 @@ excitaria o modelo térmico com derivadas descontínuas sem necessidade física.
 
 from __future__ import annotations
 
+import pathlib
+import re
 import sys
+
+# Caminho da tabela commitada, relativo a este script — usado só por --check.
+DEFAULT_TABLE_PATH = pathlib.Path(__file__).resolve().parent.parent / "src" / "load_profile.cpp"
 
 # Curva de carga residencial diária típica (perfil ONS), normalizada em
 # K = I/I_r com o pico das 19 h valendo a corrente nominal (K = 1.0).
@@ -139,7 +150,48 @@ def emit(counts: list[int]) -> str:
     return "\n".join(lines)
 
 
+def load_committed_table(path: pathlib.Path) -> list[int]:
+    """Extrai os uint16 da tabela `kProfile` já commitada em `load_profile.cpp`."""
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"kProfile\[kPoints\]\s*PROGMEM\s*=\s*\{(.*?)\};", text, re.DOTALL)
+    if match is None:
+        raise ValueError(f"tabela kProfile não encontrada em {path}")
+    body = re.sub(r"//.*", "", match.group(1))
+    return [int(tok) for tok in re.findall(r"\d+", body)]
+
+
+def check(path: pathlib.Path) -> bool:
+    """Regenera a tabela e confere, ponto a ponto, contra o que está commitado."""
+    expected = quantize(resample(HOURLY_ANCHORS, POINTS))
+    actual = load_committed_table(path)
+    if len(actual) != len(expected):
+        print(
+            f"DIVERGENCIA: {path} tem {len(actual)} pontos, o gerador produz "
+            f"{len(expected)}.",
+            file=sys.stderr,
+        )
+        return False
+
+    mismatches = [(i, e, a) for i, (e, a) in enumerate(zip(expected, actual)) if e != a]
+    if not mismatches:
+        print(f"OK: {path} bate com o gerador ({len(expected)} pontos).", file=sys.stderr)
+        return True
+
+    print(
+        f"DIVERGENCIA: {len(mismatches)} de {len(expected)} pontos nao batem entre "
+        f"o gerador e {path}. Rode `python3 {pathlib.Path(__file__).name}` e cole o "
+        "bloco novo em load_profile.cpp.",
+        file=sys.stderr,
+    )
+    for i, expected_v, actual_v in mismatches[:10]:
+        print(f"  indice {i}: gerador={expected_v} commitado={actual_v}", file=sys.stderr)
+    return False
+
+
 def main() -> None:
+    if "--check" in sys.argv:
+        sys.exit(0 if check(DEFAULT_TABLE_PATH) else 1)
+
     counts = quantize(resample(HOURLY_ANCHORS, POINTS))
     seam = abs(counts[0] - counts[-1])
     inner = max(abs(counts[i + 1] - counts[i]) for i in range(len(counts) - 1))

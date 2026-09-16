@@ -32,7 +32,14 @@ constexpr float kDayLengthS = kPoints * kSampleIntervalS;
 // devolvem exatamente o mesmo valor. Aceita `t_s` negativo ou de vários dias —
 // o wrap é feito internamente, então o chamador nunca precisa normalizar o
 // tempo nem guardar em que dia da simulação está.
-float KAt(float t_s);
+//
+// `t_s` é `double`, não `float`: como o chamador tem licença para acumular o
+// relógio indefinidamente (ver acima), um float32 perde a resolução de
+// segundo inteiro depois de ~2^24 s simulados — com a compressão 60× isso é
+// só uns 3 dias reais de uptime contínuo. Em double a perda de precisão só
+// apareceria depois de milhões de anos, o que resolve o problema para
+// qualquer duração de simulação que este projeto vá rodar.
+float KAt(double t_s);
 
 }  // namespace load_profile
 

@@ -156,25 +156,29 @@ const uint16_t kProfile[kPoints] PROGMEM = {
 
 }  // namespace
 
-float KAt(float t_s) {
-  // fmodf preserva o sinal do dividendo, então um t_s negativo (o chamador
+float KAt(double t_s) {
+  // fmod preserva o sinal do dividendo, então um t_s negativo (o chamador
   // pode estar rebobinando um cenário de teste) precisa do empurrão de volta
-  // para [0, 86400).
-  float phase = fmodf(t_s, kDayLengthS);
-  if (phase < 0.0f) {
+  // para [0, 86400). O cálculo é em double — ver a nota no header sobre por
+  // que float32 não basta para um t_s que acumula sem limite.
+  double phase = fmod(t_s, static_cast<double>(kDayLengthS));
+  if (phase < 0.0) {
     phase += kDayLengthS;
   }
 
-  const float x = phase / kSampleIntervalS;  // posição em pontos da tabela
+  const double x = phase / kSampleIntervalS;  // posição em pontos da tabela
   uint16_t i = static_cast<uint16_t>(x);
   if (i >= kPoints) {
-    // phase chega a 86400.0f exatamente quando um t_s negativo minúsculo é
+    // phase chega a 86400.0 exatamente quando um t_s negativo minúsculo é
     // somado ao período; aí frac vira 1.0 e a interpolação devolve o ponto 0,
     // que é o valor certo para a virada do dia.
     i = kPoints - 1U;
   }
-  const uint16_t j = static_cast<uint16_t>((i + 1U) % kPoints);  // 1439 → 0
-  const float frac = x - static_cast<float>(i);
+  // Branch em vez de `% kPoints`: kPoints não é potência de dois, então o
+  // módulo vira uma divisão de verdade — e essa é a única entrada do módulo
+  // (o caso comum é i + 1 já caber na tabela).
+  const uint16_t j = (i + 1U < kPoints) ? static_cast<uint16_t>(i + 1U) : 0U;
+  const float frac = static_cast<float>(x - static_cast<double>(i));
 
   const float k0 = static_cast<float>(pgm_read_word(&kProfile[i])) * kDecode;
   const float k1 = static_cast<float>(pgm_read_word(&kProfile[j])) * kDecode;
