@@ -6,9 +6,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from twin.instrumentation import configure_logging, install_instrumentation
+
+configure_logging()
+
 # Version tracks the /twin/* API contract, not the package (see CHANGELOG.md).
 # 0.2.0 freezes the POST /twin/step request/response shape (Fase 1, tarefa 1.6).
 app = FastAPI(title="Twin Trafo Backend", version="0.2.0")
+install_instrumentation(app)
 
 
 @app.exception_handler(RequestValidationError)

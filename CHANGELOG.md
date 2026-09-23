@@ -10,6 +10,32 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ## [Não lançado]
 
+### Adicionado
+- Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
+  JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
+  `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por
+  request.
+- `GET /metrics` em formato Prometheus (`prometheus-client`), fora do
+  schema OpenAPI: contador `twin_requests_total`, histograma
+  `twin_request_latency_seconds` (buckets densos em torno de 200 ms, o alvo
+  do Gate 1 → 2), gauges `twin_residual_oil` / `twin_residual_hs` /
+  `twin_life_consumed_hours`.
+- **Atenção:** os três gauges são exportados em `0.0` até a Fase 2 alimentá-los,
+  e `0.0` é indistinguível de "resíduo nulo, sem falha". Não montar alarme nem
+  painel sobre eles antes da Fase 2.
+- `TWIN_LOG_LEVEL` com valor desconhecido emite um aviso e cai para `INFO`,
+  em vez de degradar a flag de debug em silêncio.
+- Os loggers do uvicorn (`uvicorn`, `uvicorn.access`, `uvicorn.error`) passam
+  a propagar para o root, de modo que o access log também sai em JSON.
+- Requests que terminam em exceção não tratada também são contados
+  (`status="500"`) e logados (nível `ERROR`, com traceback) — antes o 500
+  não deixava rastro em nenhum dos dois canais.
+- Requests sem rota correspondente são agrupados sob `path="<unmatched>"`:
+  o path cru é controlado por quem chama e criaria uma série nova por 404.
+
+`/metrics` é operacional, não faz parte do contrato `/twin/*` — sem bump
+de versão.
+
 ## [0.2.0] — 2026-09-11
 
 Fase 1, tarefa 1.6: primeiro corte de `POST /twin/step`. O contrato do
