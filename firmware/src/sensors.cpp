@@ -1,0 +1,144 @@
+#include "sensors.h"
+
+#include <cmath>
+#include <cstdio>
+
+namespace sensors {
+namespace {
+
+// Constantes do PCG-XSH-RR 32/64 (O'Neill, 2014), multiplicador LCG de 64 bits.
+constexpr uint64_t kPcgMultiplier = 6364136223846793005ULL;
+constexpr uint64_t kPcgDefaultStream = 1442695040888963407ULL;
+
+constexpr float kTwoPi = 6.28318530717958647692f;
+
+// 2^24: os 24 bits altos do draw cabem exatos na mantissa de um float, então
+// nextUnitFloat() nunca arredonda para 0.0f nem para 1.0f.
+constexpr float kUnitFloatScale = 16777216.0f;
+
+// Um stream de PRNG por canal, derivado da mesma seed raiz.
+uint64_t streamFor(Channel channel) { return static_cast<uint64_t>(channel); }
+
+bool isValid(Channel channel) { return static_cast<uint8_t>(channel) < kChannelCount; }
+
+const char* nameOf(Channel channel) { return channel == kOil ? "oil" : "hotspot"; }
+
+}  // namespace
+
+Pcg32::Pcg32() : state_(0), inc_(0) { seed(kDefaultSeed, kPcgDefaultStream); }
+
+Pcg32::Pcg32(uint64_t seed_value, uint64_t stream) : state_(0), inc_(0) {
+  seed(seed_value, stream);
+}
+
+void Pcg32::seed(uint64_t seed_value, uint64_t stream) {
+  // Sequência de inicialização canônica do PCG: o incremento precisa ser ímpar
+  // para o LCG ter período completo, e os dois avanços espalham a seed pelo
+  // estado antes do primeiro uso (seeds próximas geram saídas descorrelatas).
+  state_ = 0;
+  inc_ = (stream << 1u) | 1u;
+  next();
+  state_ += seed_value;
+  next();
+}
+
+uint32_t Pcg32::next() {
+  const uint64_t old_state = state_;
+  state_ = old_state * kPcgMultiplier + inc_;
+
+  const uint32_t xorshifted = static_cast<uint32_t>(((old_state >> 18u) ^ old_state) >> 27u);
+  const uint32_t rot = static_cast<uint32_t>(old_state >> 59u);
+  return (xorshifted >> rot) | (xorshifted << ((32u - rot) & 31u));
+}
+
+float Pcg32::nextUnitFloat() {
+  const uint32_t bits = next() >> 8u;  // 24 bits
+  return (static_cast<float>(bits) + 0.5f) / kUnitFloatScale;
+}
+
+float nextGaussian(Pcg32& rng) {
+  // Box-Muller. O segundo normal do par é descartado de propósito: guardar o
+  // spare criaria estado escondido cuja validade depende da ordem das chamadas,
+  // e a 1 Hz o custo de dois draws por amostra é irrelevante perto disso.
+  //
+  // Com 24 bits de uniforme, o menor u1 possível limita |z| em ~5.9 sigma —
+  // cauda truncada em um evento a cada ~10^9 amostras, ou ~95 anos a 1 Hz.
+  const float u1 = rng.nextUnitFloat();
+  const float u2 = rng.nextUnitFloat();
+  return std::sqrt(-2.0f * std::log(u1)) * std::cos(kTwoPi * u2);
+}
+
+SensorArray::SensorArray(uint64_t seed_value) : seed_(seed_value) { reseed(seed_value); }
+
+void SensorArray::reseed(uint64_t seed_value) {
+  seed_ = seed_value;
+  for (uint8_t i = 0; i < kChannelCount; ++i) {
+    const Channel channel = static_cast<Channel>(i);
+    config_[i].sigma_k = kDefaultSigmaK;
+    config_[i].bias_k = kDefaultBiasK;
+    rng_[i].seed(seed_value, streamFor(channel));
+  }
+}
+
+void SensorArray::setSigma(Channel channel, float sigma_k) {
+  if (!isValid(channel)) {
+    return;
+  }
+  config_[channel].sigma_k = sigma_k < 0.0f ? 0.0f : sigma_k;
+}
+
+void SensorArray::setBias(Channel channel, float bias_k) {
+  if (!isValid(channel)) {
+    return;
+  }
+  config_[channel].bias_k = bias_k;
+}
+
+void SensorArray::setConfig(Channel channel, const ChannelConfig& config) {
+  setSigma(channel, config.sigma_k);
+  setBias(channel, config.bias_k);
+}
+
+const ChannelConfig& SensorArray::config(Channel channel) const {
+  return config_[isValid(channel) ? channel : kOil];
+}
+
+float SensorArray::read(Channel channel, float true_temperature_k) {
+  if (!isValid(channel)) {
+    return true_temperature_k;
+  }
+
+  // O draw acontece mesmo com sigma = 0 para que a posição do stream dependa só
+  // da contagem de leituras, e não da configuração: assim dá para comparar duas
+  // runs com bias diferente sobre exatamente a mesma realização de ruído.
+  const float noise_k = nextGaussian(rng_[channel]);
+  return true_temperature_k + config_[channel].sigma_k * noise_k + config_[channel].bias_k;
+}
+
+size_t SensorArray::describe(char* out, size_t out_len) const {
+  if (out == nullptr || out_len == 0) {
+    return 0;
+  }
+
+  static const char kFormat[] =
+      "{\"rng\":\"pcg32\",\"seed\":%llu,\"channels\":["
+      "{\"name\":\"%s\",\"sigma_k\":%.4f,\"bias_k\":%.4f},"
+      "{\"name\":\"%s\",\"sigma_k\":%.4f,\"bias_k\":%.4f}]}";
+
+  const ChannelConfig& oil = config_[kOil];
+  const ChannelConfig& hs = config_[kHotspot];
+  const int written = std::snprintf(
+      out, out_len, kFormat, static_cast<unsigned long long>(seed_), nameOf(kOil),
+      static_cast<double>(oil.sigma_k), static_cast<double>(oil.bias_k), nameOf(kHotspot),
+      static_cast<double>(hs.sigma_k), static_cast<double>(hs.bias_k));
+  if (written < 0) {
+    out[0] = '\0';
+    return 0;
+  }
+
+  // snprintf devolve o tamanho que a string teria sem truncamento.
+  const size_t needed = static_cast<size_t>(written);
+  return needed < out_len ? needed : out_len - 1;
+}
+
+}  // namespace sensors
