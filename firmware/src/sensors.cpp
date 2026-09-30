@@ -62,41 +62,48 @@ float nextGaussian(Pcg32& rng) {
   // e a 1 Hz o custo de dois draws por amostra é irrelevante perto disso.
   //
   // Com 24 bits de uniforme, o menor u1 possível limita |z| em ~5.9 sigma —
-  // cauda truncada em um evento a cada ~10^9 amostras, ou ~95 anos a 1 Hz.
+  // cauda truncada em um evento a cada ~3·10^8 amostras, ou ~8 anos a 1 Hz.
   const float u1 = rng.nextUnitFloat();
   const float u2 = rng.nextUnitFloat();
   return std::sqrt(-2.0f * std::log(u1)) * std::cos(kTwoPi * u2);
 }
 
-SensorArray::SensorArray(uint64_t seed_value) : seed_(seed_value) { reseed(seed_value); }
+SensorArray::SensorArray(uint64_t seed_value) : seed_(seed_value) {
+  for (ChannelConfig& config : config_) {
+    config = {kDefaultSigmaK, kDefaultBiasK};
+  }
+  reseed(seed_value);
+}
 
 void SensorArray::reseed(uint64_t seed_value) {
   seed_ = seed_value;
   for (uint8_t i = 0; i < kChannelCount; ++i) {
-    const Channel channel = static_cast<Channel>(i);
-    config_[i].sigma_k = kDefaultSigmaK;
-    config_[i].bias_k = kDefaultBiasK;
-    rng_[i].seed(seed_value, streamFor(channel));
+    rng_[i].seed(seed_value, streamFor(static_cast<Channel>(i)));
   }
 }
 
-void SensorArray::setSigma(Channel channel, float sigma_k) {
-  if (!isValid(channel)) {
-    return;
+bool SensorArray::setSigma(Channel channel, float sigma_k) {
+  // `sigma_k < 0` sozinho não pega NaN (toda comparação com NaN é falsa).
+  if (!isValid(channel) || !std::isfinite(sigma_k)) {
+    return false;
   }
   config_[channel].sigma_k = sigma_k < 0.0f ? 0.0f : sigma_k;
+  return true;
 }
 
-void SensorArray::setBias(Channel channel, float bias_k) {
-  if (!isValid(channel)) {
-    return;
+bool SensorArray::setBias(Channel channel, float bias_k) {
+  if (!isValid(channel) || !std::isfinite(bias_k)) {
+    return false;
   }
   config_[channel].bias_k = bias_k;
+  return true;
 }
 
-void SensorArray::setConfig(Channel channel, const ChannelConfig& config) {
-  setSigma(channel, config.sigma_k);
-  setBias(channel, config.bias_k);
+bool SensorArray::setConfig(Channel channel, const ChannelConfig& config) {
+  if (!std::isfinite(config.sigma_k) || !std::isfinite(config.bias_k)) {
+    return false;
+  }
+  return setSigma(channel, config.sigma_k) && setBias(channel, config.bias_k);
 }
 
 const ChannelConfig& SensorArray::config(Channel channel) const {

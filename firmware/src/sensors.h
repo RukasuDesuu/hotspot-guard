@@ -79,17 +79,26 @@ class SensorArray {
  public:
   explicit SensorArray(uint64_t seed = kDefaultSeed);
 
-  // Reinicia todos os streams. Duas instâncias com a mesma seed produzem
-  // exatamente a mesma sequência de leituras.
+  // Reinicia todos os streams e só eles: sigma e bias configurados sobrevivem.
+  // É isso que permite repetir uma run com falha injetada (F-004) apenas
+  // voltando a seed, em qualquer ordem em relação aos setters. Duas instâncias
+  // com a mesma seed e a mesma config produzem exatamente as mesmas leituras.
   void reseed(uint64_t seed);
 
   uint64_t seed() const { return seed_; }
 
-  // Valores negativos são saturados em 0 K: sigma < 0 não tem significado
+  // Devolvem false e mantêm o valor anterior para canal inválido ou valor
+  // não-finito: um NaN/inf aceito aqui viraria todas as leituras do canal e a
+  // linha do describe(), que deixaria de ser JSON válido. O retorno existe para
+  // quem aplica config vinda de fora (o /fault/inject) poder recusar a requisição.
+  //
+  // Sigma negativo é saturado em 0 K (e aceito): sigma < 0 não tem significado
   // físico e silenciaria o ruído de forma difícil de perceber no log.
-  void setSigma(Channel channel, float sigma_k);
-  void setBias(Channel channel, float bias_k);
-  void setConfig(Channel channel, const ChannelConfig& config);
+  bool setSigma(Channel channel, float sigma_k);
+  bool setBias(Channel channel, float bias_k);
+
+  // Tudo ou nada: se um dos campos for recusado, nenhum é aplicado.
+  bool setConfig(Channel channel, const ChannelConfig& config);
 
   const ChannelConfig& config(Channel channel) const;
 
