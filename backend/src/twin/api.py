@@ -12,8 +12,10 @@ from twin.instrumentation import configure_logging, install_instrumentation
 configure_logging()
 
 # Version tracks the /twin/* API contract, not the package (see CHANGELOG.md).
-# 0.2.0 freezes the POST /twin/step request/response shape (Fase 1, tarefa 1.6).
-app = FastAPI(title="Twin Trafo Backend", version="0.2.0")
+# 0.2.0 froze the POST /twin/step request/response shape (Fase 1, tarefa 1.6);
+# 0.3.0 narrows what that shape accepts (I_load capped at the spec's K = 1.5)
+# and what a 422 body carries back, both of which clients can observe.
+app = FastAPI(title="Twin Trafo Backend", version="0.3.0")
 install_instrumentation(app)
 
 
