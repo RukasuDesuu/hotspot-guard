@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Gera a tabela PROGMEM de `firmware/src/load_profile.cpp`.
 
-Fora do build: PlatformIO só compila `src/`, e o CI só roda clang-format em
-`src/` e `include/`. Este script existe para dar procedência à tabela — nenhum
+Fora do build: PlatformIO só compila `src/`, e o clang-format do CI só olha
+`src/`, `include/` e `test/`. Este script existe para dar procedência à tabela — nenhum
 dos 1440 números é digitado à mão, todos saem das 24 âncoras horárias abaixo.
 
 Uso:

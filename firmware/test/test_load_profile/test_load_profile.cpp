@@ -39,12 +39,16 @@ void test_known_trough_near_4h() {
 }
 
 void test_long_uptime_precision() {
-  // Regressão do achado de revisão: com t_s em float32, a fase na virada do
-  // dia já teria derivado de forma perceptível depois de ~500 dias simulados
-  // de uptime continuo. Em double, a periodicidade tem que se manter exata
-  // dentro da mesma tolerancia de sempre.
-  const double far_future = 500.0 * kDayLengthS;
-  TEST_ASSERT_FLOAT_WITHIN(1e-3f, KAt(0.0), KAt(far_future));
+  // Regressao do achado de revisao: com t_s em float32, a fase deriva depois de
+  // ~500 dias simulados de uptime continuo. O instante tem que ficar FORA da
+  // virada do dia: 500*86400 = 43200000 e exato em float32 e o fmod da zero,
+  // logo um multiplo inteiro de dia passaria igual nos dois caminhos e nao
+  // testaria nada. Com o offset de 37.5 s o passo do float32 nessa magnitude
+  // (4 s) arredonda a fase para 36.0 s, um erro medido de 3.5e-05 em K; em
+  // double a fase sai exata e a diferenca e zero, dai a tolerancia apertada.
+  const double offset_s = 37.5;
+  const double far_future = 500.0 * kDayLengthS + offset_s;
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, KAt(offset_s), KAt(far_future));
 }
 
 int main(int /*argc*/, char** /*argv*/) {
