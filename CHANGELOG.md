@@ -36,6 +36,26 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 `/metrics` é operacional, não faz parte do contrato `/twin/*` — sem bump
 de versão.
 
+## [0.3.0] — 2026-09-30
+
+Endurece a validação de `POST /twin/step` (issue #54, levantado na review do
+PR #51). O contrato congelado em 0.2.0 não muda de forma — o que muda é o que
+ele aceita e o que devolve em caso de recusa, ambos observáveis por quem chama.
+
+### Alterado
+- `I_load` passa a exigir `le=1.5` além do `ge=0.0`, fechando a faixa de
+  K = I/I_r definida na spec §4 (a mesma que `firmware/src/plant.h` declara;
+  a planta em si só satura K negativo em runtime, o limite superior é checado
+  aqui). Um payload com `I_load` acima de 1.5 — tipicamente erro de unidade no
+  ESP32 — agora é recusado com 422 em vez de passar como carga válida.
+- O handler de `RequestValidationError` só remove o campo `input` quando o
+  valor recusado não é serializável em JSON com `allow_nan=False`. Antes
+  removia de todo erro: os 422 comuns (campo faltando, tipo errado) serializam
+  sem problema, e o valor recusado é justamente o que interessa a quem depura o
+  payload. O teste é de serialização, não de tipo, porque em erros `missing` e
+  `extra_forbidden` o Pydantic devolve em `input` o corpo inteiro ou uma lista,
+  com o valor não-finito aninhado dentro.
+
 ## [0.2.0] — 2026-09-11
 
 Fase 1, tarefa 1.6: primeiro corte de `POST /twin/step`. O contrato do
@@ -82,6 +102,7 @@ apenas `GET /health` existe, e a versão `0.1.0` marca o ponto de partida.
 - CI GitHub Actions: matriz `{3.11, 3.12}`, lint + mypy + pytest no backend,
   `pio check` + `pio run` + `clang-format` no firmware.
 
-[Não lançado]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.2.0...HEAD
+[Não lançado]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/RukasuDesuu/hotspot-guard/releases/tag/v0.1.0
