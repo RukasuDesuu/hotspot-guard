@@ -10,8 +10,78 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ## [Não lançado]
 
-_Fase 1 congela o contrato de `POST /twin/step` (tarefa 1.6). A entrada
-correspondente e o bump de versão entram aqui quando isso acontecer._
+### Adicionado
+- Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
+  JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
+  `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por
+  request.
+- `GET /metrics` em formato Prometheus (`prometheus-client`), fora do
+  schema OpenAPI: contador `twin_requests_total`, histograma
+  `twin_request_latency_seconds` (buckets densos em torno de 200 ms, o alvo
+  do Gate 1 → 2), gauges `twin_residual_oil` / `twin_residual_hs` /
+  `twin_life_consumed_hours`.
+- **Atenção:** os três gauges são exportados em `0.0` até a Fase 2 alimentá-los,
+  e `0.0` é indistinguível de "resíduo nulo, sem falha". Não montar alarme nem
+  painel sobre eles antes da Fase 2.
+- `TWIN_LOG_LEVEL` com valor desconhecido emite um aviso e cai para `INFO`,
+  em vez de degradar a flag de debug em silêncio.
+- Os loggers do uvicorn (`uvicorn`, `uvicorn.access`, `uvicorn.error`) passam
+  a propagar para o root, de modo que o access log também sai em JSON.
+- Requests que terminam em exceção não tratada também são contados
+  (`status="500"`) e logados (nível `ERROR`, com traceback) — antes o 500
+  não deixava rastro em nenhum dos dois canais.
+- Requests sem rota correspondente são agrupados sob `path="<unmatched>"`:
+  o path cru é controlado por quem chama e criaria uma série nova por 404.
+
+`/metrics` é operacional, não faz parte do contrato `/twin/*` — sem bump
+de versão.
+
+## [0.3.0] — 2026-09-30
+
+Endurece a validação de `POST /twin/step` (issue #54, levantado na review do
+PR #51). O contrato congelado em 0.2.0 não muda de forma — o que muda é o que
+ele aceita e o que devolve em caso de recusa, ambos observáveis por quem chama.
+
+### Alterado
+- `I_load` passa a exigir `le=1.5` além do `ge=0.0`, fechando a faixa de
+  K = I/I_r definida na spec §4 (a mesma que `firmware/src/plant.h` declara;
+  a planta em si só satura K negativo em runtime, o limite superior é checado
+  aqui). Um payload com `I_load` acima de 1.5 — tipicamente erro de unidade no
+  ESP32 — agora é recusado com 422 em vez de passar como carga válida.
+- O handler de `RequestValidationError` só remove o campo `input` quando o
+  valor recusado não é serializável em JSON com `allow_nan=False`. Antes
+  removia de todo erro: os 422 comuns (campo faltando, tipo errado) serializam
+  sem problema, e o valor recusado é justamente o que interessa a quem depura o
+  payload. O teste é de serialização, não de tipo, porque em erros `missing` e
+  `extra_forbidden` o Pydantic devolve em `input` o corpo inteiro ou uma lista,
+  com o valor não-finito aninhado dentro.
+
+## [0.2.0] — 2026-09-11
+
+Fase 1, tarefa 1.6: primeiro corte de `POST /twin/step`. O contrato do
+endpoint fica **congelado** antes da Fase 2 — ainda sem modelo por trás. O
+endpoint ecoa `theta_*_meas` em `theta_*_pred` e zera resíduo, CUSUM e vida
+(`alarm = none`, `fault_hypothesis = null`); o modelo IEC 60076-7, o CUSUM e
+o estimador de vida entram nas Fases 2-4.
+
+### Adicionado
+- `POST /twin/step`: request Pydantic v2 (`StepRequest`, `extra="forbid"`,
+  `strict=True`) valida `t` ≥ 0, `I_load` ≥ 0, `theta_amb`, `theta_oil_meas`,
+  `theta_hs_meas`, todos finitos (`allow_inf_nan=False`); entrada malformada,
+  de tipo errado ou não-finita → 422.
+- Response (`StepResponse`) com a forma final do contrato (spec §6):
+  `theta_oil_pred`, `theta_hs_pred`, `residual_oil`, `residual_hs`,
+  `cusum_pos`, `cusum_neg`, `alarm`, `fault_hypothesis`, `life_consumed_h`.
+- `alarm` e `fault_hypothesis` como enums (`Alarm`, `FaultHypothesis`), não
+  strings livres; `fault_hypothesis` é obrigatório e anulável no schema
+  (sem default — o servidor sempre emite a chave).
+- Handler de `RequestValidationError` que remove o valor recusado do corpo do
+  422; um float não-finito ali quebraria a serialização e viraria 500.
+- Unidade do fio é °C (spec §6); a conversão para SI/Kelvin acontece na
+  fronteira da API (entra na Fase 2 junto com o modelo).
+
+### Alterado
+- `FastAPI(version=...)`: `0.1.0` → `0.2.0` (primeiro contrato `/twin/*`).
 
 ## [0.1.0] — 2026-09-02
 
@@ -32,5 +102,7 @@ apenas `GET /health` existe, e a versão `0.1.0` marca o ponto de partida.
 - CI GitHub Actions: matriz `{3.11, 3.12}`, lint + mypy + pytest no backend,
   `pio check` + `pio run` + `clang-format` no firmware.
 
-[Não lançado]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.1.0...HEAD
+[Não lançado]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/RukasuDesuu/hotspot-guard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/RukasuDesuu/hotspot-guard/releases/tag/v0.1.0

@@ -68,7 +68,10 @@ jobs:
       - name: Build firmware
         run: pio run
 
+      - name: Unit tests (host)
+        run: pio test -e native
+
       - name: Format check (clang-format)
         run: |
-          find src include -regex '.*\.\(cpp\|h\|hpp\)' -print0 \
+          find src include test -regex '.*\.\(cpp\|h\|hpp\)' -print0 \
             | xargs -0 -r clang-format --dry-run --Werror
