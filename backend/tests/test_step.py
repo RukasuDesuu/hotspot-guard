@@ -137,3 +137,32 @@ def test_step_ordinary_validation_error_keeps_input_for_debugging() -> None:
     payload = {**VALID_REQUEST, "I_load": "not-a-number"}
     body = client.post("/twin/step", json=payload).json()
     assert body["detail"][0]["input"] == "not-a-number"
+
+
+def test_step_non_finite_nested_in_missing_field_input_still_returns_422() -> None:
+    # Regressão (review do #55): num erro `missing` o Pydantic devolve o corpo
+    # *inteiro* em `input`, então o NaN fica aninhado. Um ESP32 com defeito pode
+    # mandar payload truncado e com NaN na mesma amostra, e checar só o tipo do
+    # próprio `input` deixava esse caso virar 500.
+    payload = {k: v for k, v in VALID_REQUEST.items() if k != "t"}
+    payload["I_load"] = float("nan")
+    response = client.post(
+        "/twin/step",
+        content=json.dumps(payload),
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]
+
+
+def test_step_non_finite_inside_extra_field_input_still_returns_422() -> None:
+    # Mesma regressão pelo outro lado: em `extra_forbidden` o `input` é uma
+    # lista/valor arbitrário, e o NaN pode estar dentro dela.
+    payload = {**VALID_REQUEST, "theta_core_meas": [float("nan")]}
+    response = client.post(
+        "/twin/step",
+        content=json.dumps(payload),
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]

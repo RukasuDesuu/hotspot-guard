@@ -44,14 +44,17 @@ ele aceita e o que devolve em caso de recusa, ambos observáveis por quem chama.
 
 ### Alterado
 - `I_load` passa a exigir `le=1.5` além do `ge=0.0`, fechando a faixa de
-  K = I/I_r definida na spec §4 (e a mesma que a planta em
-  `firmware/src/plant.h` aceita). Um payload com `I_load` acima de 1.5 —
-  tipicamente erro de unidade no ESP32 — agora é recusado com 422 em vez de
-  passar como carga válida.
+  K = I/I_r definida na spec §4 (a mesma que `firmware/src/plant.h` declara;
+  a planta em si só satura K negativo em runtime, o limite superior é checado
+  aqui). Um payload com `I_load` acima de 1.5 — tipicamente erro de unidade no
+  ESP32 — agora é recusado com 422 em vez de passar como carga válida.
 - O handler de `RequestValidationError` só remove o campo `input` quando o
-  valor recusado é um float não-finito. Antes removia de todo erro: os 422
-  comuns (campo faltando, tipo errado) serializam em JSON sem problema, e o
-  valor recusado é justamente o que interessa a quem depura o payload.
+  valor recusado não é serializável em JSON com `allow_nan=False`. Antes
+  removia de todo erro: os 422 comuns (campo faltando, tipo errado) serializam
+  sem problema, e o valor recusado é justamente o que interessa a quem depura o
+  payload. O teste é de serialização, não de tipo, porque em erros `missing` e
+  `extra_forbidden` o Pydantic devolve em `input` o corpo inteiro ou uma lista,
+  com o valor não-finito aninhado dentro.
 
 ## [0.2.0] — 2026-09-11
 

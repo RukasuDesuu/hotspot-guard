@@ -1,4 +1,4 @@
-import math
+import json
 from enum import StrEnum
 
 from fastapi import FastAPI, Request, status
@@ -19,8 +19,16 @@ app = FastAPI(title="Twin Trafo Backend", version="0.3.0")
 install_instrumentation(app)
 
 
-def _is_non_finite_float(value: object) -> bool:
-    return isinstance(value, float) and not math.isfinite(value)
+def _is_json_safe(value: object) -> bool:
+    # JSONResponse renders with allow_nan=False, so the test has to be whether
+    # the whole value serializes, not whether it *is* a non-finite float: for a
+    # `missing` error Pydantic puts the entire request body under `input`, and
+    # for `extra_forbidden` a list, so a NaN can sit nested inside either.
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 @app.exception_handler(RequestValidationError)
@@ -33,12 +41,14 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     # hide the rejected value on the far more common missing-field/wrong-type
     # 422s, which serialize to JSON just fine and are the ones most worth
     # debugging.
-    detail = jsonable_encoder(
-        [
-            {k: v for k, v in err.items() if not (k == "input" and _is_non_finite_float(v))}
-            for err in exc.errors()
-        ]
-    )
+    #
+    # The check runs on the *encoded* errors so that jsonable_encoder gets to
+    # convert what it can (a ValueError in `ctx`, say) before anything is judged
+    # unserializable — only values it cannot make JSON-compliant lose `input`.
+    detail = [
+        {k: v for k, v in err.items() if k != "input" or _is_json_safe(v)}
+        for err in jsonable_encoder(exc.errors())
+    ]
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": detail}
     )
@@ -86,7 +96,8 @@ class StepRequest(BaseModel):
 
     t: float = Field(ge=0.0, allow_inf_nan=False, description="Plant simulation time [s]")
     # Spec §4: K = I/I_r é definido em 0…1.5; acima disso não há significado
-    # físico (nem a planta, em firmware/src/plant.h, aceita K fora dessa faixa).
+    # físico. A planta (firmware/src/plant.h) declara a mesma faixa, mas só
+    # satura K negativo em runtime — o limite superior é checado aqui.
     I_load: float = Field(ge=0.0, le=1.5, allow_inf_nan=False, description="Load factor K [p.u.]")
     theta_amb: float = Field(allow_inf_nan=False, description="Ambient temperature [°C]")
     theta_oil_meas: float = Field(
