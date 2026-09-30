@@ -74,13 +74,13 @@ float nextGaussian(Pcg32& rng) {
   // e a 1 Hz o custo de dois draws por amostra é irrelevante perto disso.
   //
   // Com 24 bits de uniforme, o menor u1 possível limita |z| em ~5.9 sigma —
-  // cauda truncada em um evento a cada ~3·10^8 amostras, ou ~8 anos a 1 Hz.
+  // cauda truncada em um evento a cada ~2.5·10^8 amostras, ou ~8 anos a 1 Hz.
   const float u1 = rng.nextUnitFloat();
   const float u2 = rng.nextUnitFloat();
   return std::sqrt(-2.0f * std::log(u1)) * std::cos(kTwoPi * u2);
 }
 
-SensorArray::SensorArray(uint64_t seed_value) : seed_(seed_value) {
+SensorArray::SensorArray(uint64_t seed_value) {
   for (ChannelConfig& config : config_) {
     config = {kDefaultSigmaK, kDefaultBiasK};
   }
