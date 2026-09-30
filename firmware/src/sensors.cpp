@@ -23,6 +23,18 @@ bool isValid(Channel channel) { return static_cast<uint8_t>(channel) < kChannelC
 
 const char* nameOf(Channel channel) { return channel == kOil ? "oil" : "hotspot"; }
 
+// isfinite explícito porque as comparações de faixa sozinhas deixam passar
+// -inf no sigma (-inf <= kMaxSigmaK) e são falsas para NaN só por acidente.
+bool isAcceptableSigma(float sigma_k) { return std::isfinite(sigma_k) && sigma_k <= kMaxSigmaK; }
+
+bool isAcceptableBias(float bias_k) {
+  return std::isfinite(bias_k) && std::fabs(bias_k) <= kMaxBiasK;
+}
+
+// Sigma negativo não tem significado físico; saturar em vez de recusar mantém o
+// comportamento documentado desde o #49.
+float saturateSigma(float sigma_k) { return sigma_k < 0.0f ? 0.0f : sigma_k; }
+
 }  // namespace
 
 Pcg32::Pcg32() : state_(0), inc_(0) { seed(kDefaultSeed, kPcgDefaultStream); }
@@ -83,16 +95,15 @@ void SensorArray::reseed(uint64_t seed_value) {
 }
 
 bool SensorArray::setSigma(Channel channel, float sigma_k) {
-  // `sigma_k < 0` sozinho não pega NaN (toda comparação com NaN é falsa).
-  if (!isValid(channel) || !std::isfinite(sigma_k)) {
+  if (!isValid(channel) || !isAcceptableSigma(sigma_k)) {
     return false;
   }
-  config_[channel].sigma_k = sigma_k < 0.0f ? 0.0f : sigma_k;
+  config_[channel].sigma_k = saturateSigma(sigma_k);
   return true;
 }
 
 bool SensorArray::setBias(Channel channel, float bias_k) {
-  if (!isValid(channel) || !std::isfinite(bias_k)) {
+  if (!isValid(channel) || !isAcceptableBias(bias_k)) {
     return false;
   }
   config_[channel].bias_k = bias_k;
@@ -100,10 +111,13 @@ bool SensorArray::setBias(Channel channel, float bias_k) {
 }
 
 bool SensorArray::setConfig(Channel channel, const ChannelConfig& config) {
-  if (!std::isfinite(config.sigma_k) || !std::isfinite(config.bias_k)) {
+  // Valida tudo antes de escrever qualquer campo: é isso que garante o "tudo ou
+  // nada", sem depender da ordem de avaliação de chamadas aos setters.
+  if (!isValid(channel) || !isAcceptableSigma(config.sigma_k) || !isAcceptableBias(config.bias_k)) {
     return false;
   }
-  return setSigma(channel, config.sigma_k) && setBias(channel, config.bias_k);
+  config_[channel] = {saturateSigma(config.sigma_k), config.bias_k};
+  return true;
 }
 
 const ChannelConfig& SensorArray::config(Channel channel) const {

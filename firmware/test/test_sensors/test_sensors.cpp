@@ -14,6 +14,8 @@ using sensors::ChannelConfig;
 using sensors::kDefaultBiasK;
 using sensors::kDefaultSigmaK;
 using sensors::kHotspot;
+using sensors::kMaxBiasK;
+using sensors::kMaxSigmaK;
 using sensors::kOil;
 using sensors::SensorArray;
 
@@ -58,11 +60,11 @@ void test_reseed_preserves_injected_config() {
 // A ordem entre configurar e reseedar não pode mudar as leituras.
 void test_replay_is_independent_of_call_order() {
   SensorArray first(kSeed);
-  first.setBias(kHotspot, kInjectedBiasK);
+  TEST_ASSERT_TRUE(first.setBias(kHotspot, kInjectedBiasK));
 
   SensorArray replay(kSeed);
   replay.read(kHotspot, kTrueK);  // desloca o stream, como uma run em andamento
-  replay.setBias(kHotspot, kInjectedBiasK);
+  TEST_ASSERT_TRUE(replay.setBias(kHotspot, kInjectedBiasK));
   replay.reseed(kSeed);
 
   for (int i = 0; i < kSamples; ++i) {
@@ -112,14 +114,41 @@ void test_negative_sigma_saturates_to_zero() {
   TEST_ASSERT_EQUAL_FLOAT(0.0f, s.config(kOil).sigma_k);
 }
 
-// A linha do describe() é lida por parser JSON na análise offline, e JSON não
-// tem representação para nan/inf.
-void test_describe_stays_valid_json_after_rejected_values() {
+// Finito não basta: sigma perto de FLT_MAX estoura em sigma·z, e um número de
+// 39 dígitos trunca a linha do describe().
+void test_setters_reject_values_outside_physical_range() {
   SensorArray s(kSeed);
-  s.setSigma(kOil, NAN);
-  s.setBias(kHotspot, INFINITY);
+  TEST_ASSERT_TRUE(s.setSigma(kOil, kMaxSigmaK));
+  TEST_ASSERT_FALSE(s.setSigma(kOil, kMaxSigmaK * 1.01f));
+  TEST_ASSERT_FALSE(s.setSigma(kOil, 3.4e38f));
+  TEST_ASSERT_TRUE(s.setBias(kHotspot, -kMaxBiasK));
+  TEST_ASSERT_TRUE(s.setBias(kHotspot, kMaxBiasK));
+  TEST_ASSERT_FALSE(s.setBias(kHotspot, kMaxBiasK * 1.01f));
+  TEST_ASSERT_FALSE(s.setBias(kHotspot, -3.4e38f));
+  TEST_ASSERT_FALSE(s.setConfig(kOil, ChannelConfig{1e30f, 0.0f}));
+  AssertReadsFinite(s);
+}
+
+void test_set_config_rejects_invalid_channel() {
+  SensorArray s(kSeed);
+  const ChannelConfig good = {0.9f, 1.0f};
+  TEST_ASSERT_FALSE(s.setConfig(sensors::kChannelCount, good));
+  TEST_ASSERT_EQUAL_FLOAT(kDefaultSigmaK, s.config(kOil).sigma_k);
+}
+
+// A linha do describe() é lida por parser JSON na análise offline. No pior caso
+// aceito pelos setters (extremos da faixa nos dois canais) ela tem que caber
+// inteira no buffer e não pode conter nan/inf, que JSON não representa.
+void test_describe_fits_and_is_finite_at_range_extremes() {
+  SensorArray s(kSeed);
+  const ChannelConfig worst = {kMaxSigmaK, -kMaxBiasK};
+  TEST_ASSERT_TRUE(s.setConfig(kOil, worst));
+  TEST_ASSERT_TRUE(s.setConfig(kHotspot, worst));
   char line[256];
-  TEST_ASSERT_GREATER_THAN(0, s.describe(line, sizeof(line)));
+  const size_t len = s.describe(line, sizeof(line));
+  TEST_ASSERT_GREATER_THAN(0, len);
+  TEST_ASSERT_LESS_THAN(sizeof(line) - 1, len);  // == sizeof-1 seria truncamento
+  TEST_ASSERT_EQUAL_CHAR('}', line[len - 1]);
   TEST_ASSERT_NULL(strstr(line, "nan"));
   TEST_ASSERT_NULL(strstr(line, "inf"));
 }
@@ -133,6 +162,8 @@ int main() {
   RUN_TEST(test_set_bias_rejects_non_finite);
   RUN_TEST(test_set_config_is_all_or_nothing);
   RUN_TEST(test_negative_sigma_saturates_to_zero);
-  RUN_TEST(test_describe_stays_valid_json_after_rejected_values);
+  RUN_TEST(test_setters_reject_values_outside_physical_range);
+  RUN_TEST(test_set_config_rejects_invalid_channel);
+  RUN_TEST(test_describe_fits_and_is_finite_at_range_extremes);
   return UNITY_END();
 }
