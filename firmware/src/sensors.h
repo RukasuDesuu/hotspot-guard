@@ -32,6 +32,14 @@ constexpr float kDefaultSigmaK = 0.3f;
 // nunca condição normal de operação.
 constexpr float kDefaultBiasK = 0.0f;
 
+// Faixa aceita pelos setters. Não é limite físico de nenhum sensor específico:
+// é uma ordem de grandeza acima de qualquer falha da suíte (F-004 usa +2 K) e
+// pequena o bastante para sigma·z + bias nunca estourar o float e para a linha
+// do describe() ter largura fixa. Sem ela, um sigma finito perto de FLT_MAX
+// vindo do /fault/inject passaria pela validação e daria leituras inf.
+constexpr float kMaxSigmaK = 50.0f;
+constexpr float kMaxBiasK = 50.0f;
+
 // Seed default. O valor é arbitrário; o que importa é ser fixo e logado. A
 // reprodutibilidade exigida pela DoD vem da seed ser explícita — nunca de
 // entropia de boot (millis(), analogRead() em pino solto, etc.).
@@ -79,17 +87,29 @@ class SensorArray {
  public:
   explicit SensorArray(uint64_t seed = kDefaultSeed);
 
-  // Reinicia todos os streams. Duas instâncias com a mesma seed produzem
-  // exatamente a mesma sequência de leituras.
+  // Reinicia todos os streams e só eles: sigma e bias configurados sobrevivem.
+  // É isso que permite repetir uma run com falha injetada (F-004) apenas
+  // voltando a seed, em qualquer ordem em relação aos setters. Duas instâncias
+  // com a mesma seed e a mesma config produzem exatamente as mesmas leituras.
   void reseed(uint64_t seed);
 
   uint64_t seed() const { return seed_; }
 
-  // Valores negativos são saturados em 0 K: sigma < 0 não tem significado
+  // Devolvem false e mantêm o valor anterior para canal inválido, valor
+  // não-finito ou fora de kMaxSigmaK/kMaxBiasK: um valor desses viraria todas as
+  // leituras do canal e a linha do describe(), que deixaria de ser JSON válido.
+  // O retorno existe para quem aplica config vinda de fora (o /fault/inject)
+  // poder recusar a requisição, daí o [[nodiscard]].
+  //
+  // Sigma negativo é saturado em 0 K (e aceito): sigma < 0 não tem significado
   // físico e silenciaria o ruído de forma difícil de perceber no log.
-  void setSigma(Channel channel, float sigma_k);
-  void setBias(Channel channel, float bias_k);
-  void setConfig(Channel channel, const ChannelConfig& config);
+  [[nodiscard]] bool setSigma(Channel channel, float sigma_k);
+  [[nodiscard]] bool setBias(Channel channel, float bias_k);
+
+  // Tudo ou nada: se um dos campos for recusado, nenhum é aplicado. Limpar uma
+  // falha injetada é setConfig(canal, {kDefaultSigmaK, kDefaultBiasK}), já que
+  // reseed() não mexe na config.
+  [[nodiscard]] bool setConfig(Channel channel, const ChannelConfig& config);
 
   const ChannelConfig& config(Channel channel) const;
 

@@ -23,6 +23,18 @@ bool isValid(Channel channel) { return static_cast<uint8_t>(channel) < kChannelC
 
 const char* nameOf(Channel channel) { return channel == kOil ? "oil" : "hotspot"; }
 
+// isfinite explícito porque as comparações de faixa sozinhas deixam passar
+// -inf no sigma (-inf <= kMaxSigmaK) e são falsas para NaN só por acidente.
+bool isAcceptableSigma(float sigma_k) { return std::isfinite(sigma_k) && sigma_k <= kMaxSigmaK; }
+
+bool isAcceptableBias(float bias_k) {
+  return std::isfinite(bias_k) && std::fabs(bias_k) <= kMaxBiasK;
+}
+
+// Sigma negativo não tem significado físico; saturar em vez de recusar mantém o
+// comportamento documentado desde o #49.
+float saturateSigma(float sigma_k) { return sigma_k < 0.0f ? 0.0f : sigma_k; }
+
 }  // namespace
 
 Pcg32::Pcg32() : state_(0), inc_(0) { seed(kDefaultSeed, kPcgDefaultStream); }
@@ -62,41 +74,52 @@ float nextGaussian(Pcg32& rng) {
   // e a 1 Hz o custo de dois draws por amostra é irrelevante perto disso.
   //
   // Com 24 bits de uniforme, o menor u1 possível limita |z| em ~5.9 sigma —
-  // cauda truncada em um evento a cada ~10^9 amostras, ou ~95 anos a 1 Hz.
+  // cauda truncada em um evento a cada ~2.5·10^8 amostras, ou ~8 anos a 1 Hz.
   const float u1 = rng.nextUnitFloat();
   const float u2 = rng.nextUnitFloat();
   return std::sqrt(-2.0f * std::log(u1)) * std::cos(kTwoPi * u2);
 }
 
-SensorArray::SensorArray(uint64_t seed_value) : seed_(seed_value) { reseed(seed_value); }
+// Um inicializador por canal, escrito à mão: um canal novo sem entrada aqui
+// nasceria com sigma = 0 em silêncio, daí o static_assert.
+static_assert(kChannelCount == 2, "inicialize config_ do canal novo no construtor");
+
+SensorArray::SensorArray(uint64_t seed_value)
+    : config_{{kDefaultSigmaK, kDefaultBiasK}, {kDefaultSigmaK, kDefaultBiasK}} {
+  reseed(seed_value);
+}
 
 void SensorArray::reseed(uint64_t seed_value) {
   seed_ = seed_value;
   for (uint8_t i = 0; i < kChannelCount; ++i) {
-    const Channel channel = static_cast<Channel>(i);
-    config_[i].sigma_k = kDefaultSigmaK;
-    config_[i].bias_k = kDefaultBiasK;
-    rng_[i].seed(seed_value, streamFor(channel));
+    rng_[i].seed(seed_value, streamFor(static_cast<Channel>(i)));
   }
 }
 
-void SensorArray::setSigma(Channel channel, float sigma_k) {
-  if (!isValid(channel)) {
-    return;
+bool SensorArray::setSigma(Channel channel, float sigma_k) {
+  if (!isValid(channel) || !isAcceptableSigma(sigma_k)) {
+    return false;
   }
-  config_[channel].sigma_k = sigma_k < 0.0f ? 0.0f : sigma_k;
+  config_[channel].sigma_k = saturateSigma(sigma_k);
+  return true;
 }
 
-void SensorArray::setBias(Channel channel, float bias_k) {
-  if (!isValid(channel)) {
-    return;
+bool SensorArray::setBias(Channel channel, float bias_k) {
+  if (!isValid(channel) || !isAcceptableBias(bias_k)) {
+    return false;
   }
   config_[channel].bias_k = bias_k;
+  return true;
 }
 
-void SensorArray::setConfig(Channel channel, const ChannelConfig& config) {
-  setSigma(channel, config.sigma_k);
-  setBias(channel, config.bias_k);
+bool SensorArray::setConfig(Channel channel, const ChannelConfig& config) {
+  // Valida tudo antes de escrever qualquer campo: é isso que garante o "tudo ou
+  // nada", sem depender da ordem de avaliação de chamadas aos setters.
+  if (!isValid(channel) || !isAcceptableSigma(config.sigma_k) || !isAcceptableBias(config.bias_k)) {
+    return false;
+  }
+  config_[channel] = {saturateSigma(config.sigma_k), config.bias_k};
+  return true;
 }
 
 const ChannelConfig& SensorArray::config(Channel channel) const {
