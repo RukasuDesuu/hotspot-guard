@@ -157,6 +157,17 @@ const uint16_t kProfile[kPoints] PROGMEM = {
 }  // namespace
 
 float KAt(double t_s) {
+  // Um t_s nao-finito envenenaria o cast para uint16_t mais abaixo: NaN e Inf
+  // convertidos para inteiro sao UB, nao um saturate bem definido, e o clamp
+  // `i >= kPoints` nao salva porque o compilador pode otimizar assumindo que o
+  // caminho nao ocorre. Mesma classe de guarda que SafeLoad() ja aplica em
+  // plant.cpp ao NaN que pow() devolve com base negativa. Achado de revisao:
+  // nao alcancavel hoje, mas facil de esquecer quando o modulo for ligado ao
+  // laco principal.
+  if (!isfinite(t_s)) {
+    return 0.0f;
+  }
+
   // fmod preserva o sinal do dividendo, então um t_s negativo (o chamador
   // pode estar rebobinando um cenário de teste) precisa do empurrão de volta
   // para [0, 86400). O cálculo é em double — ver a nota no header sobre por

@@ -3,6 +3,7 @@
 // continuidade na virada do dia, o wrap de t_s negativo/multi-dia, e a
 // precisão de KAt para um t_s que acumula por muito tempo (o motivo de
 // KAt agora receber `double`, não `float` — ver o header do módulo).
+#include <math.h>
 #include <unity.h>
 
 #include "load_profile.h"
@@ -51,6 +52,15 @@ void test_long_uptime_precision() {
   TEST_ASSERT_FLOAT_WITHIN(1e-6f, KAt(offset_s), KAt(far_future));
 }
 
+void test_non_finite_time_returns_zero() {
+  // Guarda de NaN/Inf: sem ela o cast de x para uint16_t seria UB. Zero e o
+  // valor de retorno escolhido, o mesmo criterio do SafeLoad() em plant.cpp.
+  const double inf = HUGE_VAL;
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, KAt(inf));
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, KAt(-inf));
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, KAt(inf - inf));  // NaN sem depender de NAN
+}
+
 int main(int /*argc*/, char** /*argv*/) {
   UNITY_BEGIN();
   RUN_TEST(test_day_wrap_continuity);
@@ -59,5 +69,6 @@ int main(int /*argc*/, char** /*argv*/) {
   RUN_TEST(test_known_peak_near_19h);
   RUN_TEST(test_known_trough_near_4h);
   RUN_TEST(test_long_uptime_precision);
+  RUN_TEST(test_non_finite_time_returns_zero);
   return UNITY_END();
 }
