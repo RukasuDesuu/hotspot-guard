@@ -80,10 +80,12 @@ float nextGaussian(Pcg32& rng) {
   return std::sqrt(-2.0f * std::log(u1)) * std::cos(kTwoPi * u2);
 }
 
-SensorArray::SensorArray(uint64_t seed_value) {
-  for (ChannelConfig& config : config_) {
-    config = {kDefaultSigmaK, kDefaultBiasK};
-  }
+// Um inicializador por canal, escrito à mão: um canal novo sem entrada aqui
+// nasceria com sigma = 0 em silêncio, daí o static_assert.
+static_assert(kChannelCount == 2, "inicialize config_ do canal novo no construtor");
+
+SensorArray::SensorArray(uint64_t seed_value)
+    : config_{{kDefaultSigmaK, kDefaultBiasK}, {kDefaultSigmaK, kDefaultBiasK}} {
   reseed(seed_value);
 }
 
