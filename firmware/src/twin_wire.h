@@ -41,11 +41,19 @@ struct TwinReply {
 // chaves cabem em ~150 bytes; a folga cobre t_sim de vários anos simulados.
 constexpr size_t kTwinRequestMaxLen = 256;
 
-// Política de envio (issue #4): cada tentativa tem timeout de 500 ms e, depois
-// da primeira, até 3 novas tentativas com espera dobrando a partir de 100 ms.
-// Pior caso por amostra: 4·500 + 100 + 200 + 400 = 2,7 s — maior que o período
-// de 1 s do loop, e é por isso que o envio roda numa task própria e não no
-// loop da planta.
+// Política de envio (issue #4): até 3 retries após a primeira tentativa, com
+// espera dobrando a partir de 100 ms. kTwinAttemptTimeoutMs vai para
+// setConnectTimeout e setTimeout do HTTPClient, mas NÃO é um prazo de 500 ms
+// por tentativa — o HTTPClient do core 2.0.x não oferece isso:
+//  - conexão e leitura são orçamentos independentes (até ~500 ms + leitura);
+//  - o timeout de socket tem granularidade de segundo: (500 + 500) / 1000 = 1 s;
+//  - na leitura do cabeçalho ele conta o intervalo ENTRE bytes, não o total,
+//    então um servidor que goteje bytes mantém a tentativa viva sem limite.
+// Contra o backend real (resposta de ~170 bytes) uma tentativa falha em ~1,5 s
+// no pior caso, e a rodada inteira em ~6,7 s. De qualquer forma é bem mais que
+// o período de 1 s do loop — e é por isso que o envio roda numa task própria,
+// fora do loop da planta: o tempo da tentativa não precisa ser exato para que
+// a planta não atrase.
 constexpr uint32_t kTwinAttemptTimeoutMs = 500;
 constexpr uint8_t kTwinMaxRetries = 3;
 constexpr uint32_t kTwinBackoffBaseMs = 100;

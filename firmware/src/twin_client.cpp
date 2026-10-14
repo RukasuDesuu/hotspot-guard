@@ -55,12 +55,21 @@ int PostOnce(HTTPClient& http, WiFiClient& tcp, const char* body, size_t body_le
   const int code = http.POST(reinterpret_cast<uint8_t*>(const_cast<char*>(body)), body_len);
   if (code >= 200 && code < 300) {
     // Leitura direta do stream para o buffer estático: getString() alocaria.
+    // Sem Content-Length (chunked, getSize() == -1) lê até o buffer encher ou o
+    // timeout do stream; corpo maior que o buffer fica truncado e cai em
+    // bad_reply no decode, separado de uma recusa do backend.
     const int content_len = http.getSize();
     WiFiClient* stream = http.getStreamPtr();
-    if (stream != nullptr && content_len > 0 && static_cast<size_t>(content_len) < kReplyMaxLen) {
-      reply_len = stream->readBytes(reply, static_cast<size_t>(content_len));
+    if (stream != nullptr) {
+      const size_t want = content_len >= 0 && static_cast<size_t>(content_len) < kReplyMaxLen
+                              ? static_cast<size_t>(content_len)
+                              : kReplyMaxLen - 1;
+      reply_len = stream->readBytes(reply, want);
     }
   }
+  // Sem http.end() no 2xx/4xx: o corpo não lido fica no socket, e é o próprio
+  // HTTPClient::connect() que o drena (while available() read()) antes de
+  // reusar a conexão. Não é vazamento de estado.
   if (code < 0) {
     // Conexão em estado desconhecido depois de timeout: começa limpa na próxima.
     http.end();
@@ -75,7 +84,7 @@ void SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& sample) 
   const size_t body_len = twin_wire_encode(sample, body, sizeof(body));
   if (body_len == 0) {
     portENTER_CRITICAL(&g_lock);
-    ++g_stats.rejected;
+    ++g_stats.encode_failed;
     portEXIT_CRITICAL(&g_lock);
     return;
   }
@@ -102,7 +111,7 @@ void SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& sample) 
         g_last_reply = parsed;
         g_has_reply = true;
       } else {
-        ++g_stats.rejected;
+        ++g_stats.bad_reply;
       }
       portEXIT_CRITICAL(&g_lock);
       return;

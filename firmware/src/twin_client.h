@@ -21,7 +21,9 @@
 // pelo painel.
 struct TwinClientStats {
   uint32_t sent_ok;             // 2xx com resposta decodificada
-  uint32_t rejected;            // 4xx (exceto 408/429) ou resposta ilegível: descartada
+  uint32_t encode_failed;       // Amostra não-finita: nem chegou a ser enviada
+  uint32_t rejected;            // Backend recusou: 4xx (exceto 408/429); descartada
+  uint32_t bad_reply;           // 2xx com corpo ilegível/truncado: o backend aceitou
   uint32_t gave_up;             // Esgotou os retries com erro transitório
   uint32_t dropped_queue_full;  // Submit encontrou a fila cheia
   uint32_t retries;             // Tentativas além da primeira
