@@ -1,0 +1,92 @@
+#include "twin_wire.h"
+
+#include <ArduinoJson.h>
+#include <math.h>
+#include <string.h>
+
+namespace {
+
+constexpr double kZeroCelsiusK = 273.15;
+
+// Capacidades fixas dos documentos ArduinoJson. StaticJsonDocument vive na
+// pilha de quem chama, sem heap: a DoD da issue #4 proíbe alocação em runtime.
+// 5 membros no request; 9 na resposta. Como o corpo chega como const char*, o
+// parser duplica no pool toda string, chaves inclusive (~130 bytes só delas);
+// 256 bytes cobrem chaves, `alarm` e `fault_hypothesis` com folga.
+constexpr size_t kRequestDocCapacity = JSON_OBJECT_SIZE(5);
+constexpr size_t kReplyDocCapacity = JSON_OBJECT_SIZE(9) + 256;
+
+double ToCelsius(double kelvin) { return kelvin - kZeroCelsiusK; }
+
+bool CopyString(JsonVariantConst v, char* dst, size_t dst_len) {
+  const char* s = v.as<const char*>();
+  if (s == nullptr) {
+    dst[0] = '\0';
+    return v.isNull();
+  }
+  if (strlen(s) >= dst_len) {
+    return false;
+  }
+  strcpy(dst, s);
+  return true;
+}
+
+bool ReadNumber(JsonObjectConst obj, const char* key, double& out) {
+  JsonVariantConst v = obj[key];
+  if (!v.is<double>()) {
+    return false;
+  }
+  out = v.as<double>();
+  return true;
+}
+
+}  // namespace
+
+size_t twin_wire_encode(const TwinSample& s, char* out, size_t out_len) {
+  if (!isfinite(s.t_sim_s) || !isfinite(s.k_load) || !isfinite(s.theta_amb_k) ||
+      !isfinite(s.theta_oil_meas_k) || !isfinite(s.theta_hs_meas_k)) {
+    return 0;
+  }
+  StaticJsonDocument<kRequestDocCapacity> doc;
+  doc["t"] = s.t_sim_s;
+  doc["I_load"] = s.k_load;
+  doc["theta_amb"] = ToCelsius(s.theta_amb_k);
+  doc["theta_oil_meas"] = ToCelsius(s.theta_oil_meas_k);
+  doc["theta_hs_meas"] = ToCelsius(s.theta_hs_meas_k);
+  if (doc.overflowed() || measureJson(doc) >= out_len) {
+    return 0;
+  }
+  return serializeJson(doc, out, out_len);
+}
+
+bool twin_wire_decode(const char* body, size_t len, TwinReply& out) {
+  StaticJsonDocument<kReplyDocCapacity> doc;
+  if (deserializeJson(doc, body, len) != DeserializationError::Ok) {
+    return false;
+  }
+  JsonObjectConst obj = doc.as<JsonObjectConst>();
+  if (obj.isNull()) {
+    return false;
+  }
+  return ReadNumber(obj, "theta_oil_pred", out.theta_oil_pred_c) &&
+         ReadNumber(obj, "theta_hs_pred", out.theta_hs_pred_c) &&
+         ReadNumber(obj, "residual_oil", out.residual_oil_k) &&
+         ReadNumber(obj, "residual_hs", out.residual_hs_k) &&
+         ReadNumber(obj, "cusum_pos", out.cusum_pos) &&
+         ReadNumber(obj, "cusum_neg", out.cusum_neg) &&
+         ReadNumber(obj, "life_consumed_h", out.life_consumed_h) &&
+         obj["alarm"].is<const char*>() && CopyString(obj["alarm"], out.alarm, sizeof(out.alarm)) &&
+         CopyString(obj["fault_hypothesis"], out.fault_hypothesis, sizeof(out.fault_hypothesis));
+}
+
+uint32_t twin_backoff_ms(uint8_t retry) {
+  if (retry == 0) {
+    return 0;
+  }
+  return kTwinBackoffBaseMs << (retry - 1U);
+}
+
+bool twin_should_retry(int code) {
+  // 429 e 5xx são do lado do servidor e passageiros; 408 é timeout de leitura.
+  return code < 0 || code == 408 || code == 429 || code >= 500;
+}
