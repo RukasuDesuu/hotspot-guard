@@ -103,10 +103,9 @@ void loop() {
     const TwinClientStats tx = twin_client_stats();
     Serial.printf(
         "twin: submitted=%u ok=%u encode_failed=%u rejected=%u bad_reply=%u gave_up=%u overflow=%u "
-        "backlog=%u "
-        "retries=%u rtt=%u ms\n",
+        "backlog=%u retries=%u rtt_p50=%u ms rtt_n=%u\n",
         tx.submitted, tx.sent_ok, tx.encode_failed, tx.rejected, tx.bad_reply, tx.gave_up,
-        tx.dropped_overflow, tx.backlog, tx.retries, tx.last_rtt_ms);
+        tx.dropped_overflow, tx.backlog, tx.retries, tx.rtt_p50_ms, tx.rtt_count);
   }
   ++g_tick_count;
 }

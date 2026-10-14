@@ -23,6 +23,14 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   política de drenagem (`twin_drain`) é testada no host, e um aviso na serial
   dispara quando o backlog fica acima de 150 amostras por mais de 60 s
   (envio mais lento que 1 amostra/s).
+- Backend: `TWIN_SAMPLE_LOG=<arquivo>.parquet` grava toda amostra aceita em
+  `POST /twin/step` (mais o instante de recepção) num Parquet, reescrito a
+  cada 60 amostras e no shutdown. Desligado por default. O contrato da API
+  não muda.
+- `python -m twin.link_report` julga o Gate 1 → 2 a partir desse Parquet
+  (perda, drift temporal) e do log serial do firmware (round-trip mediano,
+  novo campo `rtt_p50` na linha horária). `wokwi/run_gate_1_2.sh` orquestra
+  a run de 3600 amostras no Wokwi.
 - Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
   JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
   `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por

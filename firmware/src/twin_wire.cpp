@@ -90,3 +90,29 @@ bool twin_should_retry(int code) {
   // 429 e 5xx são do lado do servidor e passageiros; 408 é timeout de leitura.
   return code < 0 || code == 408 || code == 429 || code >= 500;
 }
+
+void RttHistogram::record(uint32_t rtt_ms) {
+  size_t i = rtt_ms / kBucketMs;
+  if (i >= kBuckets) {
+    i = kBuckets - 1;
+  }
+  ++buckets_[i];
+  ++count_;
+}
+
+uint32_t RttHistogram::p50_ms() const {
+  if (count_ == 0) {
+    return 0;
+  }
+  // Primeiro balde em que a contagem acumulada alcança metade (arredondada
+  // para cima) das amostras.
+  const uint32_t half = (count_ + 1U) / 2U;
+  uint32_t acc = 0;
+  for (size_t i = 0; i < kBuckets; ++i) {
+    acc += buckets_[i];
+    if (acc >= half) {
+      return static_cast<uint32_t>((i + 1) * kBucketMs);
+    }
+  }
+  return static_cast<uint32_t>(kBuckets * kBucketMs);
+}

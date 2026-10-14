@@ -47,6 +47,7 @@ const char* g_url = nullptr;
 // Stats e última resposta são escritos pela task de envio e lidos pelo loop.
 portMUX_TYPE g_lock = portMUX_INITIALIZER_UNLOCKED;
 TwinClientStats g_stats = {};
+RttHistogram g_rtt;
 TwinReply g_last_reply = {};
 bool g_has_reply = false;
 
@@ -121,6 +122,7 @@ TwinOutcome SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& s
       if (ok) {
         ++g_stats.sent_ok;
         g_stats.last_rtt_ms = rtt;
+        g_rtt.record(rtt);
         g_last_reply = parsed;
         g_has_reply = true;
       } else {
@@ -238,6 +240,11 @@ TwinClientStats twin_client_stats() {
   TwinClientStats s = g_stats;
   s.dropped_overflow = g_ring.dropped();
   s.backlog = static_cast<uint32_t>(g_ring.size());
+  s.rtt_p50_ms = g_rtt.p50_ms();
+  // Exposto porque o p50 descreve só os round-trips que fecharam o ciclo
+  // (bad_reply e falhas não entram): o link_report mostra sobre quantas
+  // amostras a mediana foi calculada.
+  s.rtt_count = g_rtt.count();
   portEXIT_CRITICAL(&g_lock);
   return s;
 }

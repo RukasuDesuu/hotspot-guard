@@ -104,6 +104,37 @@ void test_retry_only_transient_errors() {
   TEST_ASSERT_FALSE(twin_should_retry(404));
 }
 
+void test_rtt_histogram_median() {
+  RttHistogram h;
+  TEST_ASSERT_EQUAL_UINT32(0, h.p50_ms());
+  // 3 rápidos e 2 lentos: a mediana (48 ms) cai no balde [45, 50) ms.
+  h.record(42);
+  h.record(45);
+  h.record(48);
+  h.record(180);
+  h.record(5000);  // Satura no último balde em vez de estourar o índice.
+  TEST_ASSERT_EQUAL_UINT32(5, h.count());
+  TEST_ASSERT_EQUAL_UINT32(50, h.p50_ms());
+  // Mais dois lentos: a mediana passa a ser 180 ms, balde [180, 185).
+  h.record(300);
+  h.record(300);
+  TEST_ASSERT_EQUAL_UINT32(185, h.p50_ms());
+}
+
+// O gate exige p50 < 200 ms com comparação estrita. Uma mediana real de 194 ms
+// tem de reportar menos que 200 (com baldes de 10 ms reportava 200 e reprovava
+// um link que passa); 196 ms reporta 200 e reprova — a quantização aceita.
+void test_rtt_histogram_gate_boundary() {
+  RttHistogram ok;
+  for (int i = 0; i < 11; ++i) {
+    ok.record(194);
+  }
+  TEST_ASSERT_LESS_THAN_UINT32(200, ok.p50_ms());
+  RttHistogram edge;
+  edge.record(196);
+  TEST_ASSERT_EQUAL_UINT32(200, edge.p50_ms());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_encode_uses_contract_field_names_and_celsius);
@@ -114,5 +145,7 @@ int main() {
   RUN_TEST(test_decode_rejects_missing_field_and_garbage);
   RUN_TEST(test_backoff_doubles_from_base);
   RUN_TEST(test_retry_only_transient_errors);
+  RUN_TEST(test_rtt_histogram_median);
+  RUN_TEST(test_rtt_histogram_gate_boundary);
   return UNITY_END();
 }

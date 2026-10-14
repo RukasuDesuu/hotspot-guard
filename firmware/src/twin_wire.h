@@ -75,4 +75,28 @@ uint32_t twin_backoff_ms(uint8_t retry);
 // repetido: o mesmo corpo vai receber a mesma recusa.
 bool twin_should_retry(int code);
 
+// Histograma de round-trip para a mediana que o Gate 1 → 2 exige (< 200 ms).
+// Round-trip só é observável no cliente, e guardar cada amostra de uma run de
+// 3600 custaria 14 KB. Baldes de 5 ms (800 B): p50_ms() devolve o limite
+// superior do balde e o gate compara com `<` estrito, então a faixa de
+// medianas reais que reprova um link bom é [195, 200) ms — com 10 ms era
+// [190, 200).
+class RttHistogram {
+ public:
+  static constexpr uint32_t kBucketMs = 5;
+  static constexpr size_t kBuckets = 200;  // Último balde acumula tudo ≥ 995 ms
+
+  void record(uint32_t rtt_ms);
+
+  // Limite superior do balde que contém a mediana (estimativa conservadora:
+  // nunca menor que a mediana real). 0 se vazio.
+  uint32_t p50_ms() const;
+
+  uint32_t count() const { return count_; }
+
+ private:
+  uint32_t buckets_[kBuckets] = {};
+  uint32_t count_ = 0;
+};
+
 #endif  // TWIN_WIRE_H_
