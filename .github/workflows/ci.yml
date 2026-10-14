@@ -71,6 +71,9 @@ jobs:
       - name: Unit tests (host)
         run: pio test -e native
 
+      - name: Load profile table matches its generator
+        run: python3 tools/gen_load_profile.py --check
+
       - name: Format check (clang-format)
         run: |
           find src include test -regex '.*\.\(cpp\|h\|hpp\)' -print0 \
