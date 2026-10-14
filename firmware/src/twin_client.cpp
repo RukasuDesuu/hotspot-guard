@@ -4,14 +4,20 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
 #include <freertos/task.h>
+
+#include "sample_ring.h"
 
 namespace {
 
-// Folga de alguns segundos de amostras para absorver um soluço de rede sem
-// perda. O buffer de 300 amostras para queda longa de WiFi é a issue #5.
-constexpr UBaseType_t kQueueDepth = 8;
+// Espera entre rodadas de retry quando a rede está fora. A amostra continua na
+// cabeça do buffer; sem esta pausa a task giraria em falso a cada 700 ms de
+// backoff, disputando o core com a pilha WiFi que tenta reconectar.
+constexpr uint32_t kOutageBackoffMs = 1000;
+
+// Overflow é logado na primeira perda e depois a cada minuto de perdas, para
+// não afogar a serial durante uma queda longa.
+constexpr uint32_t kOverflowLogEvery = 60;
 
 // HTTPClient + WiFiClient + lwIP consomem ~5 KB de pilha num POST; 8 KB deixa
 // margem para o log de erro.
@@ -22,9 +28,10 @@ constexpr UBaseType_t kTaskPriority = 1;
 
 constexpr size_t kReplyMaxLen = 512;
 
-StaticQueue_t g_queue_storage;
-uint8_t g_queue_buffer[kQueueDepth * sizeof(TwinSample)];
-QueueHandle_t g_queue = nullptr;
+// ~12 KB em .bss. Protegido por g_lock: push vem do loop (core 1), peek/pop da
+// task de envio (core 0).
+SampleRing g_ring;
+TaskHandle_t g_task = nullptr;
 
 StaticTask_t g_task_tcb;
 StackType_t g_task_stack[kTaskStackWords];
@@ -77,7 +84,13 @@ int PostOnce(HTTPClient& http, WiFiClient& tcp, const char* body, size_t body_le
   return code;
 }
 
-void SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& sample) {
+enum class Outcome : uint8_t {
+  kDelivered,  // 2xx: sai do buffer
+  kRejected,   // Recusa permanente (4xx, corpo inválido): sai do buffer, contada
+  kTransient,  // Rede/servidor fora: fica na cabeça do buffer para a próxima rodada
+};
+
+Outcome SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& sample) {
   static char body[kTwinRequestMaxLen];
   static char reply[kReplyMaxLen];
 
@@ -86,7 +99,7 @@ void SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& sample) 
     portENTER_CRITICAL(&g_lock);
     ++g_stats.encode_failed;
     portEXIT_CRITICAL(&g_lock);
-    return;
+    return Outcome::kRejected;
   }
 
   for (uint8_t retry = 0; retry <= kTwinMaxRetries; ++retry) {
@@ -114,19 +127,22 @@ void SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& sample) 
         ++g_stats.bad_reply;
       }
       portEXIT_CRITICAL(&g_lock);
-      return;
+      // Mesmo com resposta ilegível o backend aceitou a amostra (2xx): reenviar
+      // só geraria uma duplicata no log dele.
+      return Outcome::kDelivered;
     }
     if (!twin_should_retry(code)) {
       Serial.printf("twin: HTTP %d, amostra t=%.0f descartada\n", code, sample.t_sim_s);
       portENTER_CRITICAL(&g_lock);
       ++g_stats.rejected;
       portEXIT_CRITICAL(&g_lock);
-      return;
+      return Outcome::kRejected;
     }
   }
   portENTER_CRITICAL(&g_lock);
   ++g_stats.gave_up;
   portEXIT_CRITICAL(&g_lock);
+  return Outcome::kTransient;
 }
 
 void SenderTask(void*) {
@@ -138,11 +154,28 @@ void SenderTask(void*) {
   http.setConnectTimeout(kTwinAttemptTimeoutMs);
   http.setTimeout(kTwinAttemptTimeoutMs);
 
+  // Envia sempre a cabeça do buffer e só a remove depois de entregue: é isso
+  // que garante que o backlog chega inteiro e em ordem após uma queda.
   TwinSample sample;
+  uint32_t seq = 0;
   for (;;) {
-    if (xQueueReceive(g_queue, &sample, portMAX_DELAY) == pdTRUE) {
-      SendWithRetry(http, tcp, sample);
+    portENTER_CRITICAL(&g_lock);
+    const bool has = g_ring.peek(sample, seq);
+    portEXIT_CRITICAL(&g_lock);
+    if (!has) {
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
     }
+    const Outcome outcome = SendWithRetry(http, tcp, sample);
+    if (outcome == Outcome::kTransient) {
+      vTaskDelay(pdMS_TO_TICKS(kOutageBackoffMs));
+      continue;
+    }
+    // pop_if e não pop: se o buffer encheu durante o POST, a amostra enviada
+    // já foi descartada por overflow e a cabeça atual ainda não foi enviada.
+    portENTER_CRITICAL(&g_lock);
+    g_ring.pop_if(seq);
+    portEXIT_CRITICAL(&g_lock);
   }
 }
 
@@ -154,25 +187,31 @@ void twin_client_begin(const char* ssid, const char* password, const char* url) 
   WiFi.setAutoReconnect(true);
   WiFi.begin(ssid, password);
 
-  g_queue = xQueueCreateStatic(kQueueDepth, sizeof(TwinSample), g_queue_buffer, &g_queue_storage);
-  xTaskCreateStaticPinnedToCore(SenderTask, "twin_tx", kTaskStackWords, nullptr, kTaskPriority,
-                                g_task_stack, &g_task_tcb, kTaskCore);
+  g_task = xTaskCreateStaticPinnedToCore(SenderTask, "twin_tx", kTaskStackWords, nullptr,
+                                         kTaskPriority, g_task_stack, &g_task_tcb, kTaskCore);
 }
 
 bool twin_client_submit(const TwinSample& sample) {
-  // Timeout zero: se a fila está cheia, o loop da planta segue sem esperar.
-  if (g_queue != nullptr && xQueueSend(g_queue, &sample, 0) == pdTRUE) {
-    return true;
-  }
+  // O lock só cobre uma cópia de 40 bytes: o loop da planta nunca espera rede.
   portENTER_CRITICAL(&g_lock);
-  ++g_stats.dropped_queue_full;
+  const bool kept_all = g_ring.push(sample);
+  const uint32_t dropped = g_ring.dropped();
   portEXIT_CRITICAL(&g_lock);
-  return false;
+
+  if (g_task != nullptr) {
+    xTaskNotifyGive(g_task);
+  }
+  if (!kept_all && (dropped == 1U || dropped % kOverflowLogEvery == 0U)) {
+    Serial.printf("twin: buffer offline cheio, %u amostras antigas descartadas\n", dropped);
+  }
+  return kept_all;
 }
 
 TwinClientStats twin_client_stats() {
   portENTER_CRITICAL(&g_lock);
-  const TwinClientStats s = g_stats;
+  TwinClientStats s = g_stats;
+  s.dropped_overflow = g_ring.dropped();
+  s.backlog = static_cast<uint32_t>(g_ring.size());
   portEXIT_CRITICAL(&g_lock);
   return s;
 }
