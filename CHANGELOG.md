@@ -11,6 +11,11 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- Firmware: `twin_client` envia cada amostra da planta a `POST /twin/step`
+  numa task FreeRTOS separada do loop da planta, com timeout de 500 ms por
+  tentativa e até 3 retries com backoff exponencial (100/200/400 ms). Só
+  erros transitórios (transporte, 408, 429, 5xx) são repetidos. Serialização
+  em `twin_wire` (ArduinoJson 6, documentos estáticos), testada no host.
 - Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
   JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
   `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por
