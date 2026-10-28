@@ -11,8 +11,9 @@ namespace {
 
 TwinSample SampleAt(double t) { return TwinSample{t, 0.8, 298.15, 340.0, 360.0}; }
 
-// Drena tudo como o twin_client faz (peek, "envia", pop_if) e confere que os
-// tempos saem consecutivos a partir de `first_t`.
+// Drena tudo com peek + pop_if e confere que os tempos saem consecutivos a
+// partir de `first_t`. Testa só o buffer: a política que o SenderTask aplica
+// depois de cada POST é twin_drain_step, coberta em test_twin_drain.
 void AssertDrainsInOrder(SampleRing& ring, double first_t, size_t expected) {
   TwinSample s;
   uint32_t seq = 0;

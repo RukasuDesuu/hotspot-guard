@@ -20,7 +20,15 @@
 
 // Contadores cumulativos desde o boot. Lidos pelo loop para log e, na Fase 2,
 // pelo painel.
+//
+// Não é contabilidade fechada: sent_ok + rejected + bad_reply + encode_failed +
+// dropped_overflow + backlog pode passar de submitted. Uma amostra descartada
+// por overflow enquanto seu POST estava no ar ainda chega ao backend e é contada
+// nas duas pontas (ex.: buffer cheio, 1 em voo → submitted=301, sent_ok=1,
+// backlog=300, dropped_overflow=1). Perda real se mede no backend, pela grade
+// de `t` no Parquet (twin.link_report), não somando estes campos.
 struct TwinClientStats {
+  uint32_t submitted;         // Amostras entregues ao twin_client_submit
   uint32_t sent_ok;           // 2xx com resposta decodificada
   uint32_t encode_failed;     // Amostra não-finita: nem chegou a ser enviada
   uint32_t rejected;          // Backend recusou: 4xx (exceto 408/429); descartada

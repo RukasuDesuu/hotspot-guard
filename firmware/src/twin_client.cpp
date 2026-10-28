@@ -7,16 +7,22 @@
 #include <freertos/task.h>
 
 #include "sample_ring.h"
+#include "twin_drain.h"
 
 namespace {
 
-// Espera entre rodadas de retry quando a rede está fora. A amostra continua na
-// cabeça do buffer; sem esta pausa a task giraria em falso a cada 700 ms de
-// backoff, disputando o core com a pilha WiFi que tenta reconectar.
+// Espera entre rodadas de envio que terminaram em erro transitório. A amostra
+// continua na cabeça do buffer. Com o WiFi desconectado o PostOnce volta na
+// hora e uma rodada inteira dura só os 700 ms de backoff — sem esta pausa a
+// task giraria quase em falso, disputando o core com a pilha WiFi que tenta
+// reconectar. Com WiFi ligado e backend fora, a rodada já leva ~6,7 s de
+// timeouts (conta em twin_wire.h) e a pausa pesa pouco.
 constexpr uint32_t kOutageBackoffMs = 1000;
 
-// Overflow é logado na primeira perda e depois a cada minuto de perdas, para
-// não afogar a serial durante uma queda longa.
+// Overflow é logado na primeira perda e depois a cada 60 perdas, para não
+// afogar a serial durante uma queda longa. Quem loga é a task de envio, nunca
+// o twin_client_submit: Serial.printf bloqueia com o FIFO da UART cheio, e o
+// submit roda no loop da planta.
 constexpr uint32_t kOverflowLogEvery = 60;
 
 // HTTPClient + WiFiClient + lwIP consomem ~5 KB de pilha num POST; 8 KB deixa
@@ -84,13 +90,7 @@ int PostOnce(HTTPClient& http, WiFiClient& tcp, const char* body, size_t body_le
   return code;
 }
 
-enum class Outcome : uint8_t {
-  kDelivered,  // 2xx: sai do buffer
-  kRejected,   // Recusa permanente (4xx, corpo inválido): sai do buffer, contada
-  kTransient,  // Rede/servidor fora: fica na cabeça do buffer para a próxima rodada
-};
-
-Outcome SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& sample) {
+TwinOutcome SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& sample) {
   static char body[kTwinRequestMaxLen];
   static char reply[kReplyMaxLen];
 
@@ -99,7 +99,7 @@ Outcome SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& sampl
     portENTER_CRITICAL(&g_lock);
     ++g_stats.encode_failed;
     portEXIT_CRITICAL(&g_lock);
-    return Outcome::kRejected;
+    return TwinOutcome::kRejected;
   }
 
   for (uint8_t retry = 0; retry <= kTwinMaxRetries; ++retry) {
@@ -129,20 +129,43 @@ Outcome SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& sampl
       portEXIT_CRITICAL(&g_lock);
       // Mesmo com resposta ilegível o backend aceitou a amostra (2xx): reenviar
       // só geraria uma duplicata no log dele.
-      return Outcome::kDelivered;
+      return TwinOutcome::kDelivered;
     }
     if (!twin_should_retry(code)) {
       Serial.printf("twin: HTTP %d, amostra t=%.0f descartada\n", code, sample.t_sim_s);
       portENTER_CRITICAL(&g_lock);
       ++g_stats.rejected;
       portEXIT_CRITICAL(&g_lock);
-      return Outcome::kRejected;
+      return TwinOutcome::kRejected;
     }
   }
   portENTER_CRITICAL(&g_lock);
   ++g_stats.gave_up;
   portEXIT_CRITICAL(&g_lock);
-  return Outcome::kTransient;
+  return TwinOutcome::kTransient;
+}
+
+// Diagnóstico do buffer, sempre a partir da task de envio (ver
+// kOverflowLogEvery). Roda a cada rodada de envio; com o buffer vazio a task
+// dorme, e aí não há o que avisar.
+void LogBufferHealth(uint32_t dropped, size_t backlog, BacklogWatch& watch,
+                     uint32_t& logged_dropped) {
+  if (dropped != logged_dropped) {
+    // Vários descartes podem acontecer durante um único POST.
+    const bool first = logged_dropped == 0U;
+    const bool crossed = dropped / kOverflowLogEvery != logged_dropped / kOverflowLogEvery;
+    if (first || crossed) {
+      Serial.printf("twin: buffer offline cheio, %u amostras antigas descartadas\n", dropped);
+    }
+    logged_dropped = dropped;
+  }
+  if (watch.update(backlog, millis())) {
+    Serial.printf(
+        "twin: backlog acima de %u ha mais de %u s - envio mais lento que 1 amostra/s, "
+        "o buffer nao drena\n",
+        static_cast<unsigned>(kBacklogWarnThreshold),
+        static_cast<unsigned>(kBacklogWarnAfterMs / 1000U));
+  }
 }
 
 void SenderTask(void*) {
@@ -158,6 +181,8 @@ void SenderTask(void*) {
   // que garante que o backlog chega inteiro e em ordem após uma queda.
   TwinSample sample;
   uint32_t seq = 0;
+  BacklogWatch watch;
+  uint32_t logged_dropped = 0;
   for (;;) {
     portENTER_CRITICAL(&g_lock);
     const bool has = g_ring.peek(sample, seq);
@@ -166,16 +191,19 @@ void SenderTask(void*) {
       ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
       continue;
     }
-    const Outcome outcome = SendWithRetry(http, tcp, sample);
-    if (outcome == Outcome::kTransient) {
-      vTaskDelay(pdMS_TO_TICKS(kOutageBackoffMs));
-      continue;
-    }
-    // pop_if e não pop: se o buffer encheu durante o POST, a amostra enviada
-    // já foi descartada por overflow e a cabeça atual ainda não foi enviada.
+    // A decisão de remover ou manter a cabeça é de twin_drain_step (testada no
+    // host); aqui só se aplica o resultado.
+    const TwinOutcome outcome = SendWithRetry(http, tcp, sample);
     portENTER_CRITICAL(&g_lock);
-    g_ring.pop_if(seq);
+    const TwinDrainAction action = twin_drain_step(g_ring, seq, outcome);
+    const uint32_t dropped = g_ring.dropped();
+    const size_t backlog = g_ring.size();
     portEXIT_CRITICAL(&g_lock);
+
+    LogBufferHealth(dropped, backlog, watch, logged_dropped);
+    if (action == TwinDrainAction::kBackoff) {
+      vTaskDelay(pdMS_TO_TICKS(kOutageBackoffMs));
+    }
   }
 }
 
@@ -192,17 +220,15 @@ void twin_client_begin(const char* ssid, const char* password, const char* url) 
 }
 
 bool twin_client_submit(const TwinSample& sample) {
-  // O lock só cobre uma cópia de 40 bytes: o loop da planta nunca espera rede.
+  // O lock só cobre uma cópia de 40 bytes e nada aqui escreve na serial: o
+  // loop da planta nunca espera rede nem UART. O overflow é logado pela task.
   portENTER_CRITICAL(&g_lock);
   const bool kept_all = g_ring.push(sample);
-  const uint32_t dropped = g_ring.dropped();
+  ++g_stats.submitted;
   portEXIT_CRITICAL(&g_lock);
 
   if (g_task != nullptr) {
     xTaskNotifyGive(g_task);
-  }
-  if (!kept_all && (dropped == 1U || dropped % kOverflowLogEvery == 0U)) {
-    Serial.printf("twin: buffer offline cheio, %u amostras antigas descartadas\n", dropped);
   }
   return kept_all;
 }
