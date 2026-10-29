@@ -184,6 +184,10 @@ CREATE TABLE IF NOT EXISTS steps (
 """
 
 
+# sqlite3's name for a database that lives only as long as the connection.
+MEMORY = ":memory:"
+
+
 # How long a commit waits for another connection's write lock. Well under
 # twin_client's 500 ms per attempt: past that the firmware has already given up
 # and resent, so waiting longer only ties up a threadpool thread. sqlite3's
@@ -203,8 +207,9 @@ class TwinStore:
     the restart resumes exactly where the log ends, never one step off.
     """
 
-    def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, path: Path | str) -> None:
+        if path != MEMORY:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._path = path
         # One connection shared by FastAPI's threadpool, serialized by the lock;
         # at 1 sample/s per plant there is nothing to gain from a pool.
@@ -237,6 +242,18 @@ class TwinStore:
                 (session_id,),
             ).fetchone()
         return None if row is None else TwinState(*row)
+
+    def load_step(self, session_id: str, t: float) -> tuple[Sample, TwinState] | None:
+        """The sample logged at ``t`` and the state it produced, if any."""
+        n = len(_SAMPLE_COLUMNS)
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {', '.join(_STEP_COLUMNS[1:])} FROM steps WHERE session_id = ? AND t = ?",
+                (session_id, t),
+            ).fetchone()
+        if row is None:
+            return None
+        return Sample(*row[:n]), TwinState(row[0], *row[n:])
 
     def commit(
         self, session_id: str, sample: Sample, state: TwinState, prev_t: float | None
@@ -316,10 +333,13 @@ class TwinStore:
         the store's lock would stall every /twin/step past the firmware's
         500 ms timeout for the whole dump.
         """
+        if self._path == MEMORY:
+            raise ValueError("an in-memory store has no file for a second connection to read")
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
         n = 0
-        with closing(sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        uri = f"{Path(self._path).resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
             # ORDER BY the primary key walks its index: no sort, no full load.
             cur = conn.execute(
                 f"SELECT {', '.join(_STEP_COLUMNS)} FROM steps ORDER BY session_id, t"
@@ -333,3 +353,13 @@ class TwinStore:
                     n += len(rows)
         os.replace(tmp, path)
         return n
+
+
+def twin_store_from_env() -> TwinStore:
+    """Open the store at ``TWIN_STATE_DB``, or an in-memory one if unset.
+
+    In memory by default for the same reason ``TWIN_SAMPLE_LOG`` is off by
+    default: tests and a casual ``uvicorn`` run should not leave files behind.
+    The twin still works then, it just starts every session over on restart.
+    """
+    return TwinStore(os.getenv("TWIN_STATE_DB", MEMORY))

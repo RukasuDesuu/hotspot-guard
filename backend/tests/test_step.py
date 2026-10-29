@@ -35,18 +35,6 @@ def test_step_valid_request_returns_full_contract() -> None:
     assert set(body) == RESPONSE_KEYS
 
 
-def test_step_echoes_measured_temperatures_into_predictions() -> None:
-    # Fase 1: o endpoint ecoa a entrada, sem modelo por trás (plano 1.6).
-    body = client.post("/twin/step", json=VALID_REQUEST).json()
-    assert body["theta_oil_pred"] == VALID_REQUEST["theta_oil_meas"]
-    assert body["theta_hs_pred"] == VALID_REQUEST["theta_hs_meas"]
-    assert body["residual_oil"] == 0.0
-    assert body["residual_hs"] == 0.0
-    assert body["cusum_pos"] == 0.0
-    assert body["cusum_neg"] == 0.0
-    assert body["life_consumed_h"] == 0.0
-
-
 def test_step_default_alarm_state_is_none_with_no_fault_hypothesis() -> None:
     body = client.post("/twin/step", json=VALID_REQUEST).json()
     assert body["alarm"] == "none"

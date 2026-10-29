@@ -51,8 +51,8 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `reset` apaga estado e log de uma sessão, a saída para uma
   planta reiniciada no mesmo `session_id`. `dump_parquet` exporta o log de
   passos para análise offline, numa conexão só de leitura e em row groups,
-  sem travar as escritas. Ainda não ligado ao `/twin/step`; o contrato da
-  API não muda.
+  sem travar as escritas. Caminho em `TWIN_STATE_DB`; sem ele, o store
+  fica em memória.
 - Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
   JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
   `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por
@@ -77,6 +77,27 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 `/metrics` é operacional, não faz parte do contrato `/twin/*` — sem bump
 de versão.
+
+### Alterado
+- **API 0.4.0.** `POST /twin/step` passa a ter o twin nominal por trás
+  (tarefa 2.3). `theta_*_pred` vem do modelo IEC 60076-7, e não mais do eco
+  da medida. `residual_oil`/`residual_hs` = medido − previsto, em K. A
+  primeira amostra de uma sessão começa em regime permanente, como a planta.
+  Nas seguintes, o twin integra a partir do estado anterior com K e θ_a no
+  ponto médio do intervalo: o perfil é linear entre pontos, e segurar o K
+  do início atrasa o hotspot em ~0,08 K. `life_consumed_h` segue em 0 até a
+  tarefa 2.4; CUSUM e alarme seguem quietos até a Fase 4.
+- Campo opcional `session_id` no request (1–64 caracteres, default
+  `"default"`). Cada sessão tem o seu estado. O firmware atual não manda o
+  campo e continua funcionando numa sessão implícita.
+- Uma amostra com `t` já processado e o mesmo conteúdo (retry do firmware)
+  recebe de novo a resposta original, sem integrar duas vezes. Um `t` atrás
+  do último da sessão, ou um `t` repetido com outra leitura, responde
+  **409**: o `twin_client` não repete um 4xx, e repetir não resolveria.
+  Esse 409 é o que uma planta reiniciada na mesma sessão recebe.
+- Uma amostra cuja sessão foi movida por outra requisição entre a leitura do
+  estado e o commit responde **503**, e o `twin_client` repete: a nova
+  tentativa integra a partir do estado atual, sem sobrescrever o outro passo.
 
 ## [0.3.0] — 2026-09-30
 

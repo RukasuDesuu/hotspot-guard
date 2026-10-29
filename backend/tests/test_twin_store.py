@@ -9,7 +9,15 @@ import pyarrow.parquet as pq
 import pytest
 
 import twin.storage
-from twin.storage import STEP_SCHEMA, Sample, StaleState, StoreBusy, TwinState, TwinStore
+from twin.storage import (
+    STEP_SCHEMA,
+    Sample,
+    StaleState,
+    StoreBusy,
+    TwinState,
+    TwinStore,
+    twin_store_from_env,
+)
 
 SAMPLE = Sample(t=60.0, I_load=0.8, theta_amb=298.15, theta_oil_meas=341.55, theta_hs_meas=357.35)
 STATE = TwinState(t=60.0, theta_oil=341.0, delta_theta_hs=15.7, life_consumed_s=12.5)
@@ -237,3 +245,28 @@ def test_concurrent_commits_lose_nothing(tmp_path: Path) -> None:
         th.join()
     assert [store.step_count(f"plant-{n}") for n in range(4)] == [100] * 4
     store.close()
+
+
+def test_load_step_returns_the_logged_sample_and_state(tmp_path: Path) -> None:
+    with TwinStore(tmp_path / "twin.db") as store:
+        for k in range(1, 4):
+            _commit(store, "plant-a", k)
+        assert store.load_step("plant-a", 120.0) == _step(2)
+        assert store.load_step("plant-a", 90.0) is None
+        assert store.load_step("plant-b", 120.0) is None
+
+
+def test_env_selects_file_or_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TWIN_STATE_DB", raising=False)
+    # Run from an empty directory, so a relative file sqlite3 might create for
+    # ":memory:" would show up in it.
+    monkeypatch.chdir(tmp_path)
+    with twin_store_from_env() as store:
+        _commit(store, "plant-a", 1)
+        assert store.load("plant-a") == _step(1)[1]
+    assert not list(tmp_path.iterdir())
+    path = tmp_path / "sub" / "twin.db"
+    monkeypatch.setenv("TWIN_STATE_DB", str(path))
+    with twin_store_from_env() as store:
+        _commit(store, "plant-a", 1)
+    assert path.exists()
