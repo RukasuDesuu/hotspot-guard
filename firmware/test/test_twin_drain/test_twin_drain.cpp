@@ -126,6 +126,9 @@ void test_backlog_watch_warns_once_after_sustained_high() {
   TEST_ASSERT_FALSE(w.update(high, 510000));
   TEST_ASSERT_FALSE(w.update(kBacklogWarnThreshold - 10, 520000));
   TEST_ASSERT_FALSE(w.update(high, 530000 + kBacklogWarnAfterMs - 1));
+  // O episódio que começou acima completa a janela: o rearme zerou o aviso.
+  TEST_ASSERT_FALSE(w.update(high, 530000 + 2 * kBacklogWarnAfterMs - 2));
+  TEST_ASSERT_TRUE(w.update(high, 530000 + 2 * kBacklogWarnAfterMs - 1));
 }
 
 void test_backlog_watch_survives_millis_wrap() {
