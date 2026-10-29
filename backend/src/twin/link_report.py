@@ -30,6 +30,10 @@ Check the simulation speed ``wokwi-cli`` reports before blaming the plant loop.
 
 Duplicates are expected and harmless: a retry after a 500 ms timeout re-posts
 a sample the server may already have stored. They are reported, not failed.
+The firmware drains its buffer in FIFO order, so in arrival order ``t`` only
+ever repeats (retry) or advances. A drop of more than one sample period means
+plant time restarted — an ESP32 reboot — and the repeated ``t`` values it
+produces are reported as such, not as retries.
 """
 
 import argparse
@@ -75,6 +79,7 @@ class LinkReport:
     drift: float | None
     rtt: RttEvidence
     expected: int
+    t_regressions: int = 0
 
     @property
     def rtt_judged(self) -> bool:
@@ -122,6 +127,16 @@ def analyze(
         drift=_drift(t, received_at_ns),
         rtt=rtt,
         expected=expected,
+        t_regressions=_t_regressions(t, received_at_ns),
+    )
+
+
+def _t_regressions(t: list[float], received_at_ns: list[int]) -> int:
+    # A retry repeats the previous `t`; stepping back more than one period
+    # only happens when the plant restarts from zero.
+    order = sorted(range(len(t)), key=lambda i: received_at_ns[i])
+    return sum(
+        1 for a, b in zip(order, order[1:], strict=False) if t[b] < t[a] - SAMPLE_PERIOD_SIM_S
     )
 
 
@@ -172,9 +187,13 @@ def format_report(r: LinkReport) -> str:
         verdict = "PASS on loss/drift only - NOT a Gate verdict (round-trip not judged)"
     else:
         verdict = "PASS" if r.passed else "FAIL"
+    if r.t_regressions:
+        dup_cause = f"repeated t: {r.duplicates}; t regressed {r.t_regressions}x - plant reboot?"
+    else:
+        dup_cause = f"duplicates from retries: {r.duplicates}"
     lines = [
         f"received        {r.received}",
-        f"unique samples  {r.unique}  (duplicates from retries: {r.duplicates})",
+        f"unique samples  {r.unique}  ({dup_cause})",
         f"missing         {r.missing}",
         f"longest run     {r.longest_run}  (need >= {r.expected})",
         f"temporal drift  {drift}  (limit ±{DRIFT_LIMIT * 100:.0f} %)",

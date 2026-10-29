@@ -42,10 +42,15 @@ BACKEND_PID=$!
 # SIGINT, não SIGKILL: o lifespan do FastAPI precisa rodar para gravar o último
 # lote do Parquet.
 trap 'kill -INT $BACKEND_PID 2>/dev/null; wait $BACKEND_PID 2>/dev/null || true' EXIT
+up=0
 for _ in $(seq 50); do
-  curl -fs http://127.0.0.1:8000/health >/dev/null && break
+  curl -fs http://127.0.0.1:8000/health >/dev/null && up=1 && break
   sleep 0.2
 done
+if [ "$up" -ne 1 ]; then
+  echo "ERRO: o backend não subiu em 10 s; ver $OUT/backend.log." >&2
+  exit 1
+fi
 
 # Pré-voo de 1 s contra 1 h de run: sem Content-Length na resposta, o firmware
 # lê até o timeout do stream (~1 s por amostra, ver twin_client.cpp) e o gate
@@ -54,7 +59,13 @@ done
 # no Parquet e furaria a grade de `t` que o link_report verifica.
 URL="${TWIN_BACKEND_URL:-http://127.0.0.1:8000/twin/step}"
 PROBE_URL="${URL%/twin/step}/health"
-if ! curl -fsS -o /dev/null -D - "$PROBE_URL" | grep -qi '^content-length:'; then
+# Conexão e header separados: com o túnel fora do ar, "sem Content-Length"
+# mandaria procurar o problema no lugar errado.
+if ! HEADERS=$(curl -fsS -o /dev/null -D - "$PROBE_URL"); then
+  echo "ERRO: $PROBE_URL não respondeu; o firmware não alcançaria o backend por esse host." >&2
+  exit 1
+fi
+if ! grep -qi '^content-length:' <<<"$HEADERS"; then
   echo "ERRO: $PROBE_URL responde sem Content-Length; o RTT do firmware ficaria em ~1 s." >&2
   exit 1
 fi

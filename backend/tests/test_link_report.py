@@ -58,6 +58,22 @@ def test_retry_duplicates_are_reported_not_failed() -> None:
     rx.insert(11, rx[10] + 600_000_000)
     r = analyze(t, rx, expected=3600, rtt=GOOD_RTT)
     assert r.duplicates == 1 and r.missing == 0 and r.passed
+    assert r.t_regressions == 0
+    assert "duplicates from retries: 1" in format_report(r)
+
+
+def test_plant_reboot_is_reported_as_reboot_not_retries() -> None:
+    # Reboot depois de 100 amostras: o `t` recomeça em 0 (reprodução do review).
+    t1, rx1 = clean_run(100)
+    t2, rx2 = clean_run(3620)
+    t = t1 + t2
+    rx = rx1 + [rx1[-1] + NS + x for x in rx2]
+    r = analyze(t, rx, expected=3600, rtt=GOOD_RTT)
+    assert r.t_regressions == 1
+    assert not r.passed
+    report = format_report(r)
+    assert "plant reboot?" in report
+    assert "duplicates from retries" not in report
 
 
 def test_slow_plant_is_drift() -> None:
