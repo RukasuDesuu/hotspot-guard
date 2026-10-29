@@ -1,20 +1,28 @@
-"""Parquet log of every sample the plant posts (Gate 1 -> 2, tarefa 1.7).
+"""Backend persistence: the Gate 1 -> 2 sample log and the twin state store.
 
+``SampleLog`` (tarefa 1.7) is the Parquet log of every sample the plant posts.
 The gate asks for "log Parquet gerado no backend com todas as amostras": the
 dump is what proves, offline, that 3600 consecutive samples arrived with no
 gap. It records what came over the wire plus the server receive time, which is
-what `twin.link_report` needs to measure loss and temporal drift.
+what `twin.link_report` needs to measure loss and temporal drift. Rows are kept
+in memory and the whole file is rewritten on each flush. At one sample per
+second a 24 h-simulated run is 1440 rows and the Gate run 3600 — rewriting a
+few hundred KB is cheaper than the bookkeeping of appending row groups, and an
+atomic rename means a crash never leaves a half-written file.
 
-Rows are kept in memory and the whole file is rewritten on each flush. At one
-sample per second a 24 h-simulated run is 1440 rows and the Gate run 3600 —
-rewriting a few hundred KB is cheaper than the bookkeeping of appending row
-groups, and an atomic rename means a crash never leaves a half-written file.
+``TwinStore`` (tarefa 2.2) keeps the twin's accumulated state per
+``session_id`` in a single SQLite file (plano §1), so a backend restart resumes
+the integration and the consumed life instead of starting a session over.
 """
 
 import os
+import sqlite3
 import threading
 import time
+from dataclasses import astuple, dataclass, fields
 from pathlib import Path
+from types import TracebackType
+from typing import Self
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -85,12 +93,15 @@ class SampleLog:
             self._write_locked()
 
     def _write_locked(self) -> None:
-        table = pa.Table.from_pydict(self._columns, schema=SCHEMA)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        pq.write_table(table, tmp)
-        os.replace(tmp, self.path)
+        _write_parquet_atomically(pa.Table.from_pydict(self._columns, schema=SCHEMA), self.path)
         self._unflushed = 0
+
+
+def _write_parquet_atomically(table: pa.Table, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    pq.write_table(table, tmp)
+    os.replace(tmp, path)
 
 
 def sample_log_from_env() -> SampleLog | None:
@@ -101,3 +112,149 @@ def sample_log_from_env() -> SampleLog | None:
     """
     path = os.getenv("TWIN_SAMPLE_LOG")
     return SampleLog(Path(path)) if path else None
+
+
+@dataclass(frozen=True, slots=True)
+class Sample:
+    """One plant sample in SI: ``t`` [s], ``I_load`` [p.u.], temperatures [K]."""
+
+    t: float
+    I_load: float
+    theta_amb: float
+    theta_oil_meas: float
+    theta_hs_meas: float
+
+
+@dataclass(frozen=True, slots=True)
+class TwinState:
+    """What the twin carries from one step to the next, in SI.
+
+    ``theta_oil`` and ``delta_theta_hs`` are the two states of the IEC 60076-7
+    ODE (spec §4); the hot-spot is their sum, so it is not stored. Life is kept
+    in seconds and converted to the wire's ``life_consumed_h`` at the API.
+    """
+
+    t: float
+    theta_oil: float
+    delta_theta_hs: float
+    life_consumed_s: float
+
+
+class OutOfOrderSample(ValueError):
+    """The sample's ``t`` is not after the session's last committed ``t``."""
+
+
+_SAMPLE_COLUMNS = [f.name for f in fields(Sample)]
+# `t` is shared: the state committed with a sample is the state at that sample.
+_STATE_COLUMNS = [f.name for f in fields(TwinState)]
+_STEP_COLUMNS = ["session_id", *_SAMPLE_COLUMNS, *_STATE_COLUMNS[1:]]
+
+STEP_SCHEMA = pa.schema(
+    [("session_id", pa.string()), *((name, pa.float64()) for name in _STEP_COLUMNS[1:])]
+)
+
+
+def _real_columns(names: list[str]) -> str:
+    return ", ".join(f"{name} REAL NOT NULL" for name in names)
+
+
+_DDL = f"""
+CREATE TABLE IF NOT EXISTS twin_state (
+    session_id TEXT PRIMARY KEY, {_real_columns(_STATE_COLUMNS)}
+);
+CREATE TABLE IF NOT EXISTS steps (
+    session_id TEXT NOT NULL, {_real_columns(_STEP_COLUMNS[1:])},
+    PRIMARY KEY (session_id, t)
+);
+"""
+
+
+class TwinStore:
+    """Twin state per ``session_id`` plus the step log, in one SQLite file.
+
+    Each commit writes the step row and the new state in one transaction, so
+    after a crash the state is always the one the last logged step produced:
+    the restart resumes exactly where the log ends, never one step off.
+    """
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # One connection shared by FastAPI's threadpool, serialized by the lock;
+        # at 1 sample/s per plant there is nothing to gain from a pool.
+        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._lock = threading.Lock()
+        # WAL lets an offline reader (a notebook, the Parquet dump of a live
+        # run) open the file without blocking the backend's writes.
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.executescript(_DDL)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def load(self, session_id: str) -> TwinState | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {', '.join(_STATE_COLUMNS)} FROM twin_state WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        return None if row is None else TwinState(*row)
+
+    def commit(self, session_id: str, sample: Sample, state: TwinState) -> None:
+        """Log ``sample`` and make ``state`` the session's current state.
+
+        A ``t`` at or before the last committed one is refused: it is either a
+        firmware retry of a sample whose response got lost, or a plant that
+        rebooted under the same session, and integrating it would run the twin
+        backwards or count the same interval twice.
+        """
+        if sample.t != state.t:
+            raise ValueError(f"sample t={sample.t} != state t={state.t}")
+        with self._lock, self._conn:
+            last = self._conn.execute(
+                "SELECT t FROM twin_state WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            if last is not None and sample.t <= last[0]:
+                raise OutOfOrderSample(
+                    f"session {session_id!r}: t={sample.t} is not after t={last[0]}"
+                )
+            updates = ", ".join(f"{name} = excluded.{name}" for name in _STATE_COLUMNS)
+            self._conn.execute(
+                f"INSERT INTO twin_state (session_id, {', '.join(_STATE_COLUMNS)})"
+                f" VALUES (?{', ?' * len(_STATE_COLUMNS)})"
+                f" ON CONFLICT (session_id) DO UPDATE SET {updates}",
+                (session_id, *astuple(state)),
+            )
+            self._conn.execute(
+                f"INSERT INTO steps ({', '.join(_STEP_COLUMNS)})"
+                f" VALUES (?{', ?' * (len(_STEP_COLUMNS) - 1)})",
+                (session_id, *astuple(sample), *astuple(state)[1:]),
+            )
+
+    def step_count(self, session_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM steps WHERE session_id = ?", (session_id,)
+            ).fetchone()
+        return int(row[0])
+
+    def dump_parquet(self, path: Path) -> int:
+        """Write every logged step, all sessions, to ``path``; return the row count."""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {', '.join(_STEP_COLUMNS)} FROM steps ORDER BY session_id, t"
+            ).fetchall()
+        columns = {name: [row[i] for row in rows] for i, name in enumerate(_STEP_COLUMNS)}
+        _write_parquet_atomically(pa.Table.from_pydict(columns, schema=STEP_SCHEMA), path)
+        return len(rows)

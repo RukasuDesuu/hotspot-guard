@@ -35,6 +35,13 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `POST /twin/step` (mais o instante de recepção) num Parquet, reescrito a
   cada 60 amostras e no shutdown. Desligado por default. O contrato da API
   não muda.
+- Backend: `twin.storage.TwinStore` guarda o estado do twin (θ_óleo,
+  Δθ_hotspot, vida consumida) por `session_id` num arquivo SQLite único,
+  junto com o log de passos, numa transação por amostra; reabrir o arquivo
+  retoma a sessão no último passo gravado. Amostras com `t` que não avança
+  (retry do firmware, planta reiniciada) são recusadas. `dump_parquet`
+  exporta o log para análise offline. Ainda não ligado ao `/twin/step`; o
+  contrato da API não muda.
 - `python -m twin.link_report` julga o Gate 1 → 2 a partir desse Parquet
   (perda, drift temporal) e do log serial do firmware (round-trip mediano,
   novo campo `rtt_p50` na linha horária). `wokwi/run_gate_1_2.sh` orquestra
