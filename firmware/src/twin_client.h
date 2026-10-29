@@ -37,7 +37,9 @@ struct TwinClientStats {
   uint32_t dropped_overflow;  // Amostras antigas descartadas com o buffer cheio
   uint32_t backlog;           // Amostras aguardando envio agora
   uint32_t retries;           // Tentativas além da primeira
-  uint32_t last_rtt_ms;       // Round-trip da última tentativa bem-sucedida
+  uint32_t rtt_p50_ms;        // Mediana do round-trip desde o boot (baldes de 5 ms)
+  uint32_t rtt_count;         // Amostras no histograma: só 2xx decodificados entram
+  uint32_t last_rtt_ms;       // Última bem-sucedida; fora do log horário (painel da Fase 2)
 };
 
 // Sobe o WiFi e a task de envio. `url` precisa durar o programa todo (literal).

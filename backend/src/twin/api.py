@@ -1,4 +1,6 @@
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from enum import StrEnum
 
 from fastapi import FastAPI, Request, status
@@ -8,14 +10,28 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from twin.instrumentation import configure_logging, install_instrumentation
+from twin.storage import SampleLog, sample_log_from_env
 
 configure_logging()
+
+# Module-level so tests can swap it; None unless TWIN_SAMPLE_LOG is set.
+sample_log: SampleLog | None = sample_log_from_env()
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+    # The last partial batch (< flush_every rows) would otherwise be lost on a
+    # clean shutdown, and the Gate run ends with exactly such a batch.
+    if sample_log is not None:
+        sample_log.flush()
+
 
 # Version tracks the /twin/* API contract, not the package (see CHANGELOG.md).
 # 0.2.0 froze the POST /twin/step request/response shape (Fase 1, tarefa 1.6);
 # 0.3.0 narrows what that shape accepts (I_load capped at the spec's K = 1.5)
 # and what a 422 body carries back, both of which clients can observe.
-app = FastAPI(title="Twin Trafo Backend", version="0.3.0")
+app = FastAPI(title="Twin Trafo Backend", version="0.3.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -129,6 +145,8 @@ def twin_step(sample: StepRequest) -> StepResponse:
     # Fase 1: contract stub. The endpoint echoes the measured temperatures and
     # reports a quiet state; the IEC 60076-7 model, CUSUM and life estimator
     # arrive in Fases 2-4 (plano 1.6: "ecoa entrada, sem lógica ainda").
+    if sample_log is not None:
+        sample_log.append(**sample.model_dump())
     return StepResponse(
         theta_oil_pred=sample.theta_oil_meas,
         theta_hs_pred=sample.theta_hs_meas,
