@@ -11,6 +11,12 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- Backend: `twin.life` — perda de vida da isolação pela lei de Montsinger
+  (spec §4), V = 2^((θ_h − 98 °C)/6), integrada por trapézio entre amostras
+  com soma compensada (Kahan), para não acumular erro sistemático em sessões
+  longas. Amostras reenviadas ou fora de ordem não somam. `LifeState` guarda
+  o necessário para retomar a integral após restart. Ainda não ligado a
+  `POST /twin/step`; o contrato da API não muda. Nova dependência: `numpy`.
 - Firmware: `twin_client` envia cada amostra da planta a `POST /twin/step`
   numa task FreeRTOS separada do loop da planta, com timeout de 500 ms por
   tentativa e até 3 retries com backoff exponencial (100/200/400 ms). Só

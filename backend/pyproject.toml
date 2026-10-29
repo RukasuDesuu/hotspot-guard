@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.141.1",
+    "numpy>=2",
     "prometheus-client>=0.21",
     "pyarrow>=17",
     "pydantic>=2",
