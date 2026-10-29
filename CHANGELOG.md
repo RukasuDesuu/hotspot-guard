@@ -11,6 +11,14 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- Backend: `twin.model` — modelo térmico nominal IEC 60076-7 (spec §4) em
+  SI, integrado com `solve_ivp(method="LSODA")` e jacobiano analítico
+  diagonal. `step` avança um intervalo com entrada segurada (ZOH, como a
+  planta); `simulate` encadeia amostras para a identificação da Fase 3. O
+  campo vetorial aceita estados `(2, m)` para o Monte Carlo da Fase 4.
+  Reproduz a solução analítica sob K constante com erro < 1e-4 K (DoD: ±0,01
+  K). Ainda não ligado a `POST /twin/step`; o contrato da API não muda.
+  Novas dependências: `numpy`, `scipy` (e `scipy-stubs` no grupo dev).
 - Firmware: `twin_client` envia cada amostra da planta a `POST /twin/step`
   numa task FreeRTOS separada do loop da planta, com timeout de 500 ms por
   tentativa e até 3 retries com backoff exponencial (100/200/400 ms). Só
