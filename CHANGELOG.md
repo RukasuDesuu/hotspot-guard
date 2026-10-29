@@ -16,6 +16,13 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   tentativa e até 3 retries com backoff exponencial (100/200/400 ms). Só
   erros transitórios (transporte, 408, 429, 5xx) são repetidos. Serialização
   em `twin_wire` (ArduinoJson 6, documentos estáticos), testada no host.
+- Firmware: buffer circular estático de 300 amostras (`sample_ring`) entre o
+  loop da planta e o envio. Com a rede fora, as amostras acumulam e são
+  drenadas em ordem quando ela volta; cheio, descarta a mais antiga e
+  incrementa `dropped_overflow`, logado na serial pela task de envio. A
+  política de drenagem (`twin_drain`) é testada no host, e um aviso na serial
+  dispara quando o backlog fica acima de 150 amostras por mais de 60 s
+  (envio mais lento que 1 amostra/s).
 - Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
   JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
   `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por

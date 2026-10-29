@@ -102,10 +102,11 @@ void loop() {
                   LoadAt(s.t_sim_s), ToCelsius(s.theta_oil_k), ToCelsius(plant_theta_hotspot_k(s)));
     const TwinClientStats tx = twin_client_stats();
     Serial.printf(
-        "twin: ok=%u encode_failed=%u rejected=%u bad_reply=%u gave_up=%u queue_full=%u retries=%u "
-        "rtt=%u ms\n",
-        tx.sent_ok, tx.encode_failed, tx.rejected, tx.bad_reply, tx.gave_up, tx.dropped_queue_full,
-        tx.retries, tx.last_rtt_ms);
+        "twin: submitted=%u ok=%u encode_failed=%u rejected=%u bad_reply=%u gave_up=%u overflow=%u "
+        "backlog=%u "
+        "retries=%u rtt=%u ms\n",
+        tx.submitted, tx.sent_ok, tx.encode_failed, tx.rejected, tx.bad_reply, tx.gave_up,
+        tx.dropped_overflow, tx.backlog, tx.retries, tx.last_rtt_ms);
   }
   ++g_tick_count;
 }
