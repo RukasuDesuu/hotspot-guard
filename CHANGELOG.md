@@ -104,6 +104,13 @@ de versão.
 - Uma amostra cuja sessão foi movida por outra requisição entre a leitura do
   estado e o commit responde **503**, e o `twin_client` repete: a nova
   tentativa integra a partir do estado atual, sem sobrescrever o outro passo.
+- **API 0.5.0.** Novo `GET /twin/state?session_id=` (default `"default"`),
+  tarefa 2.5. Devolve `session_id`, o `t` da última amostra, `params` (os
+  parâmetros com que o twin integra: os de placa até a Fase 3, com a unidade
+  no nome da chave), `confidence_95` (IC 95 % `[low, high]` de τ_o, τ_w,
+  Δθ_or e Δθ_hr, `null` até a identificação) e `life_consumed_h`. Sessão sem
+  amostras responde 404. As chaves de `confidence_95` já existem, então
+  preenchê-las na Fase 3 não muda o shape.
 
 ## [0.3.0] — 2026-09-30
 
