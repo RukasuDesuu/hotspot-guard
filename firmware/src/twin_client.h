@@ -46,7 +46,7 @@ struct TwinClientStats {
 void twin_client_begin(const char* ssid, const char* password, const char* url);
 
 // Enfileira a amostra sem bloquear. Com o buffer cheio, descarta a mais antiga,
-// conta em dropped_overflow, loga e devolve false.
+// conta em dropped_overflow e devolve false; quem loga é a task de envio.
 bool twin_client_submit(const TwinSample& sample);
 
 TwinClientStats twin_client_stats();
