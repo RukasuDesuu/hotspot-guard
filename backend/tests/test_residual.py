@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import twin.api
+import twin.model
 from twin.model import NOMINAL, derivative, steady_state, step, theta_hotspot_k
 from twin.storage import StaleState, TwinStore
 
@@ -120,11 +121,34 @@ def test_gap_of_lost_samples_is_integrated_in_profile_steps() -> None:
     assert max(after_gap) < 0.01
 
 
+def test_long_gap_is_integrated_in_a_bounded_number_of_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A 100 h gap must not cost one solve_ivp per 60 s: the request would
+    # outlast twin_client's 500 ms timeout for no gain in accuracy.
+    _post(_sample(60.0, 0.8, 68.4, 84.2))
+    calls = 0
+    real_step = twin.model.step
+
+    def counting_step(*args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return real_step(*args)
+
+    # api calls model.step through the module, so patching it there counts them.
+    monkeypatch.setattr(twin.model, "step", counting_step)
+    _post(_sample(60.0 + 100 * 3600.0, 0.8, 68.4, 84.2))
+    assert calls == twin.api.MAX_SUBSTEPS
+
+
 def test_state_without_its_step_is_an_error_not_a_restart(fresh_twin_store: TwinStore) -> None:
     # commit writes both and reset deletes both, so this is corruption: the
     # twin must fail loudly rather than restart at steady state with zero life.
     _post(_sample(60.0, 0.8, 68.4, 84.2))
     fresh_twin_store._conn.execute("DELETE FROM steps")
+    # Committed, so a regression fails on the missing RuntimeError rather than
+    # on commit's BEGIN IMMEDIATE meeting this transaction still open.
+    fresh_twin_store._conn.commit()
     with pytest.raises(RuntimeError, match="no step"):
         client.post("/twin/step", json=_sample(120.0, 0.8, 68.5, 84.4))
 

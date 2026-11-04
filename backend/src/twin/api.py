@@ -179,6 +179,11 @@ def _to_si(sample: StepRequest) -> Sample:
 # and samples stop landing on profile points, K is no longer a straight line
 # between two samples, and the ~1e-3 K midpoint error below grows.
 PROFILE_STEP_S = 60.0
+# Cap on the substeps of one interval. Past a ~1 h gap the error is all in the
+# straight line assumed for K, not in the discretization: 720 substeps over a
+# 12 h gap give the same 6.35 K as 60. Uncapped, a 55 h gap (a ~1 h outage of
+# wall clock) took 3300 solve_ivp calls and 584 ms, past twin_client's 500 ms.
+MAX_SUBSTEPS = 60
 
 
 def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState:
@@ -203,7 +208,7 @@ def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState
         # profile is not a line between the gap's ends, and only the detector
         # knowing about the gap would help (issue #67).
         dt = sample.t - state.t
-        n = max(1, math.ceil(dt / PROFILE_STEP_S))
+        n = min(max(1, math.ceil(dt / PROFILE_STEP_S)), MAX_SUBSTEPS)
         y = np.array([state.theta_oil, state.delta_theta_hs])
         for i in range(n):
             f = (i + 0.5) / n

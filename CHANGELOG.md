@@ -89,7 +89,9 @@ de versão.
   do início atrasa o hotspot em ~0,08 K. Uma lacuna de amostras perdidas
   (buffer do firmware cheio numa queda longa) é integrada em subpassos de
   até 60 s ao longo da reta entre as duas amostras: num passo só, 60 min de
-  lacuna erravam ~0,9 K. `life_consumed_h` segue em 0 até a tarefa 2.4;
+  lacuna erravam ~0,9 K. São no máximo 60 subpassos: depois de ~1 h de
+  lacuna o erro vem da reta assumida para K, não da discretização, e sem
+  teto uma lacuna de 55 h levava 584 ms, acima do timeout do `twin_client`. `life_consumed_h` segue em 0 até a tarefa 2.4;
   CUSUM e alarme seguem quietos até a Fase 4.
 - Campo opcional `session_id` no request (1–64 caracteres, default
   `"default"`). Cada sessão tem o seu estado. O firmware atual não manda o
