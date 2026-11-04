@@ -85,8 +85,12 @@ def test_noiseless_plant_on_a_load_ramp_leaves_no_residual() -> None:
     #
     # The ramp starts after the first sample: the twin initializes at steady
     # state for the first K it sees, while the plant settled on K(0) at t = 0,
-    # so load moving inside that first interval would read as a start-up
-    # residual. The daily profile moves ~1e-3 p.u. there, which is negligible.
+    # so load moving inside that first interval reads as a start-up residual.
+    # It is not small: on the daily profile K moves only 1.4e-3 p.u. there, but
+    # dθ_hs/dK is ~73 K/p.u., so sample 1 of a real run shows ~+0.10 K on the
+    # hot-spot, the whole Gate 2 -> 3 |μ| budget. It decays with τ_o and does
+    # not survive the mean (+0.061 K over 60 samples, +0.003 K over 3600), so
+    # it is acceptable, but a CUSUM tuned on sample 1 will see it.
     def ramp(t: float) -> float:
         return 0.4 + 0.8 * min(max(t - 600.0, 0.0) / 7200.0, 1.0)
 
@@ -95,6 +99,34 @@ def test_noiseless_plant_on_a_load_ramp_leaves_no_residual() -> None:
         body = _post(_sample(t, k, y[0] - ZERO_C, float(theta_hotspot_k(y)) - ZERO_C))
         worst = max(worst, abs(body["residual_oil"]), abs(body["residual_hs"]))
     assert worst < 0.01
+
+
+def test_gap_of_lost_samples_is_integrated_in_profile_steps() -> None:
+    # A long outage overflows the firmware's ring and the twin sees t jump.
+    # On a linear ramp the straight line between the gap's ends is exact, so
+    # substeps of 60 s leave only discretization error; one midpoint step over
+    # the whole hour would not (the forcing is K², not K).
+    def ramp(t: float) -> float:
+        return 0.4 + 0.8 * min(max(t - 600.0, 0.0) / 7200.0, 1.0)
+
+    after_gap = []
+    for t, k, y in _plant(ramp, 3 * 3600.0):
+        if 1800.0 < t < 5400.0:
+            continue
+        body = _post(_sample(t, k, y[0] - ZERO_C, float(theta_hotspot_k(y)) - ZERO_C))
+        if t >= 5400.0:
+            after_gap.append(max(abs(body["residual_oil"]), abs(body["residual_hs"])))
+    assert after_gap[0] < 0.01
+    assert max(after_gap) < 0.01
+
+
+def test_state_without_its_step_is_an_error_not_a_restart(fresh_twin_store: TwinStore) -> None:
+    # commit writes both and reset deletes both, so this is corruption: the
+    # twin must fail loudly rather than restart at steady state with zero life.
+    _post(_sample(60.0, 0.8, 68.4, 84.2))
+    fresh_twin_store._conn.execute("DELETE FROM steps")
+    with pytest.raises(RuntimeError, match="no step"):
+        client.post("/twin/step", json=_sample(120.0, 0.8, 68.5, 84.4))
 
 
 def test_retry_of_a_committed_sample_replays_its_response(fresh_twin_store: TwinStore) -> None:

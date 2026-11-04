@@ -13,11 +13,12 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ### Adicionado
 - Backend: `twin.model` — modelo térmico nominal IEC 60076-7 (spec §4) em
   SI, integrado com `solve_ivp(method="LSODA")` e jacobiano analítico
-  diagonal. `step` avança um intervalo com entrada segurada (ZOH, como a
-  planta); `simulate` encadeia amostras para a identificação da Fase 3. O
-  campo vetorial aceita estados `(2, m)` para o Monte Carlo da Fase 4.
-  Reproduz a solução analítica sob K constante com erro < 1e-4 K (DoD: ±0,01
-  K). Ainda não ligado a `POST /twin/step`; o contrato da API não muda.
+  diagonal. `step` avança um intervalo com a entrada constante que o
+  chamador escolher; `simulate` encadeia amostras em ZOH para a
+  identificação da Fase 3, e o `POST /twin/step` usa o ponto médio (ver
+  API 0.4.0 abaixo). O campo vetorial aceita estados `(2, m)` para o Monte
+  Carlo da Fase 4. Reproduz a solução analítica sob K constante com erro
+  < 1e-4 K (DoD: ±0,01 K).
   Novas dependências: `numpy`, `scipy` (e `scipy-stubs` no grupo dev).
 - Firmware: `twin_client` envia cada amostra da planta a `POST /twin/step`
   numa task FreeRTOS separada do loop da planta, com timeout de 500 ms por
@@ -85,8 +86,11 @@ de versão.
   primeira amostra de uma sessão começa em regime permanente, como a planta.
   Nas seguintes, o twin integra a partir do estado anterior com K e θ_a no
   ponto médio do intervalo: o perfil é linear entre pontos, e segurar o K
-  do início atrasa o hotspot em ~0,08 K. `life_consumed_h` segue em 0 até a
-  tarefa 2.4; CUSUM e alarme seguem quietos até a Fase 4.
+  do início atrasa o hotspot em ~0,08 K. Uma lacuna de amostras perdidas
+  (buffer do firmware cheio numa queda longa) é integrada em subpassos de
+  até 60 s ao longo da reta entre as duas amostras: num passo só, 60 min de
+  lacuna erravam ~0,9 K. `life_consumed_h` segue em 0 até a tarefa 2.4;
+  CUSUM e alarme seguem quietos até a Fase 4.
 - Campo opcional `session_id` no request (1–64 caracteres, default
   `"default"`). Cada sessão tem o seu estado. O firmware atual não manda o
   campo e continua funcionando numa sessão implícita.

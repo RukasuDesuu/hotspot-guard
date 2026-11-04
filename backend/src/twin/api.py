@@ -1,4 +1,5 @@
 import json
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from enum import StrEnum
@@ -172,6 +173,14 @@ def _to_si(sample: StepRequest) -> Sample:
     )
 
 
+# Spacing of the load profile's points and of the plant's samples alike. The
+# firmware ties both to 60 s: load_profile.h's kSampleIntervalS, and one 1 Hz
+# tick = kPlantTimeCompression (60) x kPlantDtS (1 s) in plant.h. Change either
+# and samples stop landing on profile points, K is no longer a straight line
+# between two samples, and the ~1e-3 K midpoint error below grows.
+PROFILE_STEP_S = 60.0
+
+
 def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState:
     if prev is None:
         # The plant starts at steady state (plant_reset), so a new session does
@@ -181,18 +190,30 @@ def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState
     else:
         last, state = prev
         # The plant resamples K every simulated second and the load profile is
-        # linear between its 60 s points, so over the interval K moves linearly
-        # from the last sample's value to this one's. Holding the midpoint
-        # integrates that ramp to ~1e-3 K; holding the last K lags the hot-spot
-        # by half an interval, ~0.08 K on the daily profile, which is most of
-        # Gate 2 -> 3's 0.1 K budget. Ambient gets the same treatment.
-        y = model.step(
-            np.array([state.theta_oil, state.delta_theta_hs]),
-            model.NOMINAL,
-            0.5 * (last.I_load + sample.I_load),
-            0.5 * (last.theta_amb + sample.theta_amb),
-            sample.t - state.t,
-        )
+        # linear between its PROFILE_STEP_S points, so between two consecutive
+        # samples K moves linearly from one value to the other. Holding the
+        # midpoint integrates that ramp to ~1e-3 K; holding the last K lags the
+        # hot-spot by half an interval, ~0.08 K on the daily profile, which is
+        # most of Gate 2 -> 3's 0.1 K budget. Ambient gets the same treatment.
+        #
+        # A longer interval means samples were lost (sample_ring overflow in a
+        # long outage). One midpoint step over the whole gap errs by ~0.9 K for
+        # a 60 min gap; substeps of at most PROFILE_STEP_S along the straight
+        # line between the two samples cut that to ~0.08 K. Past that the
+        # profile is not a line between the gap's ends, and only the detector
+        # knowing about the gap would help (issue #67).
+        dt = sample.t - state.t
+        n = max(1, math.ceil(dt / PROFILE_STEP_S))
+        y = np.array([state.theta_oil, state.delta_theta_hs])
+        for i in range(n):
+            f = (i + 0.5) / n
+            y = model.step(
+                y,
+                model.NOMINAL,
+                last.I_load + f * (sample.I_load - last.I_load),
+                last.theta_amb + f * (sample.theta_amb - last.theta_amb),
+                dt / n,
+            )
         life_s = state.life_consumed_s  # aging integration arrives with tarefa 2.4
     return TwinState(
         t=sample.t, theta_oil=float(y[0]), delta_theta_hs=float(y[1]), life_consumed_s=life_s
@@ -204,7 +225,9 @@ def _respond(sample: Sample, state: TwinState) -> StepResponse:
     return StepResponse(
         theta_oil_pred=state.theta_oil - ZERO_CELSIUS_K,
         theta_hs_pred=theta_hs - ZERO_CELSIUS_K,
-        # Measured minus predicted (spec §8). A difference, so K and °C agree.
+        # Measured minus predicted: the sign spec §8's classification table
+        # assumes ("rampa positiva no hotspot" = cooling loss). A difference,
+        # so K and °C agree.
         residual_oil=sample.theta_oil_meas - state.theta_oil,
         residual_hs=sample.theta_hs_meas - theta_hs,
         cusum_pos=0.0,
@@ -228,6 +251,12 @@ def twin_step(request: StepRequest) -> StepResponse:
         state = store.load(session)
         if state is None or sample.t > state.t:
             prev = None if state is None else store.load_step(session, state.t)
+            if state is not None and prev is None:
+                # commit writes state and step together and reset deletes
+                # both, so this is corruption. Falling through to the
+                # first-sample branch would restart the session at steady
+                # state and silently zero the consumed life with it.
+                raise RuntimeError(f"session {session!r} has a state at t={state.t} but no step")
             new = _advance(prev, sample)
             try:
                 store.commit(session, sample, new, None if state is None else state.t)
