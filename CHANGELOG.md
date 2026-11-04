@@ -81,6 +81,11 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   contra um θ_h analítico de um dia amostrado a 1 s, dá +6e-9 relativo a 60 s
   de amostragem, contra −8e-6 de linearizar θ_h no passo e −4,7e-6 de segurar
   V no fim do intervalo.
+- `firmware/tools/plant_trajectory.cpp` — programa de host que linka
+  `plant.cpp` e `load_profile.cpp` e imprime a trajetória da planta, para o
+  teste do Gate 2 → 3 comparar o twin contra o C++ que o ESP32 roda, e não
+  contra uma segunda implementação da EDO em Python. Fora do build do
+  firmware, como o `gen_load_profile.py`; o teste do backend o compila na hora.
 - Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
   JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
   `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por
@@ -107,6 +112,13 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 de versão.
 
 ### Alterado
+- Firmware: a condição inicial da planta (t_sim = 0) vai como primeira
+  amostra, antes do primeiro passo de integração. Sem ela a sessão começava em
+  t = 60 s com K(60) e o twin, que inicializa em regime permanente para o K
+  que recebe, assumia equilíbrio em K(60) quando a planta estava em equilíbrio
+  em K(0): ~1e-3 p.u. de diferença em K, mas ∂θ_h/∂K ≈ 73 K/p.u., o que dava
+  +0,10 K de resíduo na primeira amostra decaindo com τ_o. A média do dia
+  sobrevivia a isso; o teste KS do Gate 2 → 3, não.
 - **API 0.6.0.** `life_consumed_h` do `POST /twin/step` passa a carregar a
   integral da lei de envelhecimento (tarefa 2.4), em vez do 0,0 constante que
   os clientes viam. O twin integra o **hotspot previsto por ele**, não o
