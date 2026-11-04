@@ -45,7 +45,10 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   retoma a sessão no último passo gravado. O `commit` recebe o `t` do estado
   de onde o novo foi integrado e levanta `StaleState` se a sessão andou desde
   então (concorrência otimista, atômica entre processos via `BEGIN
-  IMMEDIATE`). `reset` apaga estado e log de uma sessão, a saída para uma
+  IMMEDIATE`). Se outra conexão segurar o lock de escrita por mais de 0,2 s
+  (abaixo dos 500 ms do `twin_client`), o `commit` levanta `StoreBusy`, uma
+  subclasse de `StaleState`, em vez de esperar os 5 s default do `sqlite3`.
+  `reset` apaga estado e log de uma sessão, a saída para uma
   planta reiniciada no mesmo `session_id`. `dump_parquet` exporta o log de
   passos para análise offline, numa conexão só de leitura e em row groups,
   sem travar as escritas. Ainda não ligado ao `/twin/step`; o contrato da

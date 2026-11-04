@@ -1,5 +1,7 @@
 import sqlite3
 import threading
+import time
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -7,7 +9,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import twin.storage
-from twin.storage import STEP_SCHEMA, Sample, StaleState, TwinState, TwinStore
+from twin.storage import STEP_SCHEMA, Sample, StaleState, StoreBusy, TwinState, TwinStore
 
 SAMPLE = Sample(t=60.0, I_load=0.8, theta_amb=298.15, theta_oil_meas=341.55, theta_hs_meas=357.35)
 STATE = TwinState(t=60.0, theta_oil=341.0, delta_theta_hs=15.7, life_consumed_s=12.5)
@@ -63,6 +65,59 @@ def test_commit_from_a_stale_state_is_refused(tmp_path: Path) -> None:
             b.commit("plant-a", *_step(3), None)
         assert b.load("plant-a") == _step(2)[1]
         assert b.step_count("plant-a") == 2
+
+
+def test_racing_commits_on_one_session_lose_and_duplicate_nothing(tmp_path: Path) -> None:
+    # The invariant /twin/step relies on: of commits integrated from the same
+    # state, exactly one lands and the others get StaleState. The barriers make
+    # every round a real race: all threads load the same state, then commit.
+    n_threads, n_rounds = 4, 60
+    loaded, loaded_all = threading.Barrier(n_threads), threading.Barrier(n_threads)
+    refused: list[Exception] = []
+    with TwinStore(tmp_path / "twin.db") as store:
+
+        def worker() -> None:
+            for _ in range(n_rounds):
+                loaded.wait()
+                prev = store.load("plant-a")
+                loaded_all.wait()
+                k = 1 if prev is None else round(prev.t / 60.0) + 1
+                try:
+                    store.commit("plant-a", *_step(k), None if prev is None else prev.t)
+                except Exception as e:  # noqa: BLE001 - asserted to be StaleState below
+                    refused.append(e)
+
+        threads = [threading.Thread(target=worker) for _ in range(n_threads)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        assert store.step_count("plant-a") == n_rounds
+        assert store.load("plant-a") == _step(n_rounds)[1]
+        store.dump_parquet(tmp_path / "steps.parquet")
+    # Each step logged once, in order, each from its predecessor's state.
+    steps = pq.read_table(tmp_path / "steps.parquet").to_pydict()
+    assert steps["t"] == [60.0 * k for k in range(1, n_rounds + 1)]
+    assert steps["life_consumed_s"] == [float(k) for k in range(1, n_rounds + 1)]
+    assert len(refused) == (n_threads - 1) * n_rounds
+    assert all(type(e) is StaleState for e in refused)
+
+
+def test_commit_fails_fast_and_typed_while_another_connection_writes(tmp_path: Path) -> None:
+    # A second writer on the file (another backend process) holding the lock
+    # past twin_client's 500 ms must cost a quick, retryable refusal, not a
+    # 5 s stall ending in a bare OperationalError.
+    path = tmp_path / "twin.db"
+    with TwinStore(path) as store, closing(sqlite3.connect(path)) as other:
+        _commit(store, "plant-a", 1)
+        other.execute("BEGIN IMMEDIATE")
+        start = time.monotonic()
+        with pytest.raises(StoreBusy):
+            store.commit("plant-a", *_step(2), 60.0)
+        assert time.monotonic() - start < 0.5
+        other.rollback()
+        assert store.load("plant-a") == _step(1)[1]
+    assert issubclass(StoreBusy, StaleState)
 
 
 def test_stale_state_is_not_a_value_error() -> None:

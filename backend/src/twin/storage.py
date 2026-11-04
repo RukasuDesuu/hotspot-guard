@@ -150,6 +150,15 @@ class StaleState(Exception):
     """
 
 
+class StoreBusy(StaleState):
+    """Another connection held the write lock past ``WRITE_LOCK_TIMEOUT_S``.
+
+    A ``StaleState`` because the cure is the same: resend, and integrate from
+    wherever the session is by then. Left as a bare ``OperationalError`` it
+    would surface as a 500 that twin_client has no reason to expect is safe.
+    """
+
+
 _SAMPLE_COLUMNS = [f.name for f in fields(Sample)]
 # `t` is shared: the state committed with a sample is the state at that sample.
 _STATE_COLUMNS = [f.name for f in fields(TwinState)]
@@ -175,6 +184,12 @@ CREATE TABLE IF NOT EXISTS steps (
 """
 
 
+# How long a commit waits for another connection's write lock. Well under
+# twin_client's 500 ms per attempt: past that the firmware has already given up
+# and resent, so waiting longer only ties up a threadpool thread. sqlite3's
+# default is 5 s. A commit itself takes well under a millisecond.
+WRITE_LOCK_TIMEOUT_S = 0.2
+
 # Rows per Parquet row group in dump_parquet: under 10 MB of Python objects
 # per batch, however long the log.
 DUMP_BATCH_ROWS = 16_384
@@ -193,7 +208,7 @@ class TwinStore:
         self._path = path
         # One connection shared by FastAPI's threadpool, serialized by the lock;
         # at 1 sample/s per plant there is nothing to gain from a pool.
-        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn = sqlite3.connect(path, check_same_thread=False, timeout=WRITE_LOCK_TIMEOUT_S)
         self._lock = threading.Lock()
         # WAL lets a reader on its own connection (a notebook, dump_parquet)
         # read a live run without blocking the backend's writes.
@@ -244,7 +259,15 @@ class TwinStore:
             # lock before the read, so no other connection can commit between
             # the check and the writes; sqlite3's implicit BEGIN would come
             # only at the first INSERT, after the check.
-            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as e:
+                # In WAL this BEGIN is the only statement here that waits on
+                # another connection: once it holds the lock, nothing else does.
+                # The low byte is the primary code; extended BUSY_* codes count too.
+                if e.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY:
+                    raise StoreBusy(f"session {session_id!r}: write lock busy") from e
+                raise
             row = self._conn.execute(
                 "SELECT t FROM twin_state WHERE session_id = ?", (session_id,)
             ).fetchone()
