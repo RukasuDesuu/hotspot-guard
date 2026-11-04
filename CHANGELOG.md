@@ -39,6 +39,20 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   (perda, drift temporal) e do log serial do firmware (round-trip mediano,
   novo campo `rtt_p50` na linha horária). `wokwi/run_gate_1_2.sh` orquestra
   a run de 3600 amostras no Wokwi.
+- Backend: `twin.storage.TwinStore` guarda o estado do twin (θ_óleo,
+  Δθ_hotspot, vida consumida) por `session_id` num arquivo SQLite único,
+  junto com o log de passos, numa transação por amostra; reabrir o arquivo
+  retoma a sessão no último passo gravado. O `commit` recebe o `t` do estado
+  de onde o novo foi integrado e levanta `StaleState` se a sessão andou desde
+  então (concorrência otimista, atômica entre processos via `BEGIN
+  IMMEDIATE`). Se outra conexão segurar o lock de escrita por mais de 0,2 s
+  (abaixo dos 500 ms do `twin_client`), o `commit` levanta `StoreBusy`, uma
+  subclasse de `StaleState`, em vez de esperar os 5 s default do `sqlite3`.
+  `reset` apaga estado e log de uma sessão, a saída para uma
+  planta reiniciada no mesmo `session_id`. `dump_parquet` exporta o log de
+  passos para análise offline, numa conexão só de leitura e em row groups,
+  sem travar as escritas. Ainda não ligado ao `/twin/step`; o contrato da
+  API não muda.
 - Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
   JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
   `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por

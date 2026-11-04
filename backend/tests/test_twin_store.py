@@ -1,0 +1,239 @@
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import pytest
+
+import twin.storage
+from twin.storage import STEP_SCHEMA, Sample, StaleState, StoreBusy, TwinState, TwinStore
+
+SAMPLE = Sample(t=60.0, I_load=0.8, theta_amb=298.15, theta_oil_meas=341.55, theta_hs_meas=357.35)
+STATE = TwinState(t=60.0, theta_oil=341.0, delta_theta_hs=15.7, life_consumed_s=12.5)
+
+
+def _step(k: int) -> tuple[Sample, TwinState]:
+    t = 60.0 * k
+    return replace(SAMPLE, t=t), replace(STATE, t=t, life_consumed_s=float(k))
+
+
+def _commit(store: TwinStore, session_id: str, k: int) -> None:
+    # What a well-behaved caller does: integrate from the state it just loaded.
+    prev = store.load(session_id)
+    store.commit(session_id, *_step(k), None if prev is None else prev.t)
+
+
+def test_unknown_session_has_no_state(tmp_path: Path) -> None:
+    with TwinStore(tmp_path / "twin.db") as store:
+        assert store.load("plant-a") is None
+
+
+def test_reopening_the_file_resumes_exactly(tmp_path: Path) -> None:
+    path = tmp_path / "twin.db"
+    with TwinStore(path) as store:
+        for k in range(1, 4):
+            _commit(store, "plant-a", k)
+    # A new store on the same file is what a backend restart sees.
+    with TwinStore(path) as store:
+        assert store.load("plant-a") == _step(3)[1]
+
+
+def test_sessions_are_independent(tmp_path: Path) -> None:
+    with TwinStore(tmp_path / "twin.db") as store:
+        _commit(store, "plant-a", 1)
+        _commit(store, "plant-b", 5)
+        a, b = store.load("plant-a"), store.load("plant-b")
+    assert a is not None and b is not None
+    assert (a.t, b.t) == (60.0, 300.0)
+
+
+def test_commit_from_a_stale_state_is_refused(tmp_path: Path) -> None:
+    # Two stores on one file are two backend processes. Both load t=60; A
+    # commits t=120 first, so B's t=90, integrated from t=60, must not land.
+    path = tmp_path / "twin.db"
+    with TwinStore(path) as a, TwinStore(path) as b:
+        _commit(a, "plant-a", 1)
+        a.commit("plant-a", *_step(2), 60.0)
+        sample, state = _step(1)
+        with pytest.raises(StaleState):
+            b.commit("plant-a", replace(sample, t=90.0), replace(state, t=90.0), 60.0)
+        # A first sample is stale too once the session has one.
+        with pytest.raises(StaleState):
+            b.commit("plant-a", *_step(3), None)
+        assert b.load("plant-a") == _step(2)[1]
+        assert b.step_count("plant-a") == 2
+
+
+def test_racing_commits_on_one_session_lose_and_duplicate_nothing(tmp_path: Path) -> None:
+    # The invariant /twin/step relies on: of commits integrated from the same
+    # state, exactly one lands and the others get StaleState. The barriers make
+    # every round a real race: all threads load the same state, then commit.
+    n_threads, n_rounds = 4, 60
+    loaded, loaded_all = threading.Barrier(n_threads), threading.Barrier(n_threads)
+    refused: list[Exception] = []
+    with TwinStore(tmp_path / "twin.db") as store:
+
+        def worker() -> None:
+            for _ in range(n_rounds):
+                loaded.wait()
+                prev = store.load("plant-a")
+                loaded_all.wait()
+                k = 1 if prev is None else round(prev.t / 60.0) + 1
+                try:
+                    store.commit("plant-a", *_step(k), None if prev is None else prev.t)
+                except Exception as e:  # noqa: BLE001 - asserted to be StaleState below
+                    refused.append(e)
+
+        threads = [threading.Thread(target=worker) for _ in range(n_threads)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        assert store.step_count("plant-a") == n_rounds
+        assert store.load("plant-a") == _step(n_rounds)[1]
+        store.dump_parquet(tmp_path / "steps.parquet")
+    # Each step logged once, in order, each from its predecessor's state.
+    steps = pq.read_table(tmp_path / "steps.parquet").to_pydict()
+    assert steps["t"] == [60.0 * k for k in range(1, n_rounds + 1)]
+    assert steps["life_consumed_s"] == [float(k) for k in range(1, n_rounds + 1)]
+    assert len(refused) == (n_threads - 1) * n_rounds
+    assert all(type(e) is StaleState for e in refused)
+
+
+def test_commit_fails_fast_and_typed_while_another_connection_writes(tmp_path: Path) -> None:
+    # A second writer on the file (another backend process) holding the lock
+    # past twin_client's 500 ms must cost a quick, retryable refusal, not a
+    # 5 s stall ending in a bare OperationalError.
+    path = tmp_path / "twin.db"
+    with TwinStore(path) as store, closing(sqlite3.connect(path)) as other:
+        _commit(store, "plant-a", 1)
+        other.execute("BEGIN IMMEDIATE")
+        start = time.monotonic()
+        with pytest.raises(StoreBusy):
+            store.commit("plant-a", *_step(2), 60.0)
+        assert time.monotonic() - start < 0.5
+        other.rollback()
+        assert store.load("plant-a") == _step(1)[1]
+    assert issubclass(StoreBusy, StaleState)
+
+
+def test_stale_state_is_not_a_value_error() -> None:
+    # An `except ValueError` for the replayable refusal must not also catch
+    # the caller-bug ValueErrors below.
+    assert not issubclass(StaleState, ValueError)
+
+
+@pytest.mark.parametrize(
+    ("sample_t", "state_t", "prev_t"),
+    [
+        (60.0, 61.0, None),  # sample and state disagree on t
+        (60.0, 60.0, 60.0),  # does not advance
+        (60.0, 60.0, 120.0),  # runs backwards
+    ],
+)
+def test_inconsistent_commit_is_a_caller_bug(
+    tmp_path: Path, sample_t: float, state_t: float, prev_t: float | None
+) -> None:
+    with TwinStore(tmp_path / "twin.db") as store, pytest.raises(ValueError):
+        store.commit("plant-a", replace(SAMPLE, t=sample_t), replace(STATE, t=state_t), prev_t)
+
+
+def test_reset_lets_a_rebooted_plant_start_over(tmp_path: Path) -> None:
+    with TwinStore(tmp_path / "twin.db") as store:
+        for k in range(1, 4):
+            _commit(store, "plant-a", k)
+        _commit(store, "plant-b", 1)
+        store.reset("plant-a")
+        assert store.load("plant-a") is None
+        assert store.step_count("plant-a") == 0
+        # The reboot posts t=60 again: the (session_id, t) key must be free.
+        _commit(store, "plant-a", 1)
+        assert store.load("plant-a") == _step(1)[1]
+        assert store.step_count("plant-b") == 1
+
+
+def test_failed_commit_writes_neither_step_nor_state(tmp_path: Path) -> None:
+    with TwinStore(tmp_path / "twin.db") as store:
+        _commit(store, "plant-a", 1)
+        # SQLite binds NaN as NULL, so a NaN in the sample violates NOT NULL on
+        # the step insert, after the state upsert already ran: the rollback must
+        # take the new state back out.
+        sample, state = _step(2)
+        with pytest.raises(sqlite3.IntegrityError):
+            store.commit("plant-a", replace(sample, theta_oil_meas=float("nan")), state, 60.0)
+        assert store.load("plant-a") == _step(1)[1]
+        assert store.step_count("plant-a") == 1
+
+
+def test_parquet_dump_has_every_step_of_every_session(tmp_path: Path) -> None:
+    out = tmp_path / "dump" / "steps.parquet"
+    with TwinStore(tmp_path / "twin.db") as store:
+        for k in range(1, 4):
+            _commit(store, "plant-a", k)
+        _commit(store, "plant-b", 1)
+        assert store.dump_parquet(out) == 4
+    table = pq.read_table(out)
+    assert table.schema.equals(STEP_SCHEMA)
+    rows = table.to_pylist()
+    assert [(r["session_id"], r["t"]) for r in rows] == [
+        ("plant-a", 60.0),
+        ("plant-a", 120.0),
+        ("plant-a", 180.0),
+        ("plant-b", 60.0),
+    ]
+    assert rows[0]["theta_oil_meas"] == SAMPLE.theta_oil_meas
+    assert rows[2]["life_consumed_s"] == 3.0
+    assert not out.with_suffix(".parquet.tmp").exists()
+
+
+def test_parquet_dump_streams_in_row_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(twin.storage, "DUMP_BATCH_ROWS", 2)
+    out = tmp_path / "steps.parquet"
+    with TwinStore(tmp_path / "twin.db") as store:
+        for k in range(1, 6):
+            _commit(store, "plant-a", k)
+        assert store.dump_parquet(out) == 5
+    meta = pq.ParquetFile(out).metadata
+    assert (meta.num_row_groups, meta.num_rows) == (3, 5)
+    assert pq.read_table(out).column("t").to_pylist() == [60.0 * k for k in range(1, 6)]
+
+
+def test_parquet_dump_does_not_take_the_store_lock(tmp_path: Path) -> None:
+    # A dump of a live run must not stall the /twin/step commits behind it.
+    with TwinStore(tmp_path / "twin.db") as store:
+        _commit(store, "plant-a", 1)
+        out = tmp_path / "steps.parquet"
+        with store._lock:
+            dumper = threading.Thread(target=store.dump_parquet, args=(out,))
+            dumper.start()
+            dumper.join(timeout=5.0)
+            assert not dumper.is_alive()
+        assert out.exists()
+
+
+def test_parquet_dump_of_empty_store(tmp_path: Path) -> None:
+    out = tmp_path / "steps.parquet"
+    with TwinStore(tmp_path / "twin.db") as store:
+        assert store.dump_parquet(out) == 0
+    assert pq.read_table(out).num_rows == 0
+
+
+def test_concurrent_commits_lose_nothing(tmp_path: Path) -> None:
+    store = TwinStore(tmp_path / "twin.db")
+
+    def worker(session: str) -> None:
+        for k in range(1, 101):
+            _commit(store, session, k)
+
+    threads = [threading.Thread(target=worker, args=(f"plant-{n}",)) for n in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert [store.step_count(f"plant-{n}") for n in range(4)] == [100] * 4
+    store.close()
