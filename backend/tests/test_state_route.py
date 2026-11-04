@@ -68,10 +68,38 @@ def test_state_is_per_session() -> None:
     assert _state(session_id="plant-b").json()["t"] == 300.0
 
 
-def test_unknown_session_is_404() -> None:
+def test_session_without_samples_still_reports_params() -> None:
+    # Fase 3 compares fits against nameplate before the plant runs; only t
+    # depends on there being a sample.
     response = _state(session_id="never-posted")
-    assert response.status_code == 404
-    assert "never-posted" in response.json()["detail"]
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["session_id"], body["t"], body["life_consumed_h"]) == ("never-posted", None, 0.0)
+    assert body["params"]["tau_o_s"] == 9000.0
+    assert body["confidence_95"]["tau_o_s"] is None
+
+
+def test_openapi_marks_every_key_required() -> None:
+    # The schema is what a consumer reads; the key set must not rest on the
+    # test above alone. TwinParams has nameplate defaults on every field.
+    schemas = twin.api.app.openapi()["components"]["schemas"]
+    assert set(schemas["StateResponse"]["required"]) == {
+        "session_id",
+        "t",
+        "params",
+        "confidence_95",
+        "life_consumed_h",
+    }
+    assert set(schemas["TwinParams"]["required"]) == {
+        "tau_o_s",
+        "tau_w_s",
+        "dtheta_or_k",
+        "dtheta_hr_k",
+        "r_ratio",
+        "x_exp",
+        "y_exp",
+    }
+    assert len(schemas["Confidence95"]["required"]) == 4
 
 
 @pytest.mark.parametrize("bad", ["", "x" * 65])

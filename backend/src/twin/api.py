@@ -312,12 +312,22 @@ class Confidence95(BaseModel):
 
 
 class StateResponse(BaseModel):
-    """Current twin parameters, their intervals and accumulated life (spec §6)."""
+    """Current twin parameters, their intervals and accumulated life (spec §6).
+
+    A session with no samples yet still answers 200: `params` and
+    `confidence_95` do not depend on the session, and Fase 3's acceptance
+    (identified within ±10 % of nameplate, spec §7) wants the nameplate before
+    the plant runs. Only `t` is null then, and life is zero.
+    """
 
     session_id: str
-    t: float = Field(description="Plant time of the session's last sample [s]")
+    t: float | None = Field(
+        description="Plant time of the session's last sample [s]; null before the first"
+    )
     # Unit in each key name (_s, _k), as in twin.model; rises are differences,
-    # so the same number in K and °C.
+    # so the same number in K and °C. Fase 3 has to give TwinStore a column set
+    # for the identified parameters (twin_state has none) and step with them,
+    # or this keeps reporting nameplate while the twin integrates with a fit.
     params: model.TwinParams
     confidence_95: Confidence95
     life_consumed_h: float
@@ -330,16 +340,11 @@ def twin_state(
     ] = DEFAULT_SESSION,
 ) -> StateResponse:
     state = store.load(session_id)
-    if state is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"session {session_id!r} has no samples yet",
-        )
     return StateResponse(
         session_id=session_id,
-        t=state.t,
+        t=None if state is None else state.t,
         # Nameplate until Fase 3 identifies a set; the twin steps with these.
         params=model.NOMINAL,
         confidence_95=Confidence95(tau_o_s=None, tau_w_s=None, dtheta_or_k=None, dtheta_hr_k=None),
-        life_consumed_h=state.life_consumed_s / 3600.0,
+        life_consumed_h=0.0 if state is None else state.life_consumed_s / 3600.0,
     )
