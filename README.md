@@ -47,6 +47,8 @@ pio run -t upload # flash (hardware físico — fora do escopo V1)
 ```
 
 Simulação: abra `wokwi/diagram.json` na extensão Wokwi do VS Code, ou via `wokwi-cli`.
+Com a simulação rodando, o painel do ESP32 (curvas medido vs. previsto e resíduo)
+fica em <http://localhost:8180/>. O navegador precisa de internet para carregar o Chart.js do CDN.
 
 ### Stack opcional (InfluxDB + Grafana)
 

@@ -24,6 +24,16 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   ativa ou aguardando início. Todas as chaves, inclusive as de
   `params`, saem como required no schema OpenAPI, e as de `confidence_95`
   já existem, então preenchê-las na Fase 3 não muda o shape.
+- Firmware: painel local v0 (tarefa 2.7) servido pelo próprio ESP32 na porta
+  80, numa task FreeRTOS fora do loop da planta. `/` devolve uma página de
+  ~3 KB (HTML cru + Chart.js 4.4.1 via CDN, sem framework) com as curvas
+  medido vs. previsto de óleo e hotspot e o resíduo; a página busca `/data`
+  (JSON com a última resposta do twin e o estado do link) a cada 2 s e guarda
+  os últimos 300 pontos no navegador. O medido vem da própria resposta
+  (previsto + resíduo), para que as curvas sejam da mesma amostra mesmo com
+  backlog. No Wokwi, `wokwi.toml` encaminha a porta para
+  `http://localhost:8180/`. `twin_client_last_reply` passa a devolver também
+  o `t` da amostra respondida. O contrato da API do backend não muda.
 - Backend: `twin.model` — modelo térmico nominal IEC 60076-7 (spec §4) em
   SI, integrado com `solve_ivp(method="LSODA")` e jacobiano analítico
   diagonal. `step` avança um intervalo com a entrada constante que o
