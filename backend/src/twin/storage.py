@@ -19,6 +19,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from dataclasses import astuple, dataclass, fields
 from pathlib import Path
 from types import TracebackType
@@ -140,8 +141,13 @@ class TwinState:
     life_consumed_s: float
 
 
-class OutOfOrderSample(ValueError):
-    """The sample's ``t`` is not after the session's last committed ``t``."""
+class StaleState(Exception):
+    """The session is no longer at the state the new one was integrated from.
+
+    Not a ValueError on purpose: it is the one refusal a caller is expected to
+    handle (replay or re-integrate), and an ``except ValueError`` aimed at it
+    must not also swallow the ValueErrors that flag a caller bug.
+    """
 
 
 _SAMPLE_COLUMNS = [f.name for f in fields(Sample)]
@@ -169,6 +175,11 @@ CREATE TABLE IF NOT EXISTS steps (
 """
 
 
+# Rows per Parquet row group in dump_parquet: under 10 MB of Python objects
+# per batch, however long the log.
+DUMP_BATCH_ROWS = 16_384
+
+
 class TwinStore:
     """Twin state per ``session_id`` plus the step log, in one SQLite file.
 
@@ -179,12 +190,13 @@ class TwinStore:
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._path = path
         # One connection shared by FastAPI's threadpool, serialized by the lock;
         # at 1 sample/s per plant there is nothing to gain from a pool.
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._lock = threading.Lock()
-        # WAL lets an offline reader (a notebook, the Parquet dump of a live
-        # run) open the file without blocking the backend's writes.
+        # WAL lets a reader on its own connection (a notebook, dump_parquet)
+        # read a live run without blocking the backend's writes.
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_DDL)
 
@@ -211,24 +223,34 @@ class TwinStore:
             ).fetchone()
         return None if row is None else TwinState(*row)
 
-    def commit(self, session_id: str, sample: Sample, state: TwinState) -> None:
+    def commit(
+        self, session_id: str, sample: Sample, state: TwinState, prev_t: float | None
+    ) -> None:
         """Log ``sample`` and make ``state`` the session's current state.
 
-        A ``t`` at or before the last committed one is refused: it is either a
-        firmware retry of a sample whose response got lost, or a plant that
-        rebooted under the same session, and integrating it would run the twin
-        backwards or count the same interval twice.
+        ``prev_t`` is the ``t`` of the state ``state`` was integrated from, None
+        for a session's first sample. If the session has moved since (a retry
+        overlapping its original, two backlog samples in flight, a second
+        process on the file), ``StaleState`` is raised: writing anyway would
+        drop the other commit's interval, or log one computed from the wrong
+        starting state, life consumed included.
         """
         if sample.t != state.t:
             raise ValueError(f"sample t={sample.t} != state t={state.t}")
+        if prev_t is not None and sample.t <= prev_t:
+            raise ValueError(f"t={sample.t} does not advance from prev_t={prev_t}")
         with self._lock, self._conn:
-            last = self._conn.execute(
+            # The lock only covers this process. IMMEDIATE takes SQLite's write
+            # lock before the read, so no other connection can commit between
+            # the check and the writes; sqlite3's implicit BEGIN would come
+            # only at the first INSERT, after the check.
+            self._conn.execute("BEGIN IMMEDIATE")
+            row = self._conn.execute(
                 "SELECT t FROM twin_state WHERE session_id = ?", (session_id,)
             ).fetchone()
-            if last is not None and sample.t <= last[0]:
-                raise OutOfOrderSample(
-                    f"session {session_id!r}: t={sample.t} is not after t={last[0]}"
-                )
+            last = None if row is None else row[0]
+            if last != prev_t:
+                raise StaleState(f"session {session_id!r} is at t={last}, not t={prev_t}")
             updates = ", ".join(f"{name} = excluded.{name}" for name in _STATE_COLUMNS)
             self._conn.execute(
                 f"INSERT INTO twin_state (session_id, {', '.join(_STATE_COLUMNS)})"
@@ -242,6 +264,20 @@ class TwinStore:
                 (session_id, *astuple(sample), *astuple(state)[1:]),
             )
 
+    def reset(self, session_id: str) -> None:
+        """Forget the session: its state and its step log.
+
+        The way out for a plant that rebooted under the same ``session_id``:
+        ``plant_reset`` zeroes ``t``, so without this every later sample is
+        behind the session and is refused. The step log goes too because the
+        rebooted plant posts the same ``t`` values again, and ``steps`` is
+        keyed on ``(session_id, t)``; ``dump_parquet`` first if the old run
+        matters. When to reset is the endpoint's policy, not the store's.
+        """
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM twin_state WHERE session_id = ?", (session_id,))
+            self._conn.execute("DELETE FROM steps WHERE session_id = ?", (session_id,))
+
     def step_count(self, session_id: str) -> int:
         with self._lock:
             row = self._conn.execute(
@@ -250,11 +286,27 @@ class TwinStore:
         return int(row[0])
 
     def dump_parquet(self, path: Path) -> int:
-        """Write every logged step, all sessions, to ``path``; return the row count."""
-        with self._lock:
-            rows = self._conn.execute(
+        """Write every logged step, all sessions, to ``path``; return the row count.
+
+        Reads on a read-only connection of its own and streams one row group
+        per batch: a week of steps is ~10^6 rows, and fetching them all under
+        the store's lock would stall every /twin/step past the firmware's
+        500 ms timeout for the whole dump.
+        """
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        n = 0
+        with closing(sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            # ORDER BY the primary key walks its index: no sort, no full load.
+            cur = conn.execute(
                 f"SELECT {', '.join(_STEP_COLUMNS)} FROM steps ORDER BY session_id, t"
-            ).fetchall()
-        columns = {name: [row[i] for row in rows] for i, name in enumerate(_STEP_COLUMNS)}
-        _write_parquet_atomically(pa.Table.from_pydict(columns, schema=STEP_SCHEMA), path)
-        return len(rows)
+            )
+            with pq.ParquetWriter(tmp, STEP_SCHEMA) as writer:
+                while rows := cur.fetchmany(DUMP_BATCH_ROWS):
+                    columns = dict(
+                        zip(_STEP_COLUMNS, map(list, zip(*rows, strict=True)), strict=True)
+                    )
+                    writer.write_table(pa.Table.from_pydict(columns, schema=STEP_SCHEMA))
+                    n += len(rows)
+        os.replace(tmp, path)
+        return n
