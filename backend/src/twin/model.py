@@ -26,7 +26,7 @@ FloatArray = npt.NDArray[np.float64]
 
 # Tolerances picked to sit two orders of magnitude below the ±0.01 K the twin
 # has to reproduce (WBS 2.1) while staying far above float64 noise on a
-# ~350 K state. RTOL alone would allow ~3.5e-4 K per step on θ_o; ATOL keeps
+# ~350 K state. RTOL alone would allow ~3.5e-6 K per step on θ_o; ATOL keeps
 # Δθ_h honest near zero load, where a relative tolerance means nothing.
 RTOL = 1e-8
 ATOL = 1e-6
@@ -132,6 +132,17 @@ def step(
     if dt_s < 0.0:
         raise ValueError("dt_s must be non-negative")
     y0 = np.asarray(y0, dtype=np.float64)
+    # Non-finite inputs are rejected here, not downstream: a NaN in the forcing
+    # does not fail the solve (LSODA reports success and returns a NaN state),
+    # and a NaN K is worse — `_safe_load` saturates it to zero load, so the
+    # state comes back finite but silently wrong. `/twin/step` never posts
+    # either, since Pydantic refuses them, but the identification of Fase 3
+    # reads windows off the log, where a NaN would reach `least_squares` as a
+    # NaN residual with nothing pointing at the sample that produced it.
+    if not (math.isfinite(k_load) and math.isfinite(theta_amb_k) and math.isfinite(dt_s)):
+        raise ValueError("k_load, theta_amb_k and dt_s must be finite")
+    if not np.isfinite(y0).all():
+        raise ValueError("state must be finite")
     if dt_s == 0.0:
         return y0.copy()
     jac = jacobian(p)
@@ -145,9 +156,12 @@ def step(
         rtol=RTOL,
         atol=ATOL,
     )
-    if not sol.success:
+    out: FloatArray = sol.y[:, -1] if sol.y.size else np.full(2, np.nan)
+    # `success` alone is not enough: with finite inputs an overflow inside the
+    # integration still comes back as a successful solve with a non-finite
+    # state, and a prediction of NaN must fail loudly instead of propagating.
+    if not sol.success or not np.isfinite(out).all():
         raise RuntimeError(f"LSODA failed: {sol.message}")
-    out: FloatArray = sol.y[:, -1]
     return out
 
 

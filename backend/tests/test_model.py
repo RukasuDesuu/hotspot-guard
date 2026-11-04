@@ -162,3 +162,21 @@ def test_non_finite_state_raises() -> None:
     # that would be reported as a prediction.
     with pytest.raises(ValueError):
         step(np.array([math.inf, 0.0]), NOMINAL, 1.0, T_AMB, 60.0)
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_non_finite_forcing_raises(bad: float) -> None:
+    # The solve succeeds on a non-finite forcing: NaN ambient returns a NaN
+    # state and NaN load is saturated to zero by `_safe_load`, so neither the
+    # solver's status nor the finiteness of the result catches it. Fase 3 feeds
+    # `simulate` from the log, where one such sample would otherwise become a
+    # NaN residual inside `least_squares`.
+    y0 = steady_state(NOMINAL, 1.0, T_AMB)
+    with pytest.raises(ValueError):
+        step(y0, NOMINAL, 1.0, bad, 60.0)
+    with pytest.raises(ValueError):
+        step(y0, NOMINAL, bad, T_AMB, 60.0)
+    with pytest.raises(ValueError):
+        step(y0, NOMINAL, 1.0, T_AMB, bad)
+    with pytest.raises(ValueError):
+        simulate(y0, NOMINAL, np.array([0.0, 60.0]), np.array([1.0, 1.0]), np.full(2, bad))
