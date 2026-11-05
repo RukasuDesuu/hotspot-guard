@@ -46,6 +46,8 @@ class TwinParams:
     # has a nameplate default, so without it the OpenAPI schema would mark all
     # seven keys optional, though the response always carries them. A plain
     # dict, so the physics module does not import pydantic for one flag.
+    # Pydantic silently ignores unknown keys; keep
+    # test_openapi_marks_every_key_required when refactoring this config.
     __pydantic_config__: ClassVar[dict[str, bool]] = {
         "json_schema_serialization_defaults_required": True
     }

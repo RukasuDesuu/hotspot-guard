@@ -318,6 +318,10 @@ class StateResponse(BaseModel):
     `confidence_95` do not depend on the session, and Fase 3's acceptance
     (identified within ±10 % of nameplate, spec §7) wants the nameplate before
     the plant runs. Only `t` is null then, and life is zero.
+
+    An unknown session_id, including a typo, gets that same response: t=null
+    means no samples are stored for this id, not that a plant is alive or
+    waiting to start. This route cannot distinguish those cases.
     """
 
     session_id: str

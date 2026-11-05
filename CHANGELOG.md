@@ -18,7 +18,10 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   Δθ_or e Δθ_hr, `null` até a identificação) e `life_consumed_h`. Uma sessão
   sem amostras responde 200 com `t: null` e vida 0: `params` e
   `confidence_95` não dependem de sessão, e a aceitação da Fase 3 compara
-  contra a placa antes de a planta rodar. Todas as chaves, inclusive as de
+  contra a placa antes de a planta rodar. Um `session_id` inexistente ou
+  digitado errado recebe a mesma resposta: `t: null` indica apenas que não
+  há amostras armazenadas para esse id, sem confirmar que a planta está
+  ativa ou aguardando início. Todas as chaves, inclusive as de
   `params`, saem como required no schema OpenAPI, e as de `confidence_95`
   já existem, então preenchê-las na Fase 3 não muda o shape.
 - Backend: `twin.model` — modelo térmico nominal IEC 60076-7 (spec §4) em
