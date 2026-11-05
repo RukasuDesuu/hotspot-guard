@@ -67,6 +67,20 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   passos para análise offline, numa conexão só de leitura e em row groups,
   sem travar as escritas. Caminho em `TWIN_STATE_DB`; sem ele, o store
   fica em memória.
+- Backend: `twin.life` — perda de vida útil da isolação pela lei de
+  Arrhenius/Montsinger referenciada a 98 °C (spec §4), `V = 2^((θ_h−98)/6)`,
+  integrada no tempo. `life_increment_s` acumula um intervalo (trapézio em
+  V); `cumulative_life_s` dá a curva inteira para os relatórios da Fase 5.
+  Sob carga nominal e ambiente de referência o twin fica exatamente em 98 °C,
+  e 24 h de operação consomem 24 h de vida (DoD da tarefa 2.4). A integral
+  acompanha os subpassos com que o `/twin/step` atravessa uma lacuna de
+  amostras, e não as duas pontas dela: V dobra a cada 6 K, então é na lacuna
+  que a quadratura precisa dos pontos intermediários. O trapézio é
+  a regra escolhida porque o erro composto dele telescopa nas duas pontas do
+  intervalo (Euler–Maclaurin), isto é, não cresce com a duração da run: medido
+  contra um θ_h analítico de um dia amostrado a 1 s, dá +6e-9 relativo a 60 s
+  de amostragem, contra −8e-6 de linearizar θ_h no passo e −4,7e-6 de segurar
+  V no fim do intervalo.
 - Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
   JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
   `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por
@@ -93,6 +107,13 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 de versão.
 
 ### Alterado
+- **API 0.6.0.** `life_consumed_h` do `POST /twin/step` passa a carregar a
+  integral da lei de envelhecimento (tarefa 2.4), em vez do 0,0 constante que
+  os clientes viam. O twin integra o **hotspot previsto por ele**, não o
+  medido: o sensor tem ruído e, nos cenários da Fase 5, bias, e V é convexa,
+  então o ruído por si só inflaria a vida consumida. A primeira amostra de
+  uma sessão reporta 0,0 (nenhum intervalo decorreu), e uma sessão retomada do
+  SQLite continua a integral de onde o último estado gravado parou.
 - **API 0.4.0.** `POST /twin/step` passa a ter o twin nominal por trás
   (tarefa 2.3). `theta_*_pred` vem do modelo IEC 60076-7, e não mais do eco
   da medida. `residual_oil`/`residual_hs` = medido − previsto, em K. A

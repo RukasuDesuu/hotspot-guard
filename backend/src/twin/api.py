@@ -12,7 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from twin import model
+from twin import life, model
 from twin.instrumentation import configure_logging, install_instrumentation
 from twin.storage import (
     Sample,
@@ -53,8 +53,10 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # and what a 422 body carries back, both of which clients can observe;
 # 0.4.0 puts the nominal model behind /twin/step: real predictions and
 # residuals, an optional `session_id`, and 409 for a sample it cannot place;
-# 0.5.0 adds GET /twin/state.
-app = FastAPI(title="Twin Trafo Backend", version="0.5.0", lifespan=_lifespan)
+# 0.5.0 adds GET /twin/state;
+# 0.6.0 makes `life_consumed_h` a real integral of the aging law instead of
+# the constant 0.0 clients saw until now.
+app = FastAPI(title="Twin Trafo Backend", version="0.6.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -215,16 +217,26 @@ def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState
         dt = sample.t - state.t
         n = min(max(1, math.ceil(dt / PROFILE_STEP_S)), MAX_SUBSTEPS)
         y = np.array([state.theta_oil, state.delta_theta_hs])
+        # Aging integrates over the same substeps (tarefa 2.4), not over the
+        # interval's two ends: V doubles every 6 K, so a gap where the hot-spot
+        # moves 50 K is exactly where the quadrature needs the intermediate
+        # points. The first sample of a session contributes nothing — no
+        # interval has elapsed — and a session resumed from SQLite picks the
+        # integral up from the life its last committed state carries.
+        life_s = state.life_consumed_s
         for i in range(n):
             f = (i + 0.5) / n
-            y = model.step(
+            y_next = model.step(
                 y,
                 model.NOMINAL,
                 last.I_load + f * (sample.I_load - last.I_load),
                 last.theta_amb + f * (sample.theta_amb - last.theta_amb),
                 dt / n,
             )
-        life_s = state.life_consumed_s  # aging integration arrives with tarefa 2.4
+            life_s += life.life_increment_s(
+                float(y[0] + y[1]), float(y_next[0] + y_next[1]), dt / n
+            )
+            y = y_next
     return TwinState(
         t=sample.t, theta_oil=float(y[0]), delta_theta_hs=float(y[1]), life_consumed_s=life_s
     )
@@ -244,7 +256,7 @@ def _respond(sample: Sample, state: TwinState) -> StepResponse:
         cusum_neg=0.0,
         alarm=Alarm.none,
         fault_hypothesis=None,
-        life_consumed_h=state.life_consumed_s / 3600.0,
+        life_consumed_h=state.life_consumed_s / life.SECONDS_PER_HOUR,
     )
 
 
