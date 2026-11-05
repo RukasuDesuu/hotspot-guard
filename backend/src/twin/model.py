@@ -124,10 +124,12 @@ def step(
 ) -> FloatArray:
     """Advance the state by `dt_s` seconds with the input held constant.
 
-    The input is a zero-order hold over the interval, as on the plant. One call
-    per interval rather than one `solve_ivp` over many samples: K is piecewise
-    constant, and LSODA's step-size control does not see a jump in the forcing
-    that falls inside its step — it would smear it across the step instead.
+    Which constant is the caller's choice: `simulate` holds each sample's input
+    (zero-order hold), while `/twin/step` holds the interval's midpoint. One
+    call per interval rather than one `solve_ivp` over many samples: within a
+    call the input must not jump, and LSODA's step-size control does not see a
+    jump in the forcing that falls inside its step — it would smear it across
+    the step instead.
     """
     if dt_s < 0.0:
         raise ValueError("dt_s must be non-negative")

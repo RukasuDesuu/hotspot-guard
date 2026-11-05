@@ -13,11 +13,12 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ### Adicionado
 - Backend: `twin.model` — modelo térmico nominal IEC 60076-7 (spec §4) em
   SI, integrado com `solve_ivp(method="LSODA")` e jacobiano analítico
-  diagonal. `step` avança um intervalo com entrada segurada (ZOH, como a
-  planta); `simulate` encadeia amostras para a identificação da Fase 3. O
-  campo vetorial aceita estados `(2, m)` para o Monte Carlo da Fase 4.
-  Reproduz a solução analítica sob K constante com erro < 1e-4 K (DoD: ±0,01
-  K). Ainda não ligado a `POST /twin/step`; o contrato da API não muda.
+  diagonal. `step` avança um intervalo com a entrada constante que o
+  chamador escolher; `simulate` encadeia amostras em ZOH para a
+  identificação da Fase 3, e o `POST /twin/step` usa o ponto médio (ver
+  API 0.4.0 abaixo). O campo vetorial aceita estados `(2, m)` para o Monte
+  Carlo da Fase 4. Reproduz a solução analítica sob K constante com erro
+  < 1e-4 K (DoD: ±0,01 K).
   Novas dependências: `numpy`, `scipy` (e `scipy-stubs` no grupo dev).
 - Firmware: `twin_client` envia cada amostra da planta a `POST /twin/step`
   numa task FreeRTOS separada do loop da planta, com timeout de 500 ms por
@@ -51,8 +52,8 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `reset` apaga estado e log de uma sessão, a saída para uma
   planta reiniciada no mesmo `session_id`. `dump_parquet` exporta o log de
   passos para análise offline, numa conexão só de leitura e em row groups,
-  sem travar as escritas. Ainda não ligado ao `/twin/step`; o contrato da
-  API não muda.
+  sem travar as escritas. Caminho em `TWIN_STATE_DB`; sem ele, o store
+  fica em memória.
 - Instrumentação mínima do backend (INFRA-1, plano §8): log estruturado
   JSON via `twin.instrumentation` (nível por `TWIN_LOG_LEVEL`, default
   `INFO`; `DEBUG` é a flag), middleware que registra uma linha INFO por
@@ -77,6 +78,32 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 `/metrics` é operacional, não faz parte do contrato `/twin/*` — sem bump
 de versão.
+
+### Alterado
+- **API 0.4.0.** `POST /twin/step` passa a ter o twin nominal por trás
+  (tarefa 2.3). `theta_*_pred` vem do modelo IEC 60076-7, e não mais do eco
+  da medida. `residual_oil`/`residual_hs` = medido − previsto, em K. A
+  primeira amostra de uma sessão começa em regime permanente, como a planta.
+  Nas seguintes, o twin integra a partir do estado anterior com K e θ_a no
+  ponto médio do intervalo: o perfil é linear entre pontos, e segurar o K
+  do início atrasa o hotspot em ~0,08 K. Uma lacuna de amostras perdidas
+  (buffer do firmware cheio numa queda longa) é integrada em subpassos de
+  até 60 s ao longo da reta entre as duas amostras: num passo só, 60 min de
+  lacuna erravam ~0,9 K. São no máximo 60 subpassos: depois de ~1 h de
+  lacuna o erro vem da reta assumida para K, não da discretização, e sem
+  teto uma lacuna de 55 h levava 584 ms, acima do timeout do `twin_client`. `life_consumed_h` segue em 0 até a tarefa 2.4;
+  CUSUM e alarme seguem quietos até a Fase 4.
+- Campo opcional `session_id` no request (1–64 caracteres, default
+  `"default"`). Cada sessão tem o seu estado. O firmware atual não manda o
+  campo e continua funcionando numa sessão implícita.
+- Uma amostra com `t` já processado e o mesmo conteúdo (retry do firmware)
+  recebe de novo a resposta original, sem integrar duas vezes. Um `t` atrás
+  do último da sessão, ou um `t` repetido com outra leitura, responde
+  **409**: o `twin_client` não repete um 4xx, e repetir não resolveria.
+  Esse 409 é o que uma planta reiniciada na mesma sessão recebe.
+- Uma amostra cuja sessão foi movida por outra requisição entre a leitura do
+  estado e o commit responde **503**, e o `twin_client` repete: a nova
+  tentativa integra a partir do estado atual, sem sobrescrever o outro passo.
 
 ## [0.3.0] — 2026-09-30
 

@@ -1,21 +1,35 @@
 import json
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from enum import StrEnum
 
-from fastapi import FastAPI, Request, status
+import numpy as np
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from twin import model
 from twin.instrumentation import configure_logging, install_instrumentation
-from twin.storage import SampleLog, sample_log_from_env
+from twin.storage import (
+    Sample,
+    SampleLog,
+    StaleState,
+    TwinState,
+    sample_log_from_env,
+    twin_store_from_env,
+)
 
 configure_logging()
 
 # Module-level so tests can swap it; None unless TWIN_SAMPLE_LOG is set.
 sample_log: SampleLog | None = sample_log_from_env()
+# Module-level for the same reason; in memory unless TWIN_STATE_DB is set.
+store = twin_store_from_env()
+
+ZERO_CELSIUS_K = 273.15
 
 
 @asynccontextmanager
@@ -30,8 +44,10 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # Version tracks the /twin/* API contract, not the package (see CHANGELOG.md).
 # 0.2.0 froze the POST /twin/step request/response shape (Fase 1, tarefa 1.6);
 # 0.3.0 narrows what that shape accepts (I_load capped at the spec's K = 1.5)
-# and what a 422 body carries back, both of which clients can observe.
-app = FastAPI(title="Twin Trafo Backend", version="0.3.0", lifespan=_lifespan)
+# and what a 422 body carries back, both of which clients can observe;
+# 0.4.0 puts the nominal model behind /twin/step: real predictions and
+# residuals, an optional `session_id`, and 409 for a sample it cannot place.
+app = FastAPI(title="Twin Trafo Backend", version="0.4.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -102,8 +118,7 @@ class StepRequest(BaseModel):
     Every temperature on the wire is in °C, per spec §6. The backend works in SI
     (Kelvin, seconds); the °C→K conversion happens here at the API boundary —
     that boundary is the "UI layer" of the CLAUDE.md units rule — so nothing
-    downstream of this model ever sees °C. The conversion lands with the IEC
-    60076-7 model in Fase 2; the current stub still echoes °C straight back.
+    downstream of this model ever sees °C (see `_to_si`).
     """
 
     # strict=True: a machine-to-machine contract should not silently coerce
@@ -121,6 +136,14 @@ class StepRequest(BaseModel):
     )
     theta_hs_meas: float = Field(
         allow_inf_nan=False, description="Measured hot-spot temperature [°C]"
+    )
+    # Optional so the firmware, which does not send it yet, keeps one implicit
+    # session. Bounded because it is a primary-key column, not free text.
+    session_id: str = Field(
+        default="default",
+        min_length=1,
+        max_length=64,
+        description="Simulation session; each one has its own twin state",
     )
 
 
@@ -140,21 +163,130 @@ class StepResponse(BaseModel):
     life_consumed_h: float
 
 
-@app.post("/twin/step", response_model=StepResponse)
-def twin_step(sample: StepRequest) -> StepResponse:
-    # Fase 1: contract stub. The endpoint echoes the measured temperatures and
-    # reports a quiet state; the IEC 60076-7 model, CUSUM and life estimator
-    # arrive in Fases 2-4 (plano 1.6: "ecoa entrada, sem lógica ainda").
-    if sample_log is not None:
-        sample_log.append(**sample.model_dump())
+def _to_si(sample: StepRequest) -> Sample:
+    return Sample(
+        t=sample.t,
+        I_load=sample.I_load,
+        theta_amb=sample.theta_amb + ZERO_CELSIUS_K,
+        theta_oil_meas=sample.theta_oil_meas + ZERO_CELSIUS_K,
+        theta_hs_meas=sample.theta_hs_meas + ZERO_CELSIUS_K,
+    )
+
+
+# Spacing of the load profile's points and of the plant's samples alike. The
+# firmware ties both to 60 s: load_profile.h's kSampleIntervalS, and one 1 Hz
+# tick = kPlantTimeCompression (60) x kPlantDtS (1 s) in plant.h. Change either
+# and samples stop landing on profile points, K is no longer a straight line
+# between two samples, and the ~1e-3 K midpoint error below grows.
+PROFILE_STEP_S = 60.0
+# Cap on the substeps of one interval. Past a ~1 h gap the error is all in the
+# straight line assumed for K, not in the discretization: 720 substeps over a
+# 12 h gap give the same 6.35 K as 60. Uncapped, a 55 h gap (a ~1 h outage of
+# wall clock) took 3300 solve_ivp calls and 584 ms, past twin_client's 500 ms.
+MAX_SUBSTEPS = 60
+
+
+def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState:
+    if prev is None:
+        # The plant starts at steady state (plant_reset), so a new session does
+        # too, rather than reporting a 5·τ_o start-up transient as residual.
+        y = model.steady_state(model.NOMINAL, sample.I_load, sample.theta_amb)
+        life_s = 0.0
+    else:
+        last, state = prev
+        # The plant resamples K every simulated second and the load profile is
+        # linear between its PROFILE_STEP_S points, so between two consecutive
+        # samples K moves linearly from one value to the other. Holding the
+        # midpoint integrates that ramp to ~1e-3 K; holding the last K lags the
+        # hot-spot by half an interval, ~0.08 K on the daily profile, which is
+        # most of Gate 2 -> 3's 0.1 K budget. Ambient gets the same treatment.
+        #
+        # A longer interval means samples were lost (sample_ring overflow in a
+        # long outage). One midpoint step over the whole gap errs by ~0.9 K for
+        # a 60 min gap; substeps of at most PROFILE_STEP_S along the straight
+        # line between the two samples cut that to ~0.08 K. Past that the
+        # profile is not a line between the gap's ends, and only the detector
+        # knowing about the gap would help (issue #67).
+        dt = sample.t - state.t
+        n = min(max(1, math.ceil(dt / PROFILE_STEP_S)), MAX_SUBSTEPS)
+        y = np.array([state.theta_oil, state.delta_theta_hs])
+        for i in range(n):
+            f = (i + 0.5) / n
+            y = model.step(
+                y,
+                model.NOMINAL,
+                last.I_load + f * (sample.I_load - last.I_load),
+                last.theta_amb + f * (sample.theta_amb - last.theta_amb),
+                dt / n,
+            )
+        life_s = state.life_consumed_s  # aging integration arrives with tarefa 2.4
+    return TwinState(
+        t=sample.t, theta_oil=float(y[0]), delta_theta_hs=float(y[1]), life_consumed_s=life_s
+    )
+
+
+def _respond(sample: Sample, state: TwinState) -> StepResponse:
+    theta_hs = state.theta_oil + state.delta_theta_hs
     return StepResponse(
-        theta_oil_pred=sample.theta_oil_meas,
-        theta_hs_pred=sample.theta_hs_meas,
-        residual_oil=0.0,
-        residual_hs=0.0,
+        theta_oil_pred=state.theta_oil - ZERO_CELSIUS_K,
+        theta_hs_pred=theta_hs - ZERO_CELSIUS_K,
+        # Measured minus predicted: the sign spec §8's classification table
+        # assumes ("rampa positiva no hotspot" = cooling loss). A difference,
+        # so K and °C agree.
+        residual_oil=sample.theta_oil_meas - state.theta_oil,
+        residual_hs=sample.theta_hs_meas - theta_hs,
         cusum_pos=0.0,
         cusum_neg=0.0,
         alarm=Alarm.none,
         fault_hypothesis=None,
-        life_consumed_h=0.0,
+        life_consumed_h=state.life_consumed_s / 3600.0,
+    )
+
+
+@app.post("/twin/step", response_model=StepResponse)
+def twin_step(request: StepRequest) -> StepResponse:
+    # CUSUM, alarm and fault hypothesis stay quiet until Fase 4.
+    if sample_log is not None:
+        sample_log.append(**request.model_dump(exclude={"session_id"}))
+    session = request.session_id
+    sample = _to_si(request)
+
+    logged = store.load_step(session, sample.t)
+    if logged is None:
+        state = store.load(session)
+        if state is None or sample.t > state.t:
+            prev = None if state is None else store.load_step(session, state.t)
+            if state is not None and prev is None:
+                # commit writes state and step together and reset deletes
+                # both, so this is corruption. Falling through to the
+                # first-sample branch would restart the session at steady
+                # state and silently zero the consumed life with it.
+                raise RuntimeError(f"session {session!r} has a state at t={state.t} but no step")
+            new = _advance(prev, sample)
+            try:
+                store.commit(session, sample, new, None if state is None else state.t)
+                return _respond(sample, new)
+            except StaleState:
+                # Another request moved the session after the load. A copy of
+                # this sample (a retry overlapping the original) is replayed
+                # below; anything else is transient, and a 503 makes
+                # twin_client retry from wherever the session is now.
+                logged = store.load_step(session, sample.t)
+                if logged is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail=f"session {session!r} moved or was locked while t={request.t}"
+                        " was integrated; retry",
+                    ) from None
+
+    # A firmware retry whose response got lost: answer as the first time rather
+    # than integrate the same interval twice.
+    if logged is not None and logged[0] == sample:
+        return _respond(*logged)
+    # Behind the session's last sample, or a different reading at a logged t:
+    # most likely a plant that rebooted under the same session. Retrying cannot
+    # fix it, hence a 409 (not retried by twin_client) instead of a 5xx.
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=f"t={request.t} does not follow session {session!r}; start a new session_id",
     )
