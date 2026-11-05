@@ -45,6 +45,23 @@ uint32_t g_tick_count = 0;
 
 sensors::SensorArray g_sensors;
 
+// Lê os sensores no estado atual da planta e entrega a amostra ao twin_client.
+//
+// Usada no setup() e no loop(): a amostra de partida tem de ser construída do
+// mesmo jeito que as outras, senão o twin recebe a condição inicial num
+// formato que não é o do resto da sessão.
+void SubmitSample() {
+  const PlantState& st = plant_state();
+  const TwinSample sample = {
+      st.t_sim_s,
+      LoadAt(st.t_sim_s),
+      kAmbientK,
+      g_sensors.read(sensors::kOil, static_cast<float>(st.theta_oil_k)),
+      g_sensors.read(sensors::kHotspot, static_cast<float>(plant_theta_hotspot_k(st))),
+  };
+  twin_client_submit(sample);
+}
+
 }  // namespace
 
 void setup() {
@@ -55,6 +72,18 @@ void setup() {
   plant_reset(kPlantNominal, initial);
 
   twin_client_begin(TWIN_WIFI_SSID, TWIN_WIFI_PASSWORD, TWIN_BACKEND_URL);
+
+  // Condição inicial (t_sim = 0) como primeira amostra, antes de qualquer
+  // passo de integração. Sem ela a primeira amostra da sessão é t = 60 s com
+  // K(60), e o twin — que inicializa em regime permanente para o K que recebe
+  // — assume que a planta estava em equilíbrio em K(60), quando ela estava em
+  // equilíbrio em K(0). A diferença é pequena no K (~1e-3 p.u. no perfil
+  // diário) e grande no hotspot, porque ∂θ_h/∂K ≈ 73 K/p.u.: dá +0,10 K de
+  // resíduo na primeira amostra, decaindo com τ_o. É um transitório de
+  // partida, não ruído, e o Gate 2 → 3 (resíduo = ruído puro, teste KS) o
+  // detecta. A amostra fica no buffer circular até o WiFi subir, como
+  // qualquer outra. Ver backend/tests/test_gate_2_3.py.
+  SubmitSample();
 
   g_next_tick_ms = millis();
   Serial.println(F("plant: IEC 60076-7 ONAN, RK4 dt=1 s sim, compressao 60x"));
@@ -83,15 +112,7 @@ void loop() {
 
   // Uma amostra por tick de relógio (1 Hz). O submit não bloqueia: o POST roda
   // na task do twin_client, então a rede nunca atrasa o próximo passo.
-  const PlantState& st = plant_state();
-  const TwinSample sample = {
-      st.t_sim_s,
-      LoadAt(st.t_sim_s),
-      kAmbientK,
-      g_sensors.read(sensors::kOil, static_cast<float>(st.theta_oil_k)),
-      g_sensors.read(sensors::kHotspot, static_cast<float>(plant_theta_hotspot_k(st))),
-  };
-  twin_client_submit(sample);
+  SubmitSample();
 
   digitalWrite(kStatusLedPin, (g_tick_count % 2U) == 0U ? HIGH : LOW);
 

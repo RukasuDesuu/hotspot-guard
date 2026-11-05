@@ -1,0 +1,174 @@
+"""The firmware's plant, reachable from pytest.
+
+The plant lives in the firmware (`firmware/src/plant.cpp`, `load_profile.cpp`,
+driven by `main.cpp`) and the twin lives in `twin.model`. Tarefa 2.6 — the one
+that closes Gate 2 → 3 — has to put the two side by side and show that with the
+same parameters on both sides the residual is nothing but sensor noise. That
+only means something if the plant side really is the C++ the ESP32 runs, so
+nothing here reimplements it:
+
+* the **trajectory** comes from `firmware/tools/plant_trajectory.cpp`, a host
+  program that links `plant.cpp` and `load_profile.cpp` and walks the loop of
+  `main.cpp`. It is compiled here, on demand, with the same stub for
+  `<Arduino.h>` that `pio test -e native` uses. An earlier version of this file
+  integrated the twin's own vector field in Python instead: the gate passed,
+  but it compared two integrators of the *backend's* model, so a plant
+  parameter drifting away from the twin's — `tau_o_s` from 9000 to 4500, say —
+  left every test green (caught in review of #70).
+* the **load profile** is the committed `kProfile` table, read through the C++,
+  so `k_load` on the wire is the float32 the firmware would actually send.
+* the **ambient** and the **nominal parameters** are parsed out of the firmware
+  sources rather than restated, so that a change there shows up as a failure
+  here instead of silently making the two sides disagree.
+* the **sensors** are `np.random.default_rng(seed).normal`, not a port of the
+  firmware's PCG32 + Box–Muller. The DoD of 2.6 asks for seeds explicit through
+  `default_rng`, and what has to agree between host and ESP32 is the
+  distribution, not the bit pattern (`firmware/test/test_sensors` covers the
+  PRNG itself).
+"""
+
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from tempfile import mkdtemp
+from typing import Final
+
+import numpy as np
+import numpy.typing as npt
+
+FloatArray = npt.NDArray[np.float64]
+
+_FIRMWARE: Final = Path(__file__).resolve().parents[2] / "firmware"
+_PLANT_H: Final = _FIRMWARE / "src" / "plant.h"
+_MAIN_CPP: Final = _FIRMWARE / "src" / "main.cpp"
+_HARNESS: Final = _FIRMWARE / "tools" / "plant_trajectory.cpp"
+
+# sensors::kDefaultSigmaK (spec §5).
+SENSOR_SIGMA_K: Final = 0.3
+
+
+def _firmware_constant(path: Path, name: str) -> float:
+    """The value of a `constexpr double`-ish constant in a firmware header."""
+    match = re.search(rf"\b{name}\s*=\s*(-?[\d.eE+-]+)", path.read_text(encoding="utf-8"))
+    if match is None:  # pragma: no cover - a renamed constant is a broken checkout
+        raise AssertionError(f"{name} not found in {path}")
+    return float(match.group(1))
+
+
+# firmware/src/main.cpp: ambient is fixed until there is a profile for it.
+AMBIENT_K: Final = _firmware_constant(_MAIN_CPP, "kAmbientK")
+# firmware/src/plant.h: RK4 step and ticks per sample (60x time compression).
+PLANT_DT_S: Final = _firmware_constant(_PLANT_H, "kPlantDtS")
+SAMPLE_PERIOD_S: Final = PLANT_DT_S * _firmware_constant(_PLANT_H, "kPlantTimeCompression")
+
+
+def firmware_plant_params() -> dict[str, float]:
+    """`kPlantNominal` as a dict keyed by the field names in `plant.h`.
+
+    The initializer is positional with the field name in a trailing comment,
+    which is what this reads; a field added without its comment raises instead
+    of silently shifting the mapping.
+    """
+    text = _PLANT_H.read_text(encoding="utf-8")
+    match = re.search(r"kPlantNominal\s*=\s*\{(.*?)\};", text, re.DOTALL)
+    if match is None:  # pragma: no cover - as above
+        raise AssertionError(f"kPlantNominal not found in {_PLANT_H}")
+    fields = re.findall(r"(-?[\d.eE+-]+)\s*,\s*//\s*(\w+)", match.group(1))
+    values = {name: float(value) for value, name in fields}
+    if len(values) != len(re.findall(r"-?[\d.eE+-]+\s*,", match.group(1))):
+        raise AssertionError(f"every value in kPlantNominal needs its field name: {fields}")
+    return values
+
+
+@lru_cache(maxsize=1)
+def _plant_binary() -> Path:
+    """Compile the host harness once per test session."""
+    compiler = os.environ.get("CXX") or shutil.which("c++") or shutil.which("g++")
+    if compiler is None:
+        # Deliberately not a skip: a Gate 2 → 3 run that cannot reach the C++
+        # plant has not measured the gate, and a green skip would say it did.
+        raise AssertionError(
+            "no C++ compiler found (set CXX) — the Gate 2 -> 3 test needs the firmware plant"
+        )
+    out = Path(mkdtemp(prefix="plant-host-")) / "plant_trajectory"
+    subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [
+            compiler,
+            "-std=gnu++17",
+            "-O2",
+            "-I",
+            str(_FIRMWARE / "src"),
+            "-I",
+            str(_FIRMWARE / "test" / "native_stubs"),
+            str(_HARNESS),
+            str(_FIRMWARE / "src" / "plant.cpp"),
+            str(_FIRMWARE / "src" / "load_profile.cpp"),
+            "-o",
+            str(out),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return out
+
+
+@dataclass(frozen=True)
+class PlantRun:
+    """What the plant would post: one row per sample, temperatures in kelvin.
+
+    `theta_oil_k` / `theta_hs_k` are the *true* states, before the sensors. The
+    measurement is `measure()`, so one trajectory can be read by as many noise
+    realizations as a test needs — which is what 100 seeds over a simulated day
+    asks for.
+    """
+
+    t_s: FloatArray
+    k_load: FloatArray
+    theta_oil_k: FloatArray
+    theta_hs_k: FloatArray
+    theta_amb_k: float
+
+    def measure(
+        self, seed: int, sigma_k: float = SENSOR_SIGMA_K, bias_k: float = 0.0
+    ) -> tuple[FloatArray, FloatArray]:
+        """Sensor readings for one seed: truth + N(0, σ²) + bias, per channel.
+
+        One independent stream per channel, as `sensors::SensorArray` keeps one
+        PRNG stream per channel, so the oil and hot-spot residuals are
+        independent — which is what lets a test treat them as two samples.
+        """
+        rng = np.random.default_rng(seed)
+        oil = self.theta_oil_k + rng.normal(0.0, sigma_k, self.t_s.size) + bias_k
+        hs = self.theta_hs_k + rng.normal(0.0, sigma_k, self.t_s.size) + bias_k
+        return oil, hs
+
+
+def plant_run(duration_s: float, theta_amb_k: float = AMBIENT_K) -> PlantRun:
+    """Run the firmware's plant for `duration_s` of simulated time.
+
+    Row 0 is the initial condition at t = 0 (equilibrium for K(0), what
+    `plant_reset` leaves behind and what `main.cpp` submits before its first
+    integration step), then one row per 60 s sample.
+    """
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [str(_plant_binary()), repr(theta_amb_k), repr(duration_s)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    rows = np.array(
+        [[float(field) for field in line.split(",")] for line in result.stdout.splitlines()],
+        dtype=np.float64,
+    )
+    return PlantRun(
+        t_s=rows[:, 0],
+        k_load=rows[:, 1],
+        theta_oil_k=rows[:, 2],
+        theta_hs_k=rows[:, 3],
+        theta_amb_k=theta_amb_k,
+    )
