@@ -21,6 +21,10 @@ struct TwinSample {
   double theta_amb_k;       // Ambiente
   double theta_oil_meas_k;  // Óleo de topo medido (com ruído/bias do sensor)
   double theta_hs_meas_k;   // Hotspot medido
+  // Limite à esquerda de K em t; o k_load acima passa a valer em t.
+  // Callers antigos zeram has_load_before na inicialização agregada.
+  double k_load_before;
+  bool has_load_before;
 };
 
 // Campos da resposta de /twin/step que o firmware consome. Temperaturas em °C,

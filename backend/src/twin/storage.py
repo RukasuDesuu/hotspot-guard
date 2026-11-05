@@ -39,6 +39,7 @@ SCHEMA = pa.schema(
         ("theta_amb", pa.float64()),
         ("theta_oil_meas", pa.float64()),
         ("theta_hs_meas", pa.float64()),
+        ("I_load_before", pa.float64()),
     ]
 )
 
@@ -55,7 +56,7 @@ class SampleLog:
             raise ValueError("flush_every must be >= 1")
         self.path = path
         self._flush_every = flush_every
-        self._columns: dict[str, list[float | int]] = {name: [] for name in SCHEMA.names}
+        self._columns: dict[str, list[float | int | None]] = {name: [] for name in SCHEMA.names}
         self._unflushed = 0
         # FastAPI runs sync endpoints in a threadpool, so two samples can be
         # appended concurrently (a firmware retry overlapping the original).
@@ -73,14 +74,16 @@ class SampleLog:
         theta_amb: float,
         theta_oil_meas: float,
         theta_hs_meas: float,
+        I_load_before: float | None = None,
     ) -> None:
-        row: dict[str, float | int] = {
+        row: dict[str, float | int | None] = {
             "received_at_ns": time.time_ns(),
             "t": t,
             "I_load": I_load,
             "theta_amb": theta_amb,
             "theta_oil_meas": theta_oil_meas,
             "theta_hs_meas": theta_hs_meas,
+            "I_load_before": I_load_before,
         }
         with self._lock:
             for name, value in row.items():
@@ -124,6 +127,8 @@ class Sample:
     theta_amb: float
     theta_oil_meas: float
     theta_hs_meas: float
+    # -1 marks legacy samples without a pre-boundary load. Physical K >= 0.
+    I_load_before: float = -1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +224,15 @@ class TwinStore:
         # read a live run without blocking the backend's writes.
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_DDL)
+        # Databases written before API 0.7 carry only the daily (linear)
+        # profile. Serialize migrations across processes, preserving all rows.
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(steps)")}
+            if "I_load_before" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE steps ADD COLUMN I_load_before REAL NOT NULL DEFAULT -1.0"
+                )
 
     def __enter__(self) -> Self:
         return self

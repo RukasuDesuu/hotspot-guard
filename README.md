@@ -60,6 +60,21 @@ e mostra RTT “—” até existir uma medição. Números grandes são seriali
 notação científica; valores não finitos, inclusive na reconstrução do medido,
 deixam a resposta indisponível no painel, preservando o estado do link.
 
+Para iniciar o ensaio de identificação no boot, compile com
+`PLATFORMIO_BUILD_FLAGS=-DTWIN_IDENTIFICATION_TRIAL=1 pio run` em `firmware/`.
+O perfil ativo mantém K = 0,3 por 7 τ_o nominais (17,5 h simuladas), aplica
+o degrau para K = 1,0 por mais 7 τ_o e sobrepõe PRBS de ±0,15 por 6 h,
+com bits de 300 s e seed explícita `0xACE1` registrada na serial. Os dois
+patamares permitem assentar o óleo também se o ensaio começar durante uma
+run. Ao fim, volta ao perfil diário no tempo corrente, sem zerar o relógio
+ou o estado da planta. Sem a flag, o perfil diário continua sendo o default.
+O firmware informa `I_load_before` (API 0.7.0), o K imediatamente anterior
+à fronteira de amostragem, para o twin não antecipar os degraus como rampas.
+Isso cobre também a entrada e a saída do modo de ensaio.
+Início e cancelamento pela API C++ devem ocorrer na grade de 60 s,
+antes de publicar a amostra dessa fronteira. Lacunas por perda de amostras
+continuam sujeitas à aproximação já documentada na #67.
+
 ### Stack opcional (InfluxDB + Grafana)
 
 ```bash

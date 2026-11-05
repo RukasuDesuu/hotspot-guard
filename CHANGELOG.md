@@ -11,6 +11,16 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **API 0.7.0.** Campo opcional `I_load_before` no `POST /twin/step`: K
+  imediatamente antes de `t`, onde `I_load` passa a valer. Evita antecipar
+  degraus e PRBS, incluindo a entrada e a saída do ensaio. Sem o campo, mantém
+  a interpolação diária. Metadado preservado no SQLite e no Parquet, com
+  migração automática que preserva as linhas de bancos anteriores.
+- Firmware: sinal de ensaio da tarefa 3.1 (`trial_signal::Profile`), ativado
+  no boot com `TWIN_IDENTIFICATION_TRIAL=1`: patamares K = 0,3 e K = 1,0
+  de 7 τ_o nominais cada, seguidos de 6 h de PRBS ±0,15 com seed explícita e
+  bits de 300 s. Integração e telemetria usam o mesmo perfil ativo; término
+  ou cancelamento restaura a curva diária no tempo corrente sem reset da run.
 - **API 0.5.0.** Novo `GET /twin/state?session_id=` (default `"default"`),
   tarefa 2.5. Devolve `session_id`, o `t` da última amostra, `params` (os
   parâmetros com que o twin integra: os de placa até a Fase 3, com a unidade

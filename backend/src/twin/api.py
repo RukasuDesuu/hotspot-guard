@@ -56,7 +56,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # 0.5.0 adds GET /twin/state;
 # 0.6.0 makes `life_consumed_h` a real integral of the aging law instead of
 # the constant 0.0 clients saw until now.
-app = FastAPI(title="Twin Trafo Backend", version="0.6.0", lifespan=_lifespan)
+# 0.7.0 accepts pre-boundary load metadata for the identification trial.
+app = FastAPI(title="Twin Trafo Backend", version="0.7.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -139,6 +140,13 @@ class StepRequest(BaseModel):
     # físico. A planta (firmware/src/plant.h) declara a mesma faixa, mas só
     # satura K negativo em runtime — o limite superior é checado aqui.
     I_load: float = Field(ge=0.0, le=1.5, allow_inf_nan=False, description="Load factor K [p.u.]")
+    I_load_before: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.5,
+        allow_inf_nan=False,
+        description="Load immediately before t; I_load becomes active at t",
+    )
     theta_amb: float = Field(allow_inf_nan=False, description="Ambient temperature [°C]")
     theta_oil_meas: float = Field(
         allow_inf_nan=False, description="Measured top-oil temperature [°C]"
@@ -177,6 +185,7 @@ def _to_si(sample: StepRequest) -> Sample:
         theta_amb=sample.theta_amb + ZERO_CELSIUS_K,
         theta_oil_meas=sample.theta_oil_meas + ZERO_CELSIUS_K,
         theta_hs_meas=sample.theta_hs_meas + ZERO_CELSIUS_K,
+        I_load_before=-1.0 if sample.I_load_before is None else sample.I_load_before,
     )
 
 
@@ -215,6 +224,7 @@ def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState
         # profile is not a line between the gap's ends, and only the detector
         # knowing about the gap would help (issue #67).
         dt = sample.t - state.t
+        end_load = sample.I_load if sample.I_load_before < 0.0 else sample.I_load_before
         n = min(max(1, math.ceil(dt / PROFILE_STEP_S)), MAX_SUBSTEPS)
         y = np.array([state.theta_oil, state.delta_theta_hs])
         # Aging integrates over the same substeps (tarefa 2.4), not over the
@@ -229,7 +239,9 @@ def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState
             y_next = model.step(
                 y,
                 model.NOMINAL,
-                last.I_load + f * (sample.I_load - last.I_load),
+                # A discontinuity at t must not act on the preceding interval.
+                # Missing samples retain the existing gap approximation.
+                last.I_load + f * (end_load - last.I_load),
                 last.theta_amb + f * (sample.theta_amb - last.theta_amb),
                 dt / n,
             )

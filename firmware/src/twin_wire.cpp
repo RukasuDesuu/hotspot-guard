@@ -10,10 +10,10 @@ constexpr double kZeroCelsiusK = 273.15;
 
 // Capacidades fixas dos documentos ArduinoJson. StaticJsonDocument vive na
 // pilha de quem chama, sem heap: a DoD da issue #4 proíbe alocação em runtime.
-// 5 membros no request; 9 na resposta. Como o corpo chega como const char*, o
-// parser duplica no pool toda string, chaves inclusive (~130 bytes só delas);
-// 256 bytes cobrem chaves, `alarm` e `fault_hypothesis` com folga.
-constexpr size_t kRequestDocCapacity = JSON_OBJECT_SIZE(5);
+// 6 membros no request (I_load_before opcional); 9 na resposta. Como o corpo chega como const
+// char*, o parser duplica no pool toda string, chaves inclusive (~130 bytes só delas); 256 bytes
+// cobrem chaves, `alarm` e `fault_hypothesis` com folga.
+constexpr size_t kRequestDocCapacity = JSON_OBJECT_SIZE(6);
 constexpr size_t kReplyDocCapacity = JSON_OBJECT_SIZE(9) + 256;
 
 double ToCelsius(double kelvin) { return kelvin - kZeroCelsiusK; }
@@ -44,7 +44,8 @@ bool ReadNumber(JsonObjectConst obj, const char* key, double& out) {
 
 size_t twin_wire_encode(const TwinSample& s, char* out, size_t out_len) {
   if (!isfinite(s.t_sim_s) || !isfinite(s.k_load) || !isfinite(s.theta_amb_k) ||
-      !isfinite(s.theta_oil_meas_k) || !isfinite(s.theta_hs_meas_k)) {
+      !isfinite(s.theta_oil_meas_k) || !isfinite(s.theta_hs_meas_k) ||
+      (s.has_load_before && !isfinite(s.k_load_before))) {
     return 0;
   }
   StaticJsonDocument<kRequestDocCapacity> doc;
@@ -53,6 +54,9 @@ size_t twin_wire_encode(const TwinSample& s, char* out, size_t out_len) {
   doc["theta_amb"] = ToCelsius(s.theta_amb_k);
   doc["theta_oil_meas"] = ToCelsius(s.theta_oil_meas_k);
   doc["theta_hs_meas"] = ToCelsius(s.theta_hs_meas_k);
+  if (s.has_load_before) {
+    doc["I_load_before"] = s.k_load_before;
+  }
   if (doc.overflowed() || measureJson(doc) >= out_len) {
     return 0;
   }
