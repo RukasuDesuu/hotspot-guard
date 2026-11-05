@@ -50,6 +50,16 @@ Simulação: abra `wokwi/diagram.json` na extensão Wokwi do VS Code, ou via `wo
 Com a simulação rodando, o painel do ESP32 (curvas medido vs. previsto e resíduo)
 fica em <http://localhost:8180/>. O navegador precisa de internet para carregar o Chart.js do CDN.
 
+O painel v0 mostra uma visão parcial: busca somente a última resposta a cada 2 s,
+enquanto a planta envia uma amostra por segundo de relógio. Amostras intermediárias
+podem não aparecer, sobretudo durante a drenagem do backlog; uma excursão curta do
+resíduo pode ficar fora do gráfico. As linhas apenas ligam os pontos recebidos.
+Para analisar todas as amostras aceitas, use o log Parquet do backend
+(`TWIN_SAMPLE_LOG`). O painel indica dados desatualizados após 6 s sem nova resposta
+e mostra RTT “—” até existir uma medição. Números grandes são serializados em
+notação científica; valores não finitos, inclusive na reconstrução do medido,
+deixam a resposta indisponível no painel, preservando o estado do link.
+
 ### Stack opcional (InfluxDB + Grafana)
 
 ```bash

@@ -32,9 +32,10 @@ void HandlePage() {
 void HandleData() {
   TwinReply reply;
   double t_sim_s = 0.0;
-  const bool has_reply = twin_client_last_reply(reply, t_sim_s);
+  uint32_t reply_age_ms = 0;
+  const bool has_reply = twin_client_last_reply(reply, t_sim_s, reply_age_ms);
   const size_t n = dashboard_format_data(has_reply ? &reply : nullptr, t_sim_s, twin_client_stats(),
-                                         g_data, sizeof(g_data));
+                                         g_data, sizeof(g_data), reply_age_ms);
   if (n == 0) {
     g_server.send_P(500, "text/plain", "data buffer too small");
     return;

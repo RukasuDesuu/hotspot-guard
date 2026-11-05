@@ -50,6 +50,7 @@ TwinClientStats g_stats = {};
 RttHistogram g_rtt;
 TwinReply g_last_reply = {};
 double g_last_reply_t_s = 0.0;
+uint32_t g_last_reply_ms = 0;
 bool g_has_reply = false;
 
 // Uma tentativa de POST. Devolve o status HTTP, ou negativo para erro de
@@ -126,6 +127,7 @@ TwinOutcome SendWithRetry(HTTPClient& http, WiFiClient& tcp, const TwinSample& s
         g_rtt.record(rtt);
         g_last_reply = parsed;
         g_last_reply_t_s = sample.t_sim_s;
+        g_last_reply_ms = millis();
         g_has_reply = true;
       } else {
         ++g_stats.bad_reply;
@@ -251,12 +253,14 @@ TwinClientStats twin_client_stats() {
   return s;
 }
 
-bool twin_client_last_reply(TwinReply& out, double& t_sim_s) {
+bool twin_client_last_reply(TwinReply& out, double& t_sim_s, uint32_t& age_ms) {
   portENTER_CRITICAL(&g_lock);
   const bool has = g_has_reply;
   if (has) {
     out = g_last_reply;
     t_sim_s = g_last_reply_t_s;
+    // Subtração unsigned também cobre uma virada de millis() (49,7 dias).
+    age_ms = millis() - g_last_reply_ms;
   }
   portEXIT_CRITICAL(&g_lock);
   return has;

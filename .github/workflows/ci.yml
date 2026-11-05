@@ -71,6 +71,9 @@ jobs:
       - name: Unit tests (host)
         run: pio test -e native
 
+      - name: Dashboard JavaScript regression checks
+        run: node tools/test_dashboard.cjs
+
       - name: Load profile table matches its generator
         run: python3 tools/gen_load_profile.py --check
 
