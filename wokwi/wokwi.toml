@@ -2,3 +2,9 @@
 version = 1
 firmware = "../firmware/.pio/build/esp32dev/firmware.bin"
 elf = "../firmware/.pio/build/esp32dev/firmware.elf"
+
+# Painel do ESP32 (porta 80 na simulação) em http://localhost:8180/ no host.
+# Fora da faixa < 1024, que exigiria privilégio no host.
+[[net.forward]]
+from = "localhost:8180"
+to = "target:80"

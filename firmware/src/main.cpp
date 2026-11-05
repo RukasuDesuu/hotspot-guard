@@ -1,5 +1,6 @@
 #include <Arduino.h>
 
+#include "dashboard.h"
 #include "load_profile.h"
 #include "plant.h"
 #include "sensors.h"
@@ -72,6 +73,7 @@ void setup() {
   plant_reset(kPlantNominal, initial);
 
   twin_client_begin(TWIN_WIFI_SSID, TWIN_WIFI_PASSWORD, TWIN_BACKEND_URL);
+  dashboard_begin();  // Painel em http://<ip>/ (no Wokwi, http://localhost:8180/)
 
   // Condição inicial (t_sim = 0) como primeira amostra, antes de qualquer
   // passo de integração. Sem ela a primeira amostra da sessão é t = 60 s com

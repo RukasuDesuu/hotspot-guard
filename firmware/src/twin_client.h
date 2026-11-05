@@ -51,7 +51,10 @@ bool twin_client_submit(const TwinSample& sample);
 
 TwinClientStats twin_client_stats();
 
-// Copia a última resposta válida do twin. False se ainda não houve nenhuma.
-bool twin_client_last_reply(TwinReply& out);
+// Copia a última resposta válida do twin e o t_sim_s da amostra que ela
+// respondeu. Com backlog, essa amostra pode ser bem mais velha que a planta
+// agora, e é contra ela que o painel plota a previsão. False se ainda não
+// houve nenhuma resposta. `age_ms` é a idade desde a recepção, em tempo real.
+bool twin_client_last_reply(TwinReply& out, double& t_sim_s, uint32_t& age_ms);
 
 #endif  // TWIN_CLIENT_H_
