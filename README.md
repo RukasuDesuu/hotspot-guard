@@ -38,6 +38,20 @@ uv run uvicorn twin.api:app --reload
 # GET http://localhost:8000/health -> {"status": "ok"}
 ```
 
+Para ajustar uma janela de ensaio em memória, use
+`twin.identify.fit(IdentificationWindow(t_s, k_load, theta_amb_k, theta_oil_k, theta_hs_k))`.
+Todos os vetores usam SI (segundos/Kelvin), têm o mesmo comprimento e tempos
+estritamente crescentes. K e ambiente valem em `[t[i], t[i+1])`: não interpole
+degraus nem preencha bits perdidos. O TRF ajusta só as duas constantes de tempo
+e as duas elevações térmicas, mantendo R/x/y nos valores de placa, com o modelo
+LSODA. O resultado inclui parâmetros, RMS em K, resíduos e Jacobiano nas
+unidades físicas dos parâmetros.
+
+A primeira medida fixa o estado inicial, sem supor equilíbrio; seu par de
+resíduos é excluído do ajuste. O RMS cobre as duas temperaturas nas amostras
+seguintes. A incerteza dessa condição inicial não é estimada aqui. Limites
+físicos mais restritos, IC e a orquestração HTTP são as tasks #18, #19 e #20.
+
 ### Firmware
 
 ```bash
