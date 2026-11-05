@@ -3,8 +3,7 @@
 
 #include "dashboard.h"
 
-// Chart.js com versão exata: um "chart.js@4" pegaria a próxima major sem
-// aviso, e a API de escalas já mudou de uma major para outra. O navegador baixa
+// Chart.js com versão exata mantém a página no contrato já testado. O navegador baixa
 // do CDN, não o ESP32, então o painel precisa de internet só do lado de quem
 // abre a página.
 const char kDashboardPage[] = R"html(<!doctype html>
