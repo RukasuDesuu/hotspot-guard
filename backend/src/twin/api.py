@@ -3,9 +3,10 @@ import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from enum import StrEnum
+from typing import Annotated
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -31,6 +32,11 @@ store = twin_store_from_env()
 
 ZERO_CELSIUS_K = 273.15
 
+# The firmware does not send a session yet, so everything it posts lands in
+# this one. Bounded because the id is a primary-key column, not free text.
+DEFAULT_SESSION = "default"
+SESSION_ID_MAX_LEN = 64
+
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -46,8 +52,9 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # 0.3.0 narrows what that shape accepts (I_load capped at the spec's K = 1.5)
 # and what a 422 body carries back, both of which clients can observe;
 # 0.4.0 puts the nominal model behind /twin/step: real predictions and
-# residuals, an optional `session_id`, and 409 for a sample it cannot place.
-app = FastAPI(title="Twin Trafo Backend", version="0.4.0", lifespan=_lifespan)
+# residuals, an optional `session_id`, and 409 for a sample it cannot place;
+# 0.5.0 adds GET /twin/state.
+app = FastAPI(title="Twin Trafo Backend", version="0.5.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -137,12 +144,10 @@ class StepRequest(BaseModel):
     theta_hs_meas: float = Field(
         allow_inf_nan=False, description="Measured hot-spot temperature [°C]"
     )
-    # Optional so the firmware, which does not send it yet, keeps one implicit
-    # session. Bounded because it is a primary-key column, not free text.
     session_id: str = Field(
-        default="default",
+        default=DEFAULT_SESSION,
         min_length=1,
-        max_length=64,
+        max_length=SESSION_ID_MAX_LEN,
         description="Simulation session; each one has its own twin state",
     )
 
@@ -289,4 +294,61 @@ def twin_step(request: StepRequest) -> StepResponse:
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail=f"t={request.t} does not follow session {session!r}; start a new session_id",
+    )
+
+
+class Confidence95(BaseModel):
+    """95 % interval [low, high] of each parameter Fase 3 identifies (spec §7).
+
+    R, x and y are fixed by nameplate, so they never get one. Null until the
+    identification runs: the keys exist from now on so that filling them in
+    does not change the shape.
+    """
+
+    tau_o_s: tuple[float, float] | None
+    tau_w_s: tuple[float, float] | None
+    dtheta_or_k: tuple[float, float] | None
+    dtheta_hr_k: tuple[float, float] | None
+
+
+class StateResponse(BaseModel):
+    """Current twin parameters, their intervals and accumulated life (spec §6).
+
+    A session with no samples yet still answers 200: `params` and
+    `confidence_95` do not depend on the session, and Fase 3's acceptance
+    (identified within ±10 % of nameplate, spec §7) wants the nameplate before
+    the plant runs. Only `t` is null then, and life is zero.
+
+    An unknown session_id, including a typo, gets that same response: t=null
+    means no samples are stored for this id, not that a plant is alive or
+    waiting to start. This route cannot distinguish those cases.
+    """
+
+    session_id: str
+    t: float | None = Field(
+        description="Plant time of the session's last sample [s]; null before the first"
+    )
+    # Unit in each key name (_s, _k), as in twin.model; rises are differences,
+    # so the same number in K and °C. Fase 3 has to give TwinStore a column set
+    # for the identified parameters (twin_state has none) and step with them,
+    # or this keeps reporting nameplate while the twin integrates with a fit.
+    params: model.TwinParams
+    confidence_95: Confidence95
+    life_consumed_h: float
+
+
+@app.get("/twin/state", response_model=StateResponse)
+def twin_state(
+    session_id: Annotated[
+        str, Query(min_length=1, max_length=SESSION_ID_MAX_LEN)
+    ] = DEFAULT_SESSION,
+) -> StateResponse:
+    state = store.load(session_id)
+    return StateResponse(
+        session_id=session_id,
+        t=None if state is None else state.t,
+        # Nameplate until Fase 3 identifies a set; the twin steps with these.
+        params=model.NOMINAL,
+        confidence_95=Confidence95(tau_o_s=None, tau_w_s=None, dtheta_or_k=None, dtheta_hr_k=None),
+        life_consumed_h=0.0 if state is None else state.life_consumed_s / 3600.0,
     )
