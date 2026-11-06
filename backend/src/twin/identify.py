@@ -26,6 +26,7 @@ class IdentificationWindow:
 @dataclass(frozen=True)
 class FitResult:
     params: TwinParams
+    initial_state_k: FloatArray
     rms_k: float
     residual_k: FloatArray
     jacobian: FloatArray
@@ -35,12 +36,13 @@ class FitResult:
 def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
     """Return TRF/LSODA fit; raise on invalid data or failed convergence.
 
-    The first oil/hotspot measurements fix the initial state; no equilibrium
-    is assumed and no additional parameter is optimized. Residuals exclude
-    that first pair, which is exactly matched by construction. Their ordering
-    is oil[1:] followed by hotspot[1:]; Jacobian columns are tau_o_s, tau_w_s,
-    dtheta_or_k, dtheta_hr_k, in physical units. RMS uses both sensors equally.
-    Uncertainty of the measured initial state is not estimated by this fit.
+    The first measurements seed two fitted nuisance states: oil temperature
+    and hotspot-to-oil gradient, returned separately as initial_state_k.
+    All samples contribute, ordered oil[:] then hotspot[:]. Jacobian columns
+    are tau_o_s, tau_w_s, dtheta_or_k, dtheta_hr_k, theta_o0_k, delta_theta_h0_k,
+    in physical units. RMS uses both sensors equally, including the first pair.
+    Covariance work (#19) must marginalize the last two columns using the full
+    Jacobian, with 2*N - 6 residual degrees of freedom, not hold the states fixed.
     """
     arrays = [
         np.asarray(values, dtype=np.float64)
@@ -74,19 +76,24 @@ def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
         )
 
     def residual(values: FloatArray) -> FloatArray:
-        predicted = simulate(y0, params(values), t, k, amb)
-        return np.concatenate([predicted[0, 1:] - oil[1:], predicted[:, 1:].sum(axis=0) - hs[1:]])
+        predicted = simulate(values[4:], params(values), t, k, amb)
+        return np.concatenate([predicted[0] - oil, predicted.sum(axis=0) - hs])
 
-    initial = np.array([NOMINAL.tau_o_s, NOMINAL.tau_w_s, NOMINAL.dtheta_or_k, NOMINAL.dtheta_hr_k])
+    thermal_initial = np.array(
+        [NOMINAL.tau_o_s, NOMINAL.tau_w_s, NOMINAL.dtheta_or_k, NOMINAL.dtheta_hr_k]
+    )
+    initial = np.concatenate([thermal_initial, y0])
     optimum = least_squares(
         residual,
         initial,
         method="trf",
         # Scale seconds and kelvin by nameplate rather than treating 1 s as
-        # the same trust-region displacement as 1 K. Positivity keeps every
-        # LSODA evaluation physical; tighter plausibility limits belong to #18.
-        x_scale=initial,
-        bounds=(np.full(4, 1e-3), np.full(4, np.inf)),
+        # the same trust-region displacement as 1 K. Positivity keeps thermal
+        # parameters valid; tighter plausibility limits belong to #18.
+        # State scales use nameplate rises: a measured gradient can be zero
+        # or negative, while TRF requires strictly positive scales.
+        x_scale=np.concatenate([thermal_initial, [NOMINAL.dtheta_or_k, NOMINAL.dtheta_hr_k]]),
+        bounds=(np.array([1e-3] * 4 + [-np.inf] * 2), np.full(6, np.inf)),
         max_nfev=max_nfev,
     )
     if not optimum.success:
@@ -94,6 +101,7 @@ def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
     residual_k = np.asarray(optimum.fun, dtype=np.float64)
     return FitResult(
         params=params(optimum.x),
+        initial_state_k=np.asarray(optimum.x[4:], dtype=np.float64),
         rms_k=float(np.sqrt(np.mean(residual_k**2))),
         residual_k=residual_k,
         jacobian=np.asarray(optimum.jac, dtype=np.float64),

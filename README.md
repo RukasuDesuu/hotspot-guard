@@ -42,15 +42,20 @@ Para ajustar uma janela de ensaio em memória, use
 `twin.identify.fit(IdentificationWindow(t_s, k_load, theta_amb_k, theta_oil_k, theta_hs_k))`.
 Todos os vetores usam SI (segundos/Kelvin), têm o mesmo comprimento e tempos
 estritamente crescentes. K e ambiente valem em `[t[i], t[i+1])`: não interpole
-degraus nem preencha bits perdidos. O TRF ajusta só as duas constantes de tempo
+degraus nem preencha bits perdidos. O TRF ajusta as duas constantes de tempo
 e as duas elevações térmicas, mantendo R/x/y nos valores de placa, com o modelo
-LSODA. O resultado inclui parâmetros, RMS em K, resíduos e Jacobiano nas
-unidades físicas dos parâmetros.
+LSODA. Também estima dois estados iniciais de incômodo, sem supor equilíbrio:
+óleo e gradiente hotspot − óleo. A primeira leitura apenas inicia a busca;
+seu ruído não fica fixado como condição inicial de toda a janela.
 
-A primeira medida fixa o estado inicial, sem supor equilíbrio; seu par de
-resíduos é excluído do ajuste. O RMS cobre as duas temperaturas nas amostras
-seguintes. A incerteza dessa condição inicial não é estimada aqui. Limites
-físicos mais restritos, IC e a orquestração HTTP são as tasks #18, #19 e #20.
+`FitResult.params` contém os parâmetros térmicos; `initial_state_k` contém
+`[θ_o0, Δθ_h0]`. Os resíduos incluem todas as N amostras, na ordem óleo e
+depois hotspot, e o RMS cobre as duas temperaturas, inclusive a primeira.
+O Jacobiano tem dimensão `(2*N, 6)` nas unidades físicas, com colunas
+`[τ_o, τ_w, Δθ_or, Δθ_hr, θ_o0, Δθ_h0]`. A tarefa #19 deve usar esse Jacobiano
+completo para marginalizar os estados e considerar `2*N - 6` graus de
+liberdade, em vez de descartar suas colunas antes de calcular a covariância.
+Limites físicos mais restritos, IC e orquestração HTTP são #18, #19 e #20.
 
 ### Firmware
 
