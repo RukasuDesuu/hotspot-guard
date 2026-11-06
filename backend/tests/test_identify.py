@@ -1,10 +1,12 @@
 from dataclasses import replace
 from time import perf_counter
+from types import SimpleNamespace
+from typing import cast
 
 import numpy as np
 import pytest
 
-from twin.identify import IdentificationWindow, fit
+from twin.identify import IdentificationWindow, InvalidFit, fit
 from twin.model import NOMINAL, FloatArray, TwinParams
 
 
@@ -62,6 +64,112 @@ def test_recovers_four_parameters_from_six_hours_in_under_30_seconds() -> None:
     np.testing.assert_allclose(result.jacobian[361], [0, 0, 0, 0, 1, 1], atol=1e-6)
     assert np.isfinite(result.jacobian).all()
     assert result.nfev > 0
+
+
+def test_rejects_fit_with_oil_rise_outside_physical_search_range() -> None:
+    window, truth = trial_window()
+    absurd = replace(truth, dtheta_or_k=500.0)
+    trajectory = exact_trajectory(
+        absurd,
+        window.t_s,
+        window.k_load,
+        window.theta_amb_k,
+        np.array([320.0, 9.0]),
+    )
+    outside = replace(
+        window,
+        theta_oil_k=trajectory[0],
+        theta_hs_k=trajectory.sum(axis=0),
+    )
+    with pytest.raises(InvalidFit, match="bound.*tau_o_s"):
+        fit(outside)
+
+
+def test_recovers_valid_parameters_more_than_ten_percent_from_nameplate() -> None:
+    window, _ = trial_window()
+    truth = TwinParams(tau_o_s=10800.0, tau_w_s=520.0, dtheta_or_k=63.0, dtheta_hr_k=28.0)
+    trajectory = exact_trajectory(
+        truth, window.t_s, window.k_load, window.theta_amb_k, np.array([320.0, 9.0])
+    )
+    off_nominal = replace(window, theta_oil_k=trajectory[0], theta_hs_k=trajectory.sum(axis=0))
+    result = fit(off_nominal)
+    np.testing.assert_allclose(thermal_vector(result.params), thermal_vector(truth), rtol=1e-3)
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_active_thermal_bound_is_rejected_with_parameter_and_limit(
+    monkeypatch: pytest.MonkeyPatch, direction: int
+) -> None:
+    window, _ = trial_window()
+    x = np.array([9000.0, 420.0, 55.0, 23.0, 320.0, 9.0])
+    x[2] = 10.0 if direction < 0 else 100.0
+    active_mask = np.zeros(6, dtype=int)
+    active_mask[2] = direction
+    optimum = SimpleNamespace(
+        success=True,
+        message="converged",
+        x=x,
+        fun=np.zeros(2 * window.t_s.size),
+        jac=np.ones((2 * window.t_s.size, 6)),
+        active_mask=active_mask,
+        nfev=1,
+    )
+    monkeypatch.setattr("twin.identify.least_squares", lambda *args, **kwargs: optimum)
+    limit = "10" if direction < 0 else "100"
+    with pytest.raises(InvalidFit, match=rf"dtheta_or_k.*{limit}"):
+        fit(window)
+
+
+@pytest.mark.parametrize(("field", "index"), [("x", 2), ("x", 5), ("fun", 0), ("jac", (0, 0))])
+def test_non_finite_optimizer_output_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, field: str, index: int | tuple[int, int]
+) -> None:
+    window, _ = trial_window()
+    x = np.array([9000.0, 420.0, 55.0, 23.0, 320.0, 9.0])
+    fun = np.zeros(2 * window.t_s.size)
+    jac = np.ones((2 * window.t_s.size, 6))
+    target = {"x": x, "fun": fun, "jac": jac}[field]
+    target[index] = np.nan
+    optimum = SimpleNamespace(
+        success=True,
+        message="converged",
+        x=x,
+        fun=fun,
+        jac=jac,
+        active_mask=np.zeros(6, dtype=int),
+        nfev=1,
+    )
+    monkeypatch.setattr("twin.identify.least_squares", lambda *args, **kwargs: optimum)
+    with pytest.raises(InvalidFit, match="finite"):
+        fit(window)
+
+
+def test_starts_at_nameplate_with_only_nuisance_states_unbounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, _ = trial_window()
+    captured: dict[str, object] = {}
+
+    def solve(_residual: object, initial: FloatArray, **kwargs: object) -> SimpleNamespace:
+        captured["initial"] = initial.copy()
+        captured.update(kwargs)
+        return SimpleNamespace(
+            success=True,
+            message="converged",
+            x=initial,
+            fun=np.zeros(2 * window.t_s.size),
+            jac=np.ones((2 * window.t_s.size, 6)),
+            active_mask=np.zeros(6, dtype=int),
+            nfev=1,
+        )
+
+    monkeypatch.setattr("twin.identify.least_squares", solve)
+    fit(window)
+    np.testing.assert_array_equal(captured["initial"], [9000.0, 420.0, 55.0, 23.0, 320.0, 9.0])
+    lower, upper = cast(tuple[FloatArray, FloatArray], captured["bounds"])
+    np.testing.assert_array_equal(lower[:4], [1800, 60, 10, 5])
+    np.testing.assert_array_equal(upper[:4], [21600, 1800, 100, 60])
+    assert np.isneginf(lower[4:]).all() and np.isposinf(upper[4:]).all()
 
 
 def test_noisy_fit_reports_actual_rms_and_improves_on_nameplate() -> None:

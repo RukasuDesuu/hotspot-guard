@@ -11,6 +11,12 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **Identificação (#18):** limites de engenharia para os quatro parâmetros
+  térmicos em torno dos valores de placa da unidade ONAN de referência; ótimos
+  nos limites ou com saída não finita são recusados. Os estados iniciais
+  continuam sem limites, o Jacobiano completo `(2*N, 6)` é preservado, e o
+  contrato da API não muda. Esses limites não substituem a qualificação
+  separada de ±10% (#21).
 - **API 0.7.0.** Campo opcional `I_load_before` no `POST /twin/step`: K
   imediatamente antes de `t`, onde `I_load` passa a valer. Evita antecipar
   degraus e PRBS, incluindo a entrada e a saída do ensaio. Sem o campo, mantém

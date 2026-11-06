@@ -48,6 +48,14 @@ LSODA. Também estima dois estados iniciais de incômodo, sem supor equilíbrio:
 óleo e gradiente hotspot − óleo. A primeira leitura apenas inicia a busca;
 seu ruído não fica fixado como condição inicial de toda a janela.
 
+Na tarefa #18, os limites de busca térmica para esta unidade ONAN de
+referência são τ_o = 1.800–21.600 s, τ_w = 60–1.800 s, Δθ_or = 10–100 K e
+Δθ_hr = 5–60 K. São limites de engenharia que cercam os valores de placa e
+evitam ajustes absurdos; não são limites universais da IEC nem o critério
+posterior de qualificação de ±10%. R/x/y seguem fixos na placa, e os dois
+estados iniciais permanecem sem limites. A API não muda. A tarefa #21 trata
+separadamente da aceitação em ±10% da placa.
+
 `FitResult.params` contém os parâmetros térmicos; `initial_state_k` contém
 `[θ_o0, Δθ_h0]`. Os resíduos incluem todas as N amostras, na ordem óleo e
 depois hotspot, e o RMS cobre as duas temperaturas, inclusive a primeira.
