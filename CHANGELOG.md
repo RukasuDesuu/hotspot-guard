@@ -28,6 +28,15 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   de 7 τ_o nominais cada, seguidos de 6 h de PRBS ±0,15 com seed explícita e
   bits de 300 s. Integração e telemetria usam o mesmo perfil ativo; término
   ou cancelamento restaura a curva diária no tempo corrente sem reset da run.
+- Backend: `twin.identify.fit` (task 3.2) ajusta τ_o, τ_w, Δθ_or e Δθ_hr
+  com mínimos quadrados TRF, mantendo R/x/y de placa e a integração LSODA.
+  Recebe janela SI com entrada em ZOH e reporta parâmetros, RMS, resíduos e
+  Jacobiano no ótimo; rejeita dados inválidos e falha de convergência.
+  Estima também os dois estados iniciais de incômodo `[θ_o0, Δθ_h0]`,
+  retornados em `initial_state_k`, sem fixá-los na primeira leitura ruidosa.
+  Mantém todos os pares de resíduos e o Jacobiano completo de seis colunas
+  para a futura marginalização dos estados na tarefa #19.
+  Não altera o contrato HTTP; IC e orquestração entram nas tasks seguintes.
 - **API 0.5.0.** Novo `GET /twin/state?session_id=` (default `"default"`),
   tarefa 2.5. Devolve `session_id`, o `t` da última amostra, `params` (os
   parâmetros com que o twin integra: os de placa até a Fase 3, com a unidade
