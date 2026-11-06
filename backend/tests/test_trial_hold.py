@@ -4,12 +4,13 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
 
 import twin.api
 from twin.model import NOMINAL, steady_state, step, theta_hotspot_k
-from twin.storage import TwinStore
+from twin.storage import SampleLog, TwinStore
 
 client = TestClient(twin.api.app)
 
@@ -93,9 +94,65 @@ def test_opening_a_pre_hold_database_preserves_old_rows(tmp_path: Path) -> None:
     with TwinStore(path) as store:
         logged = store.load_step("old", 60.0)
         assert logged is not None
-        assert logged[0].I_load_before == -1.0
+        assert logged[0].I_load_before is None
         assert logged[1].life_consumed_s == 123.0
         assert store.step_count("old") == 1
+
+
+@pytest.mark.parametrize("before", [None, 0.0, 0.3])
+def test_hold_metadata_uses_the_same_null_or_value_in_sqlite_and_both_parquets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: float | None
+) -> None:
+    path = tmp_path / "twin.db"
+    log = SampleLog(tmp_path / "samples.parquet", flush_every=1)
+    monkeypatch.setattr(twin.api, "sample_log", log)
+    low = steady_state(NOMINAL, 0.3, 298.15)
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        _post(0.0, 0.3, float(low[0]), float(theta_hotspot_k(low)), I_load_before=before)
+        logged = store.load_step("default", 0.0)
+        assert logged is not None and logged[0].I_load_before == before
+        store.dump_parquet(tmp_path / "steps.parquet")
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT I_load_before FROM steps").fetchone() == (before,)
+        column = next(
+            row for row in conn.execute("PRAGMA table_info(steps)") if row[1] == "I_load_before"
+        )
+        assert column[3] == 0  # Optional even when the first stored value is numeric.
+    for name in ("samples", "steps"):
+        assert pq.read_table(tmp_path / f"{name}.parquet")["I_load_before"].to_pylist() == [before]
+    with TwinStore(path) as store:
+        logged = store.load_step("default", 0.0)
+        assert logged is not None and logged[0].I_load_before == before
+
+
+def test_existing_sentinel_database_migrates_without_losing_history(tmp_path: Path) -> None:
+    path = tmp_path / "sentinel.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript("""
+            CREATE TABLE twin_state (
+                session_id TEXT PRIMARY KEY, t REAL NOT NULL, theta_oil REAL NOT NULL,
+                delta_theta_hs REAL NOT NULL, life_consumed_s REAL NOT NULL);
+            CREATE TABLE steps (
+                session_id TEXT NOT NULL, t REAL NOT NULL, I_load REAL NOT NULL,
+                theta_amb REAL NOT NULL, theta_oil_meas REAL NOT NULL,
+                theta_hs_meas REAL NOT NULL, theta_oil REAL NOT NULL,
+                delta_theta_hs REAL NOT NULL, life_consumed_s REAL NOT NULL,
+                I_load_before REAL NOT NULL DEFAULT -1.0, PRIMARY KEY (session_id,t));
+            INSERT INTO twin_state VALUES ('old',60,320,10,123);
+            INSERT INTO steps VALUES ('old',0,0.3,298.15,320,330,320,10,0,-1.0);
+            INSERT INTO steps VALUES ('old',60,1.0,298.15,320,330,320,10,123,0.3);
+        """)
+    for _ in range(2):  # Reopening must not repeat or corrupt the migration.
+        with TwinStore(path) as store:
+            first, second = store.load_step("old", 0.0), store.load_step("old", 60.0)
+            assert first is not None and first[0].I_load_before is None
+            assert second is not None and second[0].I_load_before == 0.3
+            assert store.load("old") == second[1]
+            assert second[1].life_consumed_s == 123.0
+            assert store.step_count("old") == 2
+            store.dump_parquet(tmp_path / "migrated.parquet")
+    assert pq.read_table(tmp_path / "migrated.parquet")["I_load_before"].to_pylist() == [None, 0.3]
 
 
 def test_trial_start_keeps_the_previous_daily_interval() -> None:

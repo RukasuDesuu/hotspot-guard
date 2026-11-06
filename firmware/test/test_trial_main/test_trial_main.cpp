@@ -27,6 +27,7 @@ uint32_t millis() { return clock_ms; }
 }  // namespace
 
 void twin_client_begin(const char*, const char*, const char*) {}
+void dashboard_begin() {}
 bool twin_client_submit(const TwinSample& sample) {
   ++submitted;
   last_sample = sample;

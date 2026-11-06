@@ -71,6 +71,12 @@ ou o estado da planta. Sem a flag, o perfil diário continua sendo o default.
 O firmware informa `I_load_before` (API 0.7.0), o K imediatamente anterior
 à fronteira de amostragem, para o twin não antecipar os degraus como rampas.
 Isso cobre também a entrada e a saída do modo de ensaio.
+Atualize o backend para API **0.7.0 ou superior antes de ativar o ensaio**.
+Versões anteriores recusam `I_load_before` com HTTP 422. O firmware registra
+o corpo do primeiro 422 por boot (até 511 bytes) na task de envio, junto de
+um aviso sobre a versão mínima; a amostra continua sendo descartada pela
+política de erros 4xx. O aviso diagnostica a recusa, sem converter o ensaio
+para o contrato antigo e alterar sua interpretação física.
 Início e cancelamento pela API C++ devem ocorrer na grade de 60 s,
 antes de publicar a amostra dessa fronteira. Lacunas por perda de amostras
 continuam sujeitas à aproximação já documentada na #67.

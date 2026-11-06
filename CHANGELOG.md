@@ -16,6 +16,13 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   degraus e PRBS, incluindo a entrada e a saída do ensaio. Sem o campo, mantém
   a interpolação diária. Metadado preservado no SQLite e no Parquet, com
   migração automática que preserva as linhas de bancos anteriores.
+- Ausência de `I_load_before` usa `None` no modelo e `NULL` no SQLite e
+  nos dois Parquets. A migração de bancos pré-0.7 adiciona uma coluna
+  anulável; bancos criados pelas primeiras versões deste PR, com sentinel
+  `-1.0`, são convertidos em transação sem perder histórico ou estado.
+- Firmware: o primeiro HTTP 422 por boot registra até 511 bytes do corpo
+  na task de envio e avisa que o ensaio exige backend API >= 0.7.0.
+  Mantida a política de descarte de 4xx, sem fallback de contrato.
 - Firmware: sinal de ensaio da tarefa 3.1 (`trial_signal::Profile`), ativado
   no boot com `TWIN_IDENTIFICATION_TRIAL=1`: patamares K = 0,3 e K = 1,0
   de 7 τ_o nominais cada, seguidos de 6 h de PRBS ±0,15 com seed explícita e

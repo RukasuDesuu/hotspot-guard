@@ -185,7 +185,7 @@ def _to_si(sample: StepRequest) -> Sample:
         theta_amb=sample.theta_amb + ZERO_CELSIUS_K,
         theta_oil_meas=sample.theta_oil_meas + ZERO_CELSIUS_K,
         theta_hs_meas=sample.theta_hs_meas + ZERO_CELSIUS_K,
-        I_load_before=-1.0 if sample.I_load_before is None else sample.I_load_before,
+        I_load_before=sample.I_load_before,
     )
 
 
@@ -224,7 +224,7 @@ def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState
         # profile is not a line between the gap's ends, and only the detector
         # knowing about the gap would help (issue #67).
         dt = sample.t - state.t
-        end_load = sample.I_load if sample.I_load_before < 0.0 else sample.I_load_before
+        end_load = sample.I_load if sample.I_load_before is None else sample.I_load_before
         n = min(max(1, math.ceil(dt / PROFILE_STEP_S)), MAX_SUBSTEPS)
         y = np.array([state.theta_oil, state.delta_theta_hs])
         # Aging integrates over the same substeps (tarefa 2.4), not over the
