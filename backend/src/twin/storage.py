@@ -39,6 +39,7 @@ SCHEMA = pa.schema(
         ("theta_amb", pa.float64()),
         ("theta_oil_meas", pa.float64()),
         ("theta_hs_meas", pa.float64()),
+        ("I_load_before", pa.float64()),
     ]
 )
 
@@ -55,7 +56,7 @@ class SampleLog:
             raise ValueError("flush_every must be >= 1")
         self.path = path
         self._flush_every = flush_every
-        self._columns: dict[str, list[float | int]] = {name: [] for name in SCHEMA.names}
+        self._columns: dict[str, list[float | int | None]] = {name: [] for name in SCHEMA.names}
         self._unflushed = 0
         # FastAPI runs sync endpoints in a threadpool, so two samples can be
         # appended concurrently (a firmware retry overlapping the original).
@@ -73,14 +74,16 @@ class SampleLog:
         theta_amb: float,
         theta_oil_meas: float,
         theta_hs_meas: float,
+        I_load_before: float | None = None,
     ) -> None:
-        row: dict[str, float | int] = {
+        row: dict[str, float | int | None] = {
             "received_at_ns": time.time_ns(),
             "t": t,
             "I_load": I_load,
             "theta_amb": theta_amb,
             "theta_oil_meas": theta_oil_meas,
             "theta_hs_meas": theta_hs_meas,
+            "I_load_before": I_load_before,
         }
         with self._lock:
             for name, value in row.items():
@@ -124,6 +127,7 @@ class Sample:
     theta_amb: float
     theta_oil_meas: float
     theta_hs_meas: float
+    I_load_before: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,17 +174,23 @@ STEP_SCHEMA = pa.schema(
 
 
 def _real_columns(names: list[str]) -> str:
-    return ", ".join(f"{name} REAL NOT NULL" for name in names)
+    return ", ".join(
+        f"{name} REAL" + ("" if name == "I_load_before" else " NOT NULL") for name in names
+    )
 
+
+_STEPS_DDL = f"""
+CREATE TABLE IF NOT EXISTS steps (
+    session_id TEXT NOT NULL, {_real_columns(_STEP_COLUMNS[1:])},
+    PRIMARY KEY (session_id, t)
+);
+"""
 
 _DDL = f"""
 CREATE TABLE IF NOT EXISTS twin_state (
     session_id TEXT PRIMARY KEY, {_real_columns(_STATE_COLUMNS)}
 );
-CREATE TABLE IF NOT EXISTS steps (
-    session_id TEXT NOT NULL, {_real_columns(_STEP_COLUMNS[1:])},
-    PRIMARY KEY (session_id, t)
-);
+{_STEPS_DDL}
 """
 
 
@@ -219,6 +229,28 @@ class TwinStore:
         # read a live run without blocking the backend's writes.
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_DDL)
+        # Databases written before API 0.7 carry only the daily (linear)
+        # profile. Serialize migrations across processes, preserving all rows.
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            columns = {row[1]: row for row in self._conn.execute("PRAGMA table_info(steps)")}
+            if "I_load_before" not in columns:
+                self._conn.execute("ALTER TABLE steps ADD COLUMN I_load_before REAL")
+            elif columns["I_load_before"][3]:
+                # Earlier candidates of 0.7 used NOT NULL DEFAULT -1. SQLite
+                # needs a table rebuild to relax that constraint. All changes
+                # stay in this transaction; the state table is not rewritten.
+                self._conn.execute("ALTER TABLE steps RENAME TO steps_with_sentinel")
+                self._conn.execute(_STEPS_DDL)
+                selected = ", ".join(
+                    "NULLIF(I_load_before, -1.0)" if name == "I_load_before" else name
+                    for name in _STEP_COLUMNS
+                )
+                self._conn.execute(
+                    f"INSERT INTO steps ({', '.join(_STEP_COLUMNS)})"
+                    f" SELECT {selected} FROM steps_with_sentinel"
+                )
+                self._conn.execute("DROP TABLE steps_with_sentinel")
 
     def __enter__(self) -> Self:
         return self

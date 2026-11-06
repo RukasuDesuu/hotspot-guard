@@ -4,6 +4,7 @@
 #include "load_profile.h"
 #include "plant.h"
 #include "sensors.h"
+#include "trial_signal.h"
 #include "twin_client.h"
 
 // Destino do link com o twin. Defaults para a simulação no Wokwi:
@@ -20,6 +21,12 @@
 #define TWIN_BACKEND_URL "http://host.wokwi.internal:8000/twin/step"
 #endif
 
+// Ensaio opt-in no boot, antes de inicializar a planta. A API de Profile
+// também permite iniciar no relógio corrente, para a orquestração da 3.5.
+#ifndef TWIN_IDENTIFICATION_TRIAL
+#define TWIN_IDENTIFICATION_TRIAL 0
+#endif
+
 namespace {
 
 constexpr int kStatusLedPin = 2;
@@ -30,7 +37,8 @@ constexpr double kZeroCelsiusK = 273.15;
 // Fator de carga K do perfil diário embarcado (load_profile, issue #2). Mesma
 // função para a integração e para a amostra enviada ao twin: o I_load no fio
 // tem de ser o K que a planta de fato viu.
-double LoadAt(double t_sim_s) { return static_cast<double>(load_profile::KAt(t_sim_s)); }
+trial_signal::Profile g_profile;
+double LoadAt(double t_sim_s) { return static_cast<double>(g_profile.KAt(t_sim_s)); }
 
 double ToCelsius(double kelvin) { return kelvin - kZeroCelsiusK; }
 
@@ -53,12 +61,16 @@ sensors::SensorArray g_sensors;
 // formato que não é o do resto da sessão.
 void SubmitSample() {
   const PlantState& st = plant_state();
+  double before = 0.0;
+  const bool has_before = g_profile.interval_end_load(st.t_sim_s, before);
   const TwinSample sample = {
       st.t_sim_s,
       LoadAt(st.t_sim_s),
       kAmbientK,
       g_sensors.read(sensors::kOil, static_cast<float>(st.theta_oil_k)),
       g_sensors.read(sensors::kHotspot, static_cast<float>(plant_theta_hotspot_k(st))),
+      before,
+      has_before,
   };
   twin_client_submit(sample);
 }
@@ -68,6 +80,17 @@ void SubmitSample() {
 void setup() {
   pinMode(kStatusLedPin, OUTPUT);
   Serial.begin(115200);
+
+  if (TWIN_IDENTIFICATION_TRIAL) {
+    if (!g_profile.start(0.0)) {
+      Serial.println(F("trial: invalid start"));
+    } else {
+      Serial.printf("trial: seed=%u baseline_s=%.0f step_s=%.0f prbs_s=%.0f bit_s=%.0f\n",
+                    static_cast<unsigned>(trial_signal::kDefaultSeed), trial_signal::kSettlingS,
+                    trial_signal::kSettlingS, trial_signal::kPrbsDurationS,
+                    trial_signal::kBitPeriodS);
+    }
+  }
 
   const PlantInput initial = {LoadAt(0.0), kAmbientK};
   plant_reset(kPlantNominal, initial);

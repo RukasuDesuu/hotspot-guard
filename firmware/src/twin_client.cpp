@@ -34,7 +34,7 @@ constexpr UBaseType_t kTaskPriority = 1;
 
 constexpr size_t kReplyMaxLen = 512;
 
-// ~12 KB em .bss. Protegido por g_lock: push vem do loop (core 1), peek/pop da
+// 300 * sizeof(TwinSample) em .bss. Protegido por g_lock: push vem do loop (core 1), peek/pop da
 // task de envio (core 0).
 SampleRing g_ring;
 TaskHandle_t g_task = nullptr;
@@ -52,6 +52,8 @@ TwinReply g_last_reply = {};
 double g_last_reply_t_s = 0.0;
 uint32_t g_last_reply_ms = 0;
 bool g_has_reply = false;
+// Só a task de envio acessa este aviso; não repetir um corpo por amostra.
+bool g_logged_first_422 = false;
 
 // Uma tentativa de POST. Devolve o status HTTP, ou negativo para erro de
 // transporte (convenção do HTTPClient).
@@ -69,7 +71,8 @@ int PostOnce(HTTPClient& http, WiFiClient& tcp, const char* body, size_t body_le
   }
   http.addHeader("Content-Type", "application/json");
   const int code = http.POST(reinterpret_cast<uint8_t*>(const_cast<char*>(body)), body_len);
-  if (code >= 200 && code < 300) {
+  const bool report_422 = code == 422 && !g_logged_first_422;
+  if ((code >= 200 && code < 300) || report_422) {
     // Leitura direta do stream para o buffer estático: getString() alocaria.
     // Sem Content-Length (chunked, getSize() == -1) lê até o buffer encher ou o
     // timeout do stream; corpo maior que o buffer fica truncado e cai em
@@ -82,6 +85,12 @@ int PostOnce(HTTPClient& http, WiFiClient& tcp, const char* body, size_t body_le
                               : kReplyMaxLen - 1;
       reply_len = stream->readBytes(reply, want);
     }
+  }
+  if (report_422) {
+    g_logged_first_422 = true;
+    Serial.printf(
+        "twin: primeiro HTTP 422; ensaio requer backend API >= 0.7.0; corpo (ate %u bytes): %.*s\n",
+        static_cast<unsigned>(kReplyMaxLen - 1), static_cast<int>(reply_len), reply);
   }
   // Sem http.end() no 2xx/4xx: o corpo não lido fica no socket, e é o próprio
   // HTTPClient::connect() que o drena (while available() read()) antes de
@@ -226,7 +235,7 @@ void twin_client_begin(const char* ssid, const char* password, const char* url) 
 }
 
 bool twin_client_submit(const TwinSample& sample) {
-  // O lock só cobre uma cópia de 40 bytes e nada aqui escreve na serial: o
+  // O lock só cobre a cópia de um TwinSample e nada aqui escreve na serial: o
   // loop da planta nunca espera rede nem UART. O overflow é logado pela task.
   portENTER_CRITICAL(&g_lock);
   const bool kept_all = g_ring.push(sample);

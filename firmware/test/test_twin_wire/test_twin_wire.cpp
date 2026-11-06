@@ -45,6 +45,19 @@ void test_encode_refuses_non_finite() {
   TEST_ASSERT_EQUAL(0, twin_wire_encode(s, buf, sizeof(buf)));
 }
 
+void test_encode_marks_held_load_intervals_without_changing_normal_requests() {
+  char buf[kTwinRequestMaxLen];
+  TwinSample s = kSample;
+  TEST_ASSERT_GREATER_THAN(0, twin_wire_encode(s, buf, sizeof(buf)));
+  TEST_ASSERT_NULL(strstr(buf, "\"I_load_before\""));
+  s.has_load_before = true;
+  s.k_load_before = 0.82;
+  TEST_ASSERT_GREATER_THAN(0, twin_wire_encode(s, buf, sizeof(buf)));
+  TEST_ASSERT_NOT_NULL(strstr(buf, "\"I_load_before\":0.82"));
+  s.k_load_before = NAN;
+  TEST_ASSERT_EQUAL(0, twin_wire_encode(s, buf, sizeof(buf)));
+}
+
 void test_encode_refuses_short_buffer() {
   char buf[16];
   TEST_ASSERT_EQUAL(0, twin_wire_encode(kSample, buf, sizeof(buf)));
@@ -139,6 +152,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_encode_uses_contract_field_names_and_celsius);
   RUN_TEST(test_encode_refuses_non_finite);
+  RUN_TEST(test_encode_marks_held_load_intervals_without_changing_normal_requests);
   RUN_TEST(test_encode_refuses_short_buffer);
   RUN_TEST(test_decode_contract_example);
   RUN_TEST(test_decode_fault_hypothesis_string);
