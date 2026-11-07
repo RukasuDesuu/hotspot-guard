@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Fase 3 — Identificação com incerteza is the phase currently open.** Before starting work, read `docs/plano-twin-transformador.md` §3, section "Fase 3": tasks 3.1–3.7 and the **Gate 3 → 4** criteria (a synthetic plant with known parameters recovered inside the 95 % CI in ≥ 95 % of 20 seeded runs, and cond(JᵀJ) < 10⁸ — a worse condition number means the test signal needs more excitation). Tasks 3.1 (test signal) and 3.2 (the least-squares fit) are merged; 3.3 onwards are open. Which task a given commit closed is in the CHANGELOG and in `git log`, not here — a pointer that names open PRs is stale the day they merge. Ignore §10 ("Próximo passo imediato") — it describes the Fase 0 bootstrap, which is already done; following it would recreate a structure that is already in place.
 
-Two known gaps are tracked as issues rather than fixed inline, so do not re-solve them inside a WBS task: **#67** (a sample gap is invisible to the detector because `dt` is in neither the response nor the log) and **#71** (the plant has no per-boot run identity: it restarts at `t = 0` with a fixed sensor seed, so a reboot under the same `session_id` replays the previous run's samples, gets its stored responses back, and records nothing of the new run until plant time passes the old session's last `t` — and a reading that differs at an already-logged `t` gets 409 instead; **#68** reports the same defect).
+Two known gaps are tracked as issues rather than fixed inline, so do not re-solve them inside a WBS task: **#67** (a sample gap is invisible to the detector because `dt` is in neither the response nor the log) and **#71** (the plant has no per-boot run identity: it restarts at `t = 0` with a fixed sensor seed, so a reboot under the same `session_id` replays the previous run's samples and gets their stored responses back with 200. What stalls is the twin's own history in SQLite: it does not advance until plant time passes the old session's last `t`, and anything at or below that which is not a byte-identical replay gets 409 — a `t` the first run never recorded as much as a different reading at one it did. The Parquet sample log is written before that check, so it keeps every POST, replays and refusals included, but carries no `session_id` to tell the runs apart; **#68** reports the same defect).
 
 The two files under `docs/` remain the authoritative source of truth for what to build and how:
 
@@ -65,8 +65,9 @@ backend/     FastAPI. `src/twin/api.py` serves `/health`, `POST /twin/step` (pre
              Arrhenius integration, `storage.py` the SQLite state plus the Parquet dump,
              `link_report.py` the Gate 1 → 2 report and `instrumentation.py` the JSON log + `/metrics`.
              `identify.py` fits the four thermal parameters by least squares (task 3.2); the physical
-             bounds, the 95 % intervals from JᵀJ, the `POST /twin/identify` route and the acceptance
-             criterion are the rest of Fase 3 (tasks 3.3-3.6), and `detect.py` plus the
+             bounds, the 95 % intervals from JᵀJ, the `POST /twin/identify` route, the acceptance
+             criterion and the 20-seed recovery test that closes the gate are the rest of Fase 3
+             (tasks 3.3-3.7), and `detect.py` plus the
              alarm/diagnosis modules arrive in Fase 4.
 wokwi/       diagram.json (ESP32 devkit + SSD1306 OLED + 4 LEDs), wokwi.toml, run_gate_1_2.sh
 suite/       system test suite: README + empty scenarios/;
