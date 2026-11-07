@@ -7,7 +7,7 @@ rodando em paralelo a uma planta térmica simulada num ESP32 (Wokwi), com
 detecção de falhas incipientes via CUSUM sobre o resíduo térmico e estimativa
 de perda de vida útil da isolação (IEC 60076-7).
 
-**Status:** Fase 1 — Planta simulada + link (em andamento).
+**Status:** Fase 3 — Identificação com incerteza (em andamento). Fases 0, 1 e 2 concluídas; último gate medido: Gate 2 → 3.
 
 Documentação completa:
 - [`docs/spec-twin-transformador.md`](docs/spec-twin-transformador.md) — especificação do sistema.
