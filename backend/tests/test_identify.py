@@ -6,7 +6,14 @@ from typing import cast
 import numpy as np
 import pytest
 
-from twin.identify import IdentificationWindow, InvalidFit, fit
+from twin.identify import (
+    THERMAL_LOWER,
+    THERMAL_NAMEPLATE,
+    THERMAL_UPPER,
+    IdentificationWindow,
+    InvalidFit,
+    fit,
+)
 from twin.model import NOMINAL, FloatArray, TwinParams
 
 
@@ -66,9 +73,15 @@ def test_recovers_four_parameters_from_six_hours_in_under_30_seconds() -> None:
     assert result.nfev > 0
 
 
-def test_rejects_fit_with_oil_rise_outside_physical_search_range() -> None:
-    window, truth = trial_window()
-    absurd = replace(truth, dtheta_or_k=500.0)
+# Moderately absurd rises can stop microkelvin under the 100 K ceiling without
+# SciPy flagging the bound active (seed 1 at 105 K does with ftol=1e-10).
+@pytest.mark.parametrize("dtheta_or_k", [105.0, 110.0, 500.0])
+@pytest.mark.parametrize("seed", [1, 3])
+def test_rejects_fit_with_oil_rise_outside_physical_search_range(
+    dtheta_or_k: float, seed: int
+) -> None:
+    window, truth = trial_window(seed=seed)
+    absurd = replace(truth, dtheta_or_k=dtheta_or_k)
     trajectory = exact_trajectory(
         absurd,
         window.t_s,
@@ -81,8 +94,12 @@ def test_rejects_fit_with_oil_rise_outside_physical_search_range() -> None:
         theta_oil_k=trajectory[0],
         theta_hs_k=trajectory.sum(axis=0),
     )
-    with pytest.raises(InvalidFit, match="bound.*tau_o_s"):
+    with pytest.raises(InvalidFit, match="search bounds"):
         fit(outside)
+
+
+def test_nameplate_seed_is_strictly_inside_search_bounds() -> None:
+    assert np.all((THERMAL_LOWER < THERMAL_NAMEPLATE) & (THERMAL_NAMEPLATE < THERMAL_UPPER))
 
 
 def test_recovers_valid_parameters_more_than_ten_percent_from_nameplate() -> None:
@@ -96,15 +113,19 @@ def test_recovers_valid_parameters_more_than_ten_percent_from_nameplate() -> Non
     np.testing.assert_allclose(thermal_vector(result.params), thermal_vector(truth), rtol=1e-3)
 
 
+@pytest.mark.parametrize("flagged", [True, False])
 @pytest.mark.parametrize("direction", [-1, 1])
-def test_active_thermal_bound_is_rejected_with_parameter_and_limit(
-    monkeypatch: pytest.MonkeyPatch, direction: int
+def test_thermal_bound_is_rejected_with_parameter_and_limit(
+    monkeypatch: pytest.MonkeyPatch, direction: int, flagged: bool
 ) -> None:
+    """Rejected whether SciPy flags the bound or the optimum stops just short."""
     window, _ = trial_window()
     x = np.array([9000.0, 420.0, 55.0, 23.0, 320.0, 9.0])
-    x[2] = 10.0 if direction < 0 else 100.0
+    # 8 uK from the limit, as in the leaks measured during PR #77 review.
+    x[2] = 10.0 + 8e-6 if direction < 0 else 100.0 - 8e-6
     active_mask = np.zeros(6, dtype=int)
-    active_mask[2] = direction
+    if flagged:
+        active_mask[2] = direction
     optimum = SimpleNamespace(
         success=True,
         message="converged",
@@ -115,8 +136,24 @@ def test_active_thermal_bound_is_rejected_with_parameter_and_limit(
         nfev=1,
     )
     monkeypatch.setattr("twin.identify.least_squares", lambda *args, **kwargs: optimum)
-    limit = "10" if direction < 0 else "100"
-    with pytest.raises(InvalidFit, match=rf"dtheta_or_k.*{limit}"):
+    expected = "lower dtheta_or_k=10" if direction < 0 else "upper dtheta_or_k=100"
+    with pytest.raises(InvalidFit, match=expected):
+        fit(window)
+
+
+def test_every_bound_hit_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    window, _ = trial_window()
+    optimum = SimpleNamespace(
+        success=True,
+        message="converged",
+        x=np.array([9000.0, 1800.0, 100.0, 23.0, 320.0, 9.0]),
+        fun=np.zeros(2 * window.t_s.size),
+        jac=np.ones((2 * window.t_s.size, 6)),
+        active_mask=np.zeros(6, dtype=int),
+        nfev=1,
+    )
+    monkeypatch.setattr("twin.identify.least_squares", lambda *args, **kwargs: optimum)
+    with pytest.raises(InvalidFit, match="upper tau_w_s=1800, upper dtheta_or_k=100$"):
         fit(window)
 
 

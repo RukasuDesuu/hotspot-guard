@@ -19,6 +19,14 @@ from twin.model import NOMINAL, FloatArray, TwinParams, simulate
 THERMAL_PARAMETER_NAMES = ("tau_o_s", "tau_w_s", "dtheta_or_k", "dtheta_hr_k")
 THERMAL_LOWER = np.array([1800.0, 60.0, 10.0, 5.0])
 THERMAL_UPPER = np.array([21600.0, 1800.0, 100.0, 60.0])
+THERMAL_NAMEPLATE = np.array(
+    [NOMINAL.tau_o_s, NOMINAL.tau_w_s, NOMINAL.dtheta_or_k, NOMINAL.dtheta_hr_k]
+)
+# Hard exclusion: an optimum this close to a limit is refused. SciPy's
+# active_mask alone only flags xtol*|limit| (1e-6 K at 100 K), so optima a few
+# microkelvin under the ceiling leaked through as valid fits. A fraction of
+# each span is physically zero yet an order of magnitude above those leaks.
+BOUND_TOLERANCE = 1e-6 * (THERMAL_UPPER - THERMAL_LOWER)
 
 
 class InvalidFit(RuntimeError):
@@ -90,12 +98,7 @@ def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
         predicted = simulate(values[4:], params(values), t, k, amb)
         return np.concatenate([predicted[0] - oil, predicted.sum(axis=0) - hs])
 
-    thermal_initial = np.array(
-        [NOMINAL.tau_o_s, NOMINAL.tau_w_s, NOMINAL.dtheta_or_k, NOMINAL.dtheta_hr_k]
-    )
-    if not np.all((thermal_initial > THERMAL_LOWER) & (thermal_initial < THERMAL_UPPER)):
-        raise RuntimeError("nameplate thermal parameters must be strictly inside search bounds")
-    initial = np.concatenate([thermal_initial, y0])
+    initial = np.concatenate([THERMAL_NAMEPLATE, y0])
     optimum = least_squares(
         residual,
         initial,
@@ -104,25 +107,33 @@ def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
         # the same trust-region displacement as 1 K.
         # State scales use nameplate rises: a measured gradient can be zero
         # or negative, while TRF requires strictly positive scales.
-        x_scale=np.concatenate([thermal_initial, [NOMINAL.dtheta_or_k, NOMINAL.dtheta_hr_k]]),
+        x_scale=np.concatenate([THERMAL_NAMEPLATE, [NOMINAL.dtheta_or_k, NOMINAL.dtheta_hr_k]]),
         bounds=(
             np.concatenate([THERMAL_LOWER, [-np.inf] * 2]),
             np.concatenate([THERMAL_UPPER, [np.inf] * 2]),
         ),
-        # Default cost-change stopping can end the bounded solve before the
-        # LSODA-based Jacobian is accurate enough for the noisy-fit check.
-        ftol=1e-12,
+        # With bounds, the default 1e-8 stops early enough that the returned
+        # Jacobian's delta_theta_h0 column misses central differences by 2.6%
+        # (the noisy-fit test allows 2%); #19 builds the CI from that Jacobian.
+        # 1e-10 already keeps every column within 2%; 1e-12 only cost nfev.
+        ftol=1e-10,
         max_nfev=max_nfev,
     )
     if not optimum.success:
         raise RuntimeError(f"identification did not converge: {optimum.message}")
-    for i, direction in enumerate(optimum.active_mask[:4]):
-        if direction:
-            limit = THERMAL_LOWER[i] if direction < 0 else THERMAL_UPPER[i]
-            side = "lower" if direction < 0 else "upper"
-            raise InvalidFit(
-                f"identification reached {side} bound for {THERMAL_PARAMETER_NAMES[i]}: {limit:g}"
-            )
+    thermal = optimum.x[:4]
+    at_lower = (optimum.active_mask[:4] < 0) | (thermal <= THERMAL_LOWER + BOUND_TOLERANCE)
+    at_upper = (optimum.active_mask[:4] > 0) | (thermal >= THERMAL_UPPER - BOUND_TOLERANCE)
+    # Report every hit: fits compensate one parameter with another, so the
+    # first index at a limit is often not the one the plant actually violates.
+    hits = [
+        f"lower {THERMAL_PARAMETER_NAMES[i]}={THERMAL_LOWER[i]:g}" for i in np.flatnonzero(at_lower)
+    ]
+    hits += [
+        f"upper {THERMAL_PARAMETER_NAMES[i]}={THERMAL_UPPER[i]:g}" for i in np.flatnonzero(at_upper)
+    ]
+    if hits:
+        raise InvalidFit(f"identification reached search bounds: {', '.join(hits)}")
     if not np.isfinite(optimum.x).all():
         raise InvalidFit("optimizer parameters and initial states must be finite")
     residual_k = np.asarray(optimum.fun, dtype=np.float64)

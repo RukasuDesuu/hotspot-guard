@@ -12,8 +12,9 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ### Adicionado
 - **Identificação (#18):** limites de engenharia para os quatro parâmetros
-  térmicos em torno dos valores de placa da unidade ONAN de referência; ótimos
-  nos limites ou com saída não finita são recusados. Os estados iniciais
+  térmicos em torno dos valores de placa da unidade ONAN de referência. O
+  limite é exclusão dura: ótimos a menos de 1e-6 da faixa de um limite, ou com
+  saída não finita, são recusados, e a recusa lista todos os limites atingidos. Os estados iniciais
   continuam sem limites, o Jacobiano completo `(2*N, 6)` é preservado, e o
   contrato da API não muda. Esses limites não substituem a qualificação
   separada de ±10% (#21).

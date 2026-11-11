@@ -48,13 +48,14 @@ LSODA. Também estima dois estados iniciais de incômodo, sem supor equilíbrio:
 óleo e gradiente hotspot − óleo. A primeira leitura apenas inicia a busca;
 seu ruído não fica fixado como condição inicial de toda a janela.
 
-Na tarefa #18, os limites de busca térmica para esta unidade ONAN de
-referência são τ_o = 1.800–21.600 s, τ_w = 60–1.800 s, Δθ_or = 10–100 K e
-Δθ_hr = 5–60 K. São limites de engenharia que cercam os valores de placa e
-evitam ajustes absurdos; não são limites universais da IEC nem o critério
-posterior de qualificação de ±10%. R/x/y seguem fixos na placa, e os dois
-estados iniciais permanecem sem limites. A API não muda. A tarefa #21 trata
-separadamente da aceitação em ±10% da placa.
+Os limites de busca térmica para esta unidade ONAN de referência são τ_o =
+1.800–21.600 s, τ_w = 60–1.800 s, Δθ_or = 10–100 K e Δθ_hr = 5–60 K. São
+exclusão dura: um ótimo a menos de 1e-6 da faixa de um limite é recusado com
+`InvalidFit`, que lista todos os limites atingidos. São limites de engenharia
+que cercam os valores de placa e evitam ajustes absurdos; não são limites
+universais da IEC nem o critério posterior de qualificação de ±10%. R/x/y
+seguem fixos na placa, e os dois estados iniciais permanecem sem limites. A
+API não muda. A tarefa #21 trata separadamente da aceitação em ±10% da placa.
 
 `FitResult.params` contém os parâmetros térmicos; `initial_state_k` contém
 `[θ_o0, Δθ_h0]`. Os resíduos incluem todas as N amostras, na ordem óleo e
@@ -63,7 +64,7 @@ O Jacobiano tem dimensão `(2*N, 6)` nas unidades físicas, com colunas
 `[τ_o, τ_w, Δθ_or, Δθ_hr, θ_o0, Δθ_h0]`. A tarefa #19 deve usar esse Jacobiano
 completo para marginalizar os estados e considerar `2*N - 6` graus de
 liberdade, em vez de descartar suas colunas antes de calcular a covariância.
-Limites físicos mais restritos, IC e orquestração HTTP são #18, #19 e #20.
+IC e orquestração HTTP são #19 e #20.
 
 ### Firmware
 
