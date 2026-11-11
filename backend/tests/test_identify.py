@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from twin.identify import (
+    MAX_CONDITION_NUMBER,
     THERMAL_LOWER,
     THERMAL_NAMEPLATE,
     THERMAL_UPPER,
@@ -195,7 +196,7 @@ def test_starts_at_nameplate_with_only_nuisance_states_unbounded(
             message="converged",
             x=initial,
             fun=np.zeros(2 * window.t_s.size),
-            jac=np.ones((2 * window.t_s.size, 6)),
+            jac=np.eye(2 * window.t_s.size, 6),
             active_mask=np.zeros(6, dtype=int),
             nfev=1,
         )
@@ -294,3 +295,65 @@ def test_exhausted_budget_is_not_reported_as_a_fit() -> None:
     window, _ = trial_window()
     with pytest.raises(RuntimeError, match="converge"):
         fit(window, max_nfev=1)
+
+
+def constant_load_window(
+    k_load: float, y0: FloatArray, noise_k: float = 0.3
+) -> IdentificationWindow:
+    """No step and no PRBS: whatever the window excites comes from y0 alone."""
+    window, truth = trial_window()
+    k = np.full(window.t_s.size, k_load)
+    y = exact_trajectory(truth, window.t_s, k, window.theta_amb_k, y0)
+    measured = np.vstack([y[0], y.sum(axis=0)])
+    measured += np.random.default_rng(0).normal(0.0, noise_k, size=measured.shape)
+    return replace(window, k_load=k, theta_oil_k=measured[0], theta_hs_k=measured[1])
+
+
+def test_ci95_covers_ground_truth_in_monte_carlo() -> None:
+    estimates, half_widths, covered = [], [], []
+    for seed in range(20):
+        window, truth = trial_window(noise_k=0.3, seed=seed)
+        result = fit(window)
+        error = thermal_vector(result.params) - thermal_vector(truth)
+        estimates.append(thermal_vector(result.params))
+        half_widths.append(result.ci95_half_width)
+        covered.append(np.abs(error) <= result.ci95_half_width)
+    hits = np.sum(covered, axis=0)
+    assert np.all(hits >= 17), hits
+    # Coverage alone is loose at 20 seeds; the spread of the estimates must also
+    # match the width the covariance predicts, or the CI is wrong by a factor.
+    predicted_std = np.mean(half_widths, axis=0) / 1.96
+    ratio = np.std(estimates, axis=0, ddof=1) / predicted_std
+    assert np.all((0.7 < ratio) & (ratio < 1.3)), ratio
+
+
+def test_covariance_marginalizes_nuisance_states_with_2n_minus_6_dof() -> None:
+    result = fit(trial_window(noise_k=0.3)[0])
+    jtj = result.jacobian.T @ result.jacobian
+    s2 = np.sum(result.residual_k**2) / (result.residual_k.size - 6)
+    expected = s2 * np.linalg.inv(jtj)[:4, :4]
+    np.testing.assert_allclose(result.covariance, expected, rtol=1e-12)
+    # Holding the fitted states fixed would understate the tau_o variance.
+    assert result.covariance[0, 0] > 1.2 * s2 * np.linalg.inv(jtj[:4, :4])[0, 0]
+    np.testing.assert_allclose(
+        result.ci95_half_width, 1.963 * np.sqrt(np.diag(expected)), rtol=1e-3
+    )
+
+
+def test_condition_number_separates_identification_trial_from_constant_load() -> None:
+    trial = fit(trial_window(noise_k=0.3)[0])
+    assert trial.condition_number == pytest.approx(
+        np.linalg.cond(trial.jacobian.T @ trial.jacobian)
+    )
+    assert trial.condition_number < MAX_CONDITION_NUMBER
+    # Constant load 1 K off equilibrium: only a small transient excites the time
+    # constants. The fit stays inside the bounds yet tau_w lands far from truth.
+    near_equilibrium = np.array([298.15 + 57.2 - 1.0, 21.85 - 1.0])
+    poor = fit(constant_load_window(1.0, near_equilibrium))
+    assert poor.condition_number > MAX_CONDITION_NUMBER
+
+
+def test_unexcited_parameter_is_not_reported_with_a_finite_interval() -> None:
+    # At K = 0 the hotspot gradient never depends on dtheta_hr: its column is zero.
+    with pytest.raises(InvalidFit, match="singular"):
+        fit(constant_load_window(0.0, np.array([320.0, 9.0])))

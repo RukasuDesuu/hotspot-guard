@@ -9,6 +9,7 @@ excitation. R/x/y stay at nameplate throughout the optimization.
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import stats
 from scipy.optimize import least_squares
 
 from twin.model import NOMINAL, FloatArray, TwinParams, simulate
@@ -33,6 +34,11 @@ class InvalidFit(RuntimeError):
     """Optimizer converged to an unusable or physically bounded solution."""
 
 
+# Gate 3 -> 4 ceiling on cond(J^T J), J in SI units over all six columns.
+# Above it the window did not excite the parameters enough to identify them.
+MAX_CONDITION_NUMBER = 1e8
+
+
 @dataclass(frozen=True)
 class IdentificationWindow:
     t_s: FloatArray
@@ -50,6 +56,9 @@ class FitResult:
     residual_k: FloatArray
     jacobian: FloatArray
     nfev: int
+    covariance: FloatArray
+    ci95_half_width: FloatArray
+    condition_number: float
 
 
 def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
@@ -60,8 +69,12 @@ def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
     All samples contribute, ordered oil[:] then hotspot[:]. Jacobian columns
     are tau_o_s, tau_w_s, dtheta_or_k, dtheta_hr_k, theta_o0_k, delta_theta_h0_k,
     in physical units. RMS uses both sensors equally, including the first pair.
-    Covariance work (#19) must marginalize the last two columns using the full
-    Jacobian, with 2*N - 6 residual degrees of freedom, not hold the states fixed.
+    covariance is the 4x4 thermal block of s^2 (J^T J)^-1 over all six columns,
+    s^2 = RSS / (2*N - 6), so the nuisance states are marginalized rather than
+    held at their fitted values; ci95_half_width is Student-t on that variance,
+    params ± half-width. The linearization assumes independent residuals with
+    one variance shared by both sensors. condition_number is cond(J^T J); above
+    MAX_CONDITION_NUMBER the intervals describe an under-excited window.
     """
     arrays = [
         np.asarray(values, dtype=np.float64)
@@ -145,6 +158,12 @@ def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
         or not np.isfinite(rms_k)
     ):
         raise InvalidFit("optimizer residuals, Jacobian, and RMS must be finite")
+    jtj = jacobian.T @ jacobian
+    dof = residual_k.size - 6
+    try:
+        covariance = np.sum(residual_k**2) / dof * np.linalg.inv(jtj)[:4, :4]
+    except np.linalg.LinAlgError as error:
+        raise InvalidFit("J^T J is singular: the window leaves a parameter unexcited") from error
     return FitResult(
         params=params(optimum.x),
         initial_state_k=np.asarray(optimum.x[4:], dtype=np.float64),
@@ -152,4 +171,7 @@ def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
         residual_k=residual_k,
         jacobian=jacobian,
         nfev=int(optimum.nfev),
+        covariance=covariance,
+        ci95_half_width=stats.t.ppf(0.975, dof) * np.sqrt(np.diag(covariance)),
+        condition_number=float(np.linalg.cond(jtj)),
     )
