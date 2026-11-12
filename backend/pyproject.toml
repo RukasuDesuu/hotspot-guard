@@ -33,6 +33,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: multi-minute fit batteries; deselect locally with -m 'not slow'"]
 
 [tool.ruff]
 line-length = 100

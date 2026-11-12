@@ -74,6 +74,10 @@ de unidades. `fit` aplica o teto: `cond(JᵀJ) ≥ MAX_CONDITION_NUMBER = 1e8`,
 inclusive `JᵀJ` singular, levanta `InsufficientExcitation` (subclasse de
 `InvalidFit`), que é falha do ensaio, não da unidade. No ensaio degrau + PRBS de
 6 h o valor fica em ~1,2e7; com carga constante a 1 K do equilíbrio, em ~3e9.
+Esse ensaio só identifica τ_o até ~15.500 s: acima disso o cond passa de 1e8
+e a janela é recusada por construção, mesmo dentro da faixa de busca (τ_o =
+21.000 s dá ~4,6e8; um ensaio de 12 h o traz para ~6,8e7). Resolver isso é
+decisão de `docs/`, porque mexe na faixa ou na duração do ensaio.
 A orquestração HTTP é o #20.
 
 ### Firmware

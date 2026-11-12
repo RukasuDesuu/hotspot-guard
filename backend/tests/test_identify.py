@@ -311,6 +311,7 @@ def constant_load_window(
     return replace(window, k_load=k, theta_oil_k=measured[0], theta_hs_k=measured[1])
 
 
+@pytest.mark.slow
 def test_ci95_covers_ground_truth_in_monte_carlo() -> None:
     # Seeds fixed in the #19 plan, kept apart from the Gate 3 -> 4 battery (#22).
     seeds = range(1000, 1040)
@@ -326,6 +327,8 @@ def test_ci95_covers_ground_truth_in_monte_carlo() -> None:
     # all hold together in fewer runs. Tolerance fixed before looking at data:
     # one-sided binomial at 5 % does not reject coverage >= 95 % (36 of 40).
     hits = np.sum(covered, axis=0)
+    # dtheta_or lands exactly on the bar (36/40): the seeds are fixed, so this is
+    # not a flake, but any change in the optimizer path (e.g. a SciPy bump) moves it.
     assert np.all(hits >= stats.binom.ppf(0.05, len(seeds), 0.95)), hits
     # Coverage alone is loose at this many seeds; the spread of the estimates
     # must also match the width the covariance predicts, and stay unbiased.
@@ -381,6 +384,8 @@ def test_condition_ceiling_is_exclusive(
     monkeypatch: pytest.MonkeyPatch, smallest: float, refused: bool
 ) -> None:
     """The gate asks cond < 1e8, so exactly 1e8 must not pass either."""
+    # cond comes out bit-exact at 1e8 here; a LAPACK that rounds it below would
+    # fail this loudly (no InsufficientExcitation), never pass it silently.
     window, _ = trial_window()
     jac = np.eye(2 * window.t_s.size, 6)
     jac[5, 5] = smallest
