@@ -11,6 +11,13 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **Identificação (#19):** `FitResult` passa a trazer a covariância dos quatro
+  parâmetros térmicos, marginalizando os estados iniciais (`s² (JᵀJ)⁻¹` com
+  `2*N - 6` graus de liberdade), a meia-largura do IC 95 % e `cond(JᵀJ)` das
+  seis colunas em SI. Janelas com `cond(JᵀJ) ≥ 1e8` (`MAX_CONDITION_NUMBER`,
+  teto do Gate 3 → 4), inclusive as singulares, levantam
+  `InsufficientExcitation`, subclasse de `InvalidFit`. O contrato da API não
+  muda.
 - **Identificação (#18):** limites de engenharia para os quatro parâmetros
   térmicos em torno dos valores de placa da unidade ONAN de referência. O
   limite é exclusão dura: ótimos a menos de 1e-6 da faixa de um limite, ou com

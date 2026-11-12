@@ -61,10 +61,24 @@ API não muda. A tarefa #21 trata separadamente da aceitação em ±10% da placa
 `[θ_o0, Δθ_h0]`. Os resíduos incluem todas as N amostras, na ordem óleo e
 depois hotspot, e o RMS cobre as duas temperaturas, inclusive a primeira.
 O Jacobiano tem dimensão `(2*N, 6)` nas unidades físicas, com colunas
-`[τ_o, τ_w, Δθ_or, Δθ_hr, θ_o0, Δθ_h0]`. A tarefa #19 deve usar esse Jacobiano
-completo para marginalizar os estados e considerar `2*N - 6` graus de
-liberdade, em vez de descartar suas colunas antes de calcular a covariância.
-IC e orquestração HTTP são #19 e #20.
+`[τ_o, τ_w, Δθ_or, Δθ_hr, θ_o0, Δθ_h0]`.
+
+`FitResult.covariance` é o bloco térmico 4×4 de `s² (JᵀJ)⁻¹`, invertido com as
+seis colunas, com `s² = RSS / (2*N - 6)`: os estados de incômodo são
+marginalizados, não fixados no valor ajustado. `ci95_half_width` dá o IC 95 %
+de cada parâmetro (t de Student, `params ± meia-largura`), supondo resíduos
+independentes com a mesma variância nos dois sensores. `condition_number` é
+`cond(JᵀJ)` das seis colunas, em SI: é o maior dos três candidatos (6×6, bloco
+térmico 4×4 e informação marginalizada), e o teto só discrimina nessa convenção
+de unidades. `fit` aplica o teto: `cond(JᵀJ) ≥ MAX_CONDITION_NUMBER = 1e8`,
+inclusive `JᵀJ` singular, levanta `InsufficientExcitation` (subclasse de
+`InvalidFit`), que é falha do ensaio, não da unidade. No ensaio degrau + PRBS de
+6 h o valor fica em ~1,2e7; com carga constante a 1 K do equilíbrio, em ~3e9.
+Esse ensaio só identifica τ_o até ~15.500 s: acima disso o cond passa de 1e8
+e a janela é recusada por construção, mesmo dentro da faixa de busca (τ_o =
+21.000 s dá ~4,6e8; um ensaio de 12 h o traz para ~6,8e7). Resolver isso é
+decisão de `docs/`, porque mexe na faixa ou na duração do ensaio.
+A orquestração HTTP é o #20.
 
 ### Firmware
 
