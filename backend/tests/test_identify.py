@@ -5,6 +5,7 @@ from typing import cast
 
 import numpy as np
 import pytest
+from scipy import stats
 
 from twin.identify import (
     MAX_CONDITION_NUMBER,
@@ -12,6 +13,7 @@ from twin.identify import (
     THERMAL_NAMEPLATE,
     THERMAL_UPPER,
     IdentificationWindow,
+    InsufficientExcitation,
     InvalidFit,
     fit,
 )
@@ -132,7 +134,7 @@ def test_thermal_bound_is_rejected_with_parameter_and_limit(
         message="converged",
         x=x,
         fun=np.zeros(2 * window.t_s.size),
-        jac=np.ones((2 * window.t_s.size, 6)),
+        jac=np.eye(2 * window.t_s.size, 6),
         active_mask=active_mask,
         nfev=1,
     )
@@ -149,7 +151,7 @@ def test_every_bound_hit_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
         message="converged",
         x=np.array([9000.0, 1800.0, 100.0, 23.0, 320.0, 9.0]),
         fun=np.zeros(2 * window.t_s.size),
-        jac=np.ones((2 * window.t_s.size, 6)),
+        jac=np.eye(2 * window.t_s.size, 6),
         active_mask=np.zeros(6, dtype=int),
         nfev=1,
     )
@@ -310,21 +312,28 @@ def constant_load_window(
 
 
 def test_ci95_covers_ground_truth_in_monte_carlo() -> None:
+    # Seeds fixed in the #19 plan, kept apart from the Gate 3 -> 4 battery (#22).
+    seeds = range(1000, 1040)
     estimates, half_widths, covered = [], [], []
-    for seed in range(20):
+    for seed in seeds:
         window, truth = trial_window(noise_k=0.3, seed=seed)
         result = fit(window)
         error = thermal_vector(result.params) - thermal_vector(truth)
         estimates.append(thermal_vector(result.params))
         half_widths.append(result.ci95_half_width)
         covered.append(np.abs(error) <= result.ci95_half_width)
+    # Marginal coverage per parameter, not joint: four correct 95 % intervals
+    # all hold together in fewer runs. Tolerance fixed before looking at data:
+    # one-sided binomial at 5 % does not reject coverage >= 95 % (36 of 40).
     hits = np.sum(covered, axis=0)
-    assert np.all(hits >= 17), hits
-    # Coverage alone is loose at 20 seeds; the spread of the estimates must also
-    # match the width the covariance predicts, or the CI is wrong by a factor.
+    assert np.all(hits >= stats.binom.ppf(0.05, len(seeds), 0.95)), hits
+    # Coverage alone is loose at this many seeds; the spread of the estimates
+    # must also match the width the covariance predicts, and stay unbiased.
     predicted_std = np.mean(half_widths, axis=0) / 1.96
     ratio = np.std(estimates, axis=0, ddof=1) / predicted_std
     assert np.all((0.7 < ratio) & (ratio < 1.3)), ratio
+    bias = np.mean(estimates, axis=0) - thermal_vector(trial_window()[1])
+    assert np.all(np.abs(bias) < 3 * predicted_std / np.sqrt(len(seeds))), bias
 
 
 def test_covariance_marginalizes_nuisance_states_with_2n_minus_6_dof() -> None:
@@ -333,27 +342,60 @@ def test_covariance_marginalizes_nuisance_states_with_2n_minus_6_dof() -> None:
     s2 = np.sum(result.residual_k**2) / (result.residual_k.size - 6)
     expected = s2 * np.linalg.inv(jtj)[:4, :4]
     np.testing.assert_allclose(result.covariance, expected, rtol=1e-12)
-    # Holding the fitted states fixed would understate the tau_o variance.
-    assert result.covariance[0, 0] > 1.2 * s2 * np.linalg.inv(jtj[:4, :4])[0, 0]
+    # Holding the fitted states fixed would understate the tau_o variance by
+    # ~1.5x here; 1.4 locks that effect rather than a fraction of it.
+    assert result.covariance[0, 0] > 1.4 * s2 * np.linalg.inv(jtj[:4, :4])[0, 0]
+    # t(0.975, 716) = 1.96328; the normal 1.96 misses by 1.7e-3, 17x this rtol.
     np.testing.assert_allclose(
-        result.ci95_half_width, 1.963 * np.sqrt(np.diag(expected)), rtol=1e-3
+        result.ci95_half_width, 1.9633 * np.sqrt(np.diag(expected)), rtol=1e-4
     )
 
 
-def test_condition_number_separates_identification_trial_from_constant_load() -> None:
+def test_identification_trial_is_well_conditioned() -> None:
     trial = fit(trial_window(noise_k=0.3)[0])
     assert trial.condition_number == pytest.approx(
         np.linalg.cond(trial.jacobian.T @ trial.jacobian)
     )
     assert trial.condition_number < MAX_CONDITION_NUMBER
-    # Constant load 1 K off equilibrium: only a small transient excites the time
-    # constants. The fit stays inside the bounds yet tau_w lands far from truth.
-    near_equilibrium = np.array([298.15 + 57.2 - 1.0, 21.85 - 1.0])
-    poor = fit(constant_load_window(1.0, near_equilibrium))
-    assert poor.condition_number > MAX_CONDITION_NUMBER
 
 
-def test_unexcited_parameter_is_not_reported_with_a_finite_interval() -> None:
-    # At K = 0 the hotspot gradient never depends on dtheta_hr: its column is zero.
-    with pytest.raises(InvalidFit, match="singular"):
-        fit(constant_load_window(0.0, np.array([320.0, 9.0])))
+@pytest.mark.parametrize(
+    ("k_load", "y0"),
+    [
+        # 1 K off equilibrium: a small transient barely excites the time
+        # constants; the fit stays inside the bounds with tau_w ~90 % off.
+        (1.0, [298.15 + 57.2 - 1.0, 21.85 - 1.0]),
+        # The hotspot gradient barely depends on dtheta_hr (CI ~ ±2e4 K).
+        (1e-6, [320.0, 9.0]),
+        # At K = 0 it does not depend on it at all: the column is zero.
+        (0.0, [320.0, 9.0]),
+    ],
+)
+def test_under_excited_window_is_refused(k_load: float, y0: list[float]) -> None:
+    with pytest.raises(InsufficientExcitation, match="cond"):
+        fit(constant_load_window(k_load, np.array(y0)))
+
+
+@pytest.mark.parametrize(("smallest", "refused"), [(1e-4, True), (1.0001e-4, False)])
+def test_condition_ceiling_is_exclusive(
+    monkeypatch: pytest.MonkeyPatch, smallest: float, refused: bool
+) -> None:
+    """The gate asks cond < 1e8, so exactly 1e8 must not pass either."""
+    window, _ = trial_window()
+    jac = np.eye(2 * window.t_s.size, 6)
+    jac[5, 5] = smallest
+    optimum = SimpleNamespace(
+        success=True,
+        message="converged",
+        x=np.array([9000.0, 420.0, 55.0, 23.0, 320.0, 9.0]),
+        fun=np.full(2 * window.t_s.size, 0.3),
+        jac=jac,
+        active_mask=np.zeros(6, dtype=int),
+        nfev=1,
+    )
+    monkeypatch.setattr("twin.identify.least_squares", lambda *args, **kwargs: optimum)
+    if refused:
+        with pytest.raises(InsufficientExcitation, match="1e\\+08"):
+            fit(window)
+    else:
+        assert fit(window).condition_number < MAX_CONDITION_NUMBER

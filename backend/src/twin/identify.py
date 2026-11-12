@@ -34,8 +34,17 @@ class InvalidFit(RuntimeError):
     """Optimizer converged to an unusable or physically bounded solution."""
 
 
-# Gate 3 -> 4 ceiling on cond(J^T J), J in SI units over all six columns.
-# Above it the window did not excite the parameters enough to identify them.
+class InsufficientExcitation(InvalidFit):
+    """The window cannot identify every parameter: a test-signal fault, not the unit's."""
+
+
+# Gate 3 -> 4 ceiling on cond(J^T J), exclusive (the gate asks < 1e8). J has
+# all six columns: by eigenvalue interlacing that bounds both the 4x4 thermal
+# block and the marginalized (Schur) information from above, so it is the
+# conservative choice. The number only discriminates in SI units: weak
+# excitation shows up as small seconds-per-kelvin sensitivities, and
+# normalizing the columns would erase it, so 1e8 holds only under the SI
+# convention locked in CLAUDE.md.
 MAX_CONDITION_NUMBER = 1e8
 
 
@@ -73,8 +82,9 @@ def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
     s^2 = RSS / (2*N - 6), so the nuisance states are marginalized rather than
     held at their fitted values; ci95_half_width is Student-t on that variance,
     params ± half-width. The linearization assumes independent residuals with
-    one variance shared by both sensors. condition_number is cond(J^T J); above
-    MAX_CONDITION_NUMBER the intervals describe an under-excited window.
+    one variance shared by both sensors. The four-sample window minimum keeps
+    2*N - 6 >= 2. condition_number is cond(J^T J); a window at or above
+    MAX_CONDITION_NUMBER raises InsufficientExcitation instead of a fit.
     """
     arrays = [
         np.asarray(values, dtype=np.float64)
@@ -159,11 +169,16 @@ def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
     ):
         raise InvalidFit("optimizer residuals, Jacobian, and RMS must be finite")
     jtj = jacobian.T @ jacobian
+    condition_number = float(np.linalg.cond(jtj))
+    if condition_number >= MAX_CONDITION_NUMBER:
+        raise InsufficientExcitation(
+            f"cond(J^T J) = {condition_number:.3g} >= {MAX_CONDITION_NUMBER:.0e}: "
+            "the window does not excite every parameter"
+        )
     dof = residual_k.size - 6
-    try:
-        covariance = np.sum(residual_k**2) / dof * np.linalg.inv(jtj)[:4, :4]
-    except np.linalg.LinAlgError as error:
-        raise InvalidFit("J^T J is singular: the window leaves a parameter unexcited") from error
+    # Below the ceiling a plain inverse loses at most ~8 of 16 digits; SVD
+    # agreed to 1e-12 even at 3e9. Revisit if the ceiling is ever raised.
+    covariance = np.sum(residual_k**2) / dof * np.linalg.inv(jtj)[:4, :4]
     return FitResult(
         params=params(optimum.x),
         initial_state_k=np.asarray(optimum.x[4:], dtype=np.float64),
@@ -173,5 +188,5 @@ def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
         nfev=int(optimum.nfev),
         covariance=covariance,
         ci95_half_width=stats.t.ppf(0.975, dof) * np.sqrt(np.diag(covariance)),
-        condition_number=float(np.linalg.cond(jtj)),
+        condition_number=condition_number,
     )

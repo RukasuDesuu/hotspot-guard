@@ -13,16 +13,18 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ### Adicionado
 - **Identificação (#19):** `FitResult` passa a trazer a covariância dos quatro
   parâmetros térmicos, marginalizando os estados iniciais (`s² (JᵀJ)⁻¹` com
-  `2*N - 6` graus de liberdade), a meia-largura do IC 95 % e `cond(JᵀJ)`, com
-  o teto de 1e8 do Gate 3 → 4 em `MAX_CONDITION_NUMBER`. `JᵀJ` singular levanta
-  `InvalidFit`. O contrato da API não muda.
+  `2*N - 6` graus de liberdade), a meia-largura do IC 95 % e `cond(JᵀJ)` das
+  seis colunas em SI. Janelas com `cond(JᵀJ) ≥ 1e8` (`MAX_CONDITION_NUMBER`,
+  teto do Gate 3 → 4), inclusive as singulares, levantam
+  `InsufficientExcitation`, subclasse de `InvalidFit`. O contrato da API não
+  muda.
 - **Identificação (#18):** limites de engenharia para os quatro parâmetros
   térmicos em torno dos valores de placa da unidade ONAN de referência. O
   limite é exclusão dura: ótimos a menos de 1e-6 da faixa de um limite, ou com
-  saída não finita, são recusados, e a recusa lista todos os limites
-  atingidos. Os estados iniciais continuam sem limites, o Jacobiano completo
-  `(2*N, 6)` é preservado, e o contrato da API não muda. Esses limites não
-  substituem a qualificação separada de ±10% (#21).
+  saída não finita, são recusados, e a recusa lista todos os limites atingidos. Os estados iniciais
+  continuam sem limites, o Jacobiano completo `(2*N, 6)` é preservado, e o
+  contrato da API não muda. Esses limites não substituem a qualificação
+  separada de ±10% (#21).
 - **API 0.7.0.** Campo opcional `I_load_before` no `POST /twin/step`: K
   imediatamente antes de `t`, onde `I_load` passa a valer. Evita antecipar
   degraus e PRBS, incluindo a entrada e a saída do ensaio. Sem o campo, mantém

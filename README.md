@@ -68,11 +68,12 @@ seis colunas, com `s² = RSS / (2*N - 6)`: os estados de incômodo são
 marginalizados, não fixados no valor ajustado. `ci95_half_width` dá o IC 95 %
 de cada parâmetro (t de Student, `params ± meia-largura`), supondo resíduos
 independentes com a mesma variância nos dois sensores. `condition_number` é
-`cond(JᵀJ)` em SI; acima de `MAX_CONDITION_NUMBER = 1e8` o ensaio excitou pouco
-e o IC não serve para qualificar. No ensaio degrau + PRBS de 6 h fica em
-~1,3e7; com carga constante a 1 K do equilíbrio chega a ~3e9. Se `JᵀJ` for
-singular (por exemplo K = 0, que zera a coluna de Δθ_hr), `fit` levanta
-`InvalidFit` em vez de devolver um intervalo finito.
+`cond(JᵀJ)` das seis colunas, em SI: é o maior dos três candidatos (6×6, bloco
+térmico 4×4 e informação marginalizada), e o teto só discrimina nessa convenção
+de unidades. `fit` aplica o teto: `cond(JᵀJ) ≥ MAX_CONDITION_NUMBER = 1e8`,
+inclusive `JᵀJ` singular, levanta `InsufficientExcitation` (subclasse de
+`InvalidFit`), que é falha do ensaio, não da unidade. No ensaio degrau + PRBS de
+6 h o valor fica em ~1,2e7; com carga constante a 1 K do equilíbrio, em ~3e9.
 A orquestração HTTP é o #20.
 
 ### Firmware
