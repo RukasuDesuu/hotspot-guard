@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Awaitable, Callable
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import BrokenExecutor, ProcessPoolExecutor
 from dataclasses import dataclass
 from typing import Literal, NoReturn, Protocol
 from urllib.parse import urlsplit
@@ -35,7 +35,13 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from twin.identify import FitResult, IdentificationWindow, InsufficientExcitation, InvalidFit, fit
-from twin.storage import Sample, StoreBusy, TrialConflict, TwinStore
+from twin.storage import (
+    ACTIVE_TRIAL_STATUSES,
+    Sample,
+    StoreBusy,
+    TrialConflict,
+    TwinStore,
+)
 
 log = logging.getLogger("twin.identify")
 
@@ -73,6 +79,22 @@ PLANT_ATTEMPTS = 3
 # TWIN_PLANT_URL pointing at a large page from being slurped into memory.
 PLANT_MAX_BODY = 4096
 
+# identify.fit's own minimum (2*N - 6 >= 2 degrees of freedom).
+MIN_WINDOW_SAMPLES = 4
+# How long status polls may keep failing while the trial runs before the call
+# gives up: a Wokwi port-forward or WiFi blip must not throw away a 41 min
+# trial, but a plant that is really gone should not hold the call for the
+# whole budget either.
+PLANT_OUTAGE_S = 120.0
+# Wall clock the plant's progress is measured over before the deadline is
+# projected from it: under Wokwi millis() is simulated time, so a slow
+# simulator stretches the 2460 s trial, and finding that out at the end would
+# cost the whole trial.
+PROJECTION_AFTER_S = 120.0
+# Polls spent waiting for a cancelled trial to leave cancel_pending (applied
+# at the plant's next 60 s boundary, ~1 s of wall clock).
+CANCEL_SETTLE_POLLS = 10
+
 PlantState = Literal[
     "idle", "pending", "running", "cancel_pending", "done", "cancelled", "rejected"
 ]
@@ -94,6 +116,10 @@ class PlantStatus(BaseModel):
 
 class PlantError(Exception):
     """The plant could not be reached or answered something unusable."""
+
+
+class PlantProtocolError(PlantError):
+    """The plant answered, but refused the request as malformed (4xx other than 409)."""
 
 
 class PlantConflict(Exception):
@@ -163,7 +189,7 @@ class HttpPlantLink:
             if code < 500:
                 # Same body, same refusal: a 4xx is a contract mismatch with
                 # the firmware, not something a retry can fix.
-                break
+                raise PlantProtocolError(last)
         raise PlantError(last)
 
 
@@ -265,6 +291,9 @@ def window_from_samples(
             f"expected {grid.size} samples every {SAMPLE_PERIOD_S:g} s on"
             f" [{t_start_s:g}, {t_end_s:g}] s, the twin logged {t.size}{where}"
         )
+    if t.size < MIN_WINDOW_SAMPLES:
+        # identify.fit needs 2*N - 6 > 0 degrees of freedom.
+        raise IncompleteWindow(f"a window of {t.size} samples is too short to fit")
     for previous, sample in zip(samples, samples[1:], strict=False):
         before = sample.I_load_before
         if before is None or abs(before - previous.I_load) > HOLD_TOLERANCE:
@@ -291,13 +320,22 @@ async def fit_in_process(window: IdentificationWindow) -> FitResult:
     the online steps that share the interpreter. One worker, so two sessions'
     fits queue instead of competing for the same cores. Spawn, not fork: the
     server is multi-threaded, and forking it can copy a lock mid-held.
+
+    A fit abandoned at the deadline keeps running in the worker (a process
+    cannot be interrupted mid-call) and delays the next one by its ~25 s.
     """
     global _executor
     if _executor is None:
         _executor = ProcessPoolExecutor(
             max_workers=1, mp_context=multiprocessing.get_context("spawn")
         )
-    return await asyncio.get_running_loop().run_in_executor(_executor, fit, window)
+    try:
+        return await asyncio.get_running_loop().run_in_executor(_executor, fit, window)
+    except BrokenExecutor:
+        # A dead worker (OOM, killed) breaks the pool for good: drop it so the
+        # next request gets a fresh one instead of the same failure.
+        shutdown_executor()
+        raise
 
 
 def shutdown_executor() -> None:
@@ -308,7 +346,12 @@ def shutdown_executor() -> None:
 
 
 class _Run:
-    """One call's state: the trial row, the deadline and the plant link."""
+    """One call's state: the trial row, the deadline and the plant link.
+
+    Every store call goes through asyncio.to_thread: TwinStore serializes on a
+    lock that /twin/step holds while it commits, and waiting on it on the
+    event loop would stall every other request.
+    """
 
     def __init__(
         self,
@@ -329,10 +372,11 @@ class _Run:
         self.monotonic = monotonic
         self.wall_ns = wall_ns
         self.sleep = sleep
-        self.deadline = monotonic() + settings.deadline_s
+        self.started_at = monotonic()
+        self.deadline = self.started_at + settings.deadline_s
         self.trial_id: int | None = None
-        # Set once the plant has applied the start: from then on, giving up
-        # has to cancel the trial or the plant keeps running a PRBS nobody
+        # Set once the plant may have applied the start: from then on, giving
+        # up has to cancel the trial or the plant keeps running a PRBS nobody
         # will read.
         self.started_on_plant = False
 
@@ -350,20 +394,43 @@ class _Run:
     async def plant_call(self, call: Callable[[], PlantStatus]) -> PlantStatus:
         try:
             return await asyncio.to_thread(call)
+        except PlantProtocolError as e:
+            self.fail(502, "plant_protocol", f"the plant refused the trial command: {e}")
         except PlantError as e:
             self.fail(502, "plant_unreachable", f"plant did not answer the trial command: {e}")
 
-    def heartbeat(self, **values: str | float | int | None) -> None:
-        assert self.trial_id is not None
-        self.store.update_trial(self.trial_id, heartbeat_ns=self.wall_ns(), **values)
+    async def heartbeat(self, **values: str | float | int | None) -> None:
+        """Record liveness, plus any status change passed in ``values``.
 
-    async def wait(self, what: str) -> None:
+        A bare heartbeat skips a busy store (another process holding the write
+        lock): the lease is many polls long. A status change retries, since
+        losing it would misreport the run.
+        """
+        assert self.trial_id is not None
+        trial_id = self.trial_id
+        for attempt in range(3):
+            try:
+                await asyncio.to_thread(
+                    self.store.update_trial, trial_id, heartbeat_ns=self.wall_ns(), **values
+                )
+                return
+            except StoreBusy:
+                if not values:
+                    return
+                if attempt == 2:
+                    raise
+                await self.sleep(0.2)
+
+    def check_deadline(self, what: str) -> None:
         if self.monotonic() >= self.deadline:
             self.fail(
                 504,
                 "deadline_exceeded",
                 f"{self.settings.deadline_s:g} s budget exhausted while {what}",
             )
+
+    async def wait(self, what: str) -> None:
+        self.check_deadline(what)
         await self.sleep(min(self.settings.poll_s, max(0.0, self.deadline - self.monotonic())))
 
 
@@ -384,8 +451,8 @@ async def run_identification(
         raise ValueError(f"seed must be in 1..{MAX_SEED}")
     run = _Run(store, plant, settings, session_id, seed, monotonic, wall_ns, sleep)
     try:
-        run.trial_id, stale = store.begin_trial(
-            session_id, seed, wall_ns(), int(settings.lease_s * 1e9)
+        run.trial_id, stale = await asyncio.to_thread(
+            store.begin_trial, session_id, seed, wall_ns(), int(settings.lease_s * 1e9)
         )
     except TrialConflict as e:
         raise IdentifyError(
@@ -403,16 +470,19 @@ async def run_identification(
                 "replacing an identification trial whose orchestrator was lost",
                 extra=run.context(stale_trial_id=stale.trial_id),
             )
-            await _cancel_quietly(run, stale.trial_id)
+            await _cancel_and_settle(run, stale.trial_id)
         outcome = await _orchestrate(run, fit_runner)
     except IdentifyError as e:
         await _abort(run, "failed", e.code, e.message)
         log.warning("identification trial refused", extra=run.context(reason=e.code))
         raise
     except asyncio.CancelledError:
-        # Server shutdown mid-trial. The row must not stay active, or the
-        # next request would wait out the lease for a run that is gone.
-        await asyncio.shield(_abort(run, "interrupted", "shutdown", "backend shut down"))
+        # The coroutine was cancelled: a backend shutting down, or a client
+        # disconnect the server turned into a cancellation. Either way the row
+        # must not stay active, or the next request waits out the lease.
+        await asyncio.shield(
+            _abort(run, "interrupted", "cancelled", "request cancelled (shutdown or disconnect)")
+        )
         raise
     except Exception as e:
         await _abort(run, "failed", "internal_error", repr(e))
@@ -431,26 +501,132 @@ async def run_identification(
     return outcome
 
 
-async def _cancel_quietly(run: _Run, trial_id: int) -> None:
+async def _cancel_quietly(run: _Run, trial_id: int) -> bool:
+    """Ask the plant to cancel ``trial_id``; False if the plant could not be told."""
     try:
         await asyncio.to_thread(run.plant.cancel, trial_id)
-    except (PlantError, PlantConflict) as e:
-        # Best effort: a plant that no longer runs that trial refuses, and one
-        # that cannot be reached is reported by the call that needs it.
-        log.info("cancel not applied", extra=run.context(cancelled_trial_id=trial_id, why=repr(e)))
+    except PlantConflict:
+        # Not (or no longer) that trial: there is nothing to cancel.
+        return True
+    except PlantError as e:
+        log.warning(
+            "cancel not delivered", extra=run.context(cancelled_trial_id=trial_id, why=repr(e))
+        )
+        return False
+    return True
+
+
+async def _cancel_and_settle(run: _Run, trial_id: int) -> None:
+    """Cancel a trial of ours and wait until the plant has applied it.
+
+    The plant applies a cancel at its next 60 s boundary; a start sent before
+    that meets a trial still in cancel_pending and is refused as plant_busy.
+    """
+    await _cancel_quietly(run, trial_id)
+    for _ in range(CANCEL_SETTLE_POLLS):
+        status = await run.plant_call(run.plant.status)
+        if status.trial_id != trial_id or status.state != "cancel_pending":
+            return
+        await run.wait(f"the plant applied the cancel of trial {trial_id}")
 
 
 async def _abort(run: _Run, status: str, reason: str, detail: str) -> None:
     if run.trial_id is None:
         return
-    if run.started_on_plant:
-        await _cancel_quietly(run, run.trial_id)
+    if run.started_on_plant and not await _cancel_quietly(run, run.trial_id):
+        # Recorded so the operator knows the plant may still run it; the next
+        # request also cancels it when the plant reports it busy with it.
+        detail += "; cancel not confirmed by the plant"
     try:
-        run.store.update_trial(
-            run.trial_id, status=status, reason=reason, detail=detail, heartbeat_ns=run.wall_ns()
+        await asyncio.to_thread(
+            run.store.update_trial,
+            run.trial_id,
+            status=status,
+            reason=reason,
+            detail=detail,
+            heartbeat_ns=run.wall_ns(),
         )
     except Exception:  # pragma: no cover - the refusal being reported matters more
         log.exception("could not persist the trial outcome", extra=run.context())
+
+
+async def _start(run: _Run, trial_id: int) -> PlantStatus:
+    # Before the call, not after: a start whose reply is lost may still have
+    # been applied, and cancelling a trial the plant never queued is harmless
+    # (it refuses an id it does not own).
+    run.started_on_plant = True
+    for may_reclaim in (True, False):
+        try:
+            return await run.plant_call(lambda: run.plant.start(trial_id, run.seed))
+        except PlantConflict as e:
+            owner = None if e.status is None else e.status.trial_id
+            record = (
+                None
+                if owner is None or owner == trial_id
+                else await asyncio.to_thread(run.store.load_trial, owner)
+            )
+            if (
+                may_reclaim
+                and owner is not None
+                and record is not None
+                and record.session_id == run.session_id
+                and record.status not in ACTIVE_TRIAL_STATUSES
+            ):
+                # Ours, and already given up on (a failed run whose cancel did
+                # not get through): nobody will read it, so it yields.
+                log.warning(
+                    "cancelling an orphaned trial on the plant",
+                    extra=run.context(orphan_trial_id=owner),
+                )
+                await _cancel_and_settle(run, owner)
+                continue
+            run.started_on_plant = False
+            label = "unknown" if owner is None else owner
+            run.fail(409, "plant_busy", f"the plant is running trial {label}; cancel it or wait")
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+async def _poll_status(run: _Run, trial_id: int) -> PlantStatus:
+    """Status while the trial runs, riding out short outages of the link."""
+    outage_since: float | None = None
+    while True:
+        try:
+            return await asyncio.to_thread(run.plant.status)
+        except PlantProtocolError as e:
+            run.fail(502, "plant_protocol", f"the plant refused the status request: {e}")
+        except PlantError as e:
+            now = run.monotonic()
+            outage_since = now if outage_since is None else outage_since
+            if now - outage_since >= PLANT_OUTAGE_S:
+                run.fail(
+                    502,
+                    "plant_unreachable",
+                    f"no status from the plant for {now - outage_since:g} s: {e}",
+                )
+            log.info("plant status failed; retrying", extra=run.context(why=repr(e)))
+            await run.heartbeat()
+            await run.wait(f"trial {trial_id} waited for the plant to answer")
+
+
+def _check_progress(run: _Run, first: tuple[float, float] | None, status: PlantStatus) -> None:
+    """Fail early when the plant's pace cannot reach t_end before the deadline."""
+    if first is None or status.t_end_s is None:
+        return
+    wall0, t0 = first
+    now = run.monotonic()
+    elapsed = now - wall0
+    if elapsed < PROJECTION_AFTER_S:
+        return
+    rate = (status.t_s - t0) / elapsed
+    finish = math.inf if rate <= 0 else now + (status.t_end_s - status.t_s) / rate
+    if finish > run.deadline:
+        run.fail(
+            504,
+            "deadline_exceeded",
+            f"the plant advances {rate:.1f} simulated s per s; t_end={status.t_end_s:g} s"
+            f" would arrive {finish - run.started_at:.0f} s after the request, past the"
+            f" {run.settings.deadline_s:g} s budget",
+        )
 
 
 async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcome:
@@ -458,18 +634,10 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
     trial_id = run.trial_id
     status = await run.plant_call(run.plant.status)
     _check_session(run, status)
-    # Before the call, not after: a start whose reply is lost may still have
-    # been applied, and cancelling a trial the plant never queued is harmless
-    # (it refuses an id it does not own).
-    run.started_on_plant = True
-    try:
-        status = await run.plant_call(lambda: run.plant.start(trial_id, run.seed))
-    except PlantConflict as e:
-        run.started_on_plant = False
-        owner = "unknown" if e.status is None else e.status.trial_id
-        run.fail(409, "plant_busy", f"the plant is running trial {owner}; cancel it or wait")
-    run.heartbeat(status="running")
+    status = await _start(run, trial_id)
+    await run.heartbeat(status="running")
 
+    first_running: tuple[float, float] | None = None
     while True:
         _check_session(run, status)
         if status.trial_id != trial_id:
@@ -489,29 +657,35 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
                 f"trial_{status.state}",
                 f"the plant {status.state} trial {trial_id} at t={status.t_s:g} s",
             )
-        run.heartbeat(t_start_s=status.t_start_s, t_end_s=status.t_end_s)
+        if status.state == "running" and first_running is None:
+            first_running = (run.monotonic(), status.t_s)
+        _check_progress(run, first_running, status)
+        await run.heartbeat(t_start_s=status.t_start_s, t_end_s=status.t_end_s)
         await run.wait(f"trial {trial_id} ran on the plant ({status.state}, t={status.t_s:g} s)")
-        status = await run.plant_call(run.plant.status)
+        status = await _poll_status(run, trial_id)
     # Done on the plant: nothing left to cancel, whatever happens next.
     run.started_on_plant = False
     if status.t_start_s is None or status.t_end_s is None:
-        run.fail(502, "plant_unreachable", f"the plant finished trial {trial_id} without bounds")
+        run.fail(502, "plant_protocol", f"the plant finished trial {trial_id} without bounds")
     t_start, t_end = status.t_start_s, status.t_end_s
-    run.heartbeat(status="collecting", t_start_s=t_start, t_end_s=t_end)
+    await run.heartbeat(status="collecting", t_start_s=t_start, t_end_s=t_end)
 
     # The sample at t_end travels through twin_client's queue like any other
     # and may still be in the backlog; the twin's state passes t_end once it
     # has been integrated.
-    while (state := run.store.load(run.session_id)) is None or state.t < t_end:
-        run.heartbeat()
+    while True:
+        state = await asyncio.to_thread(run.store.load, run.session_id)
+        if state is not None and state.t >= t_end:
+            break
+        await run.heartbeat()
         await run.wait(f"the twin waited for the sample at t={t_end:g} s to drain")
 
-    samples = run.store.steps_between(run.session_id, t_start, t_end)
+    samples = await asyncio.to_thread(run.store.steps_between, run.session_id, t_start, t_end)
     try:
         window = window_from_samples(samples, t_start, t_end)
     except IncompleteWindow as e:
         run.fail(422, "incomplete_window", str(e))
-    run.heartbeat(status="fitting", n_samples=len(samples))
+    await run.heartbeat(status="fitting", n_samples=len(samples))
 
     task = asyncio.ensure_future(fit_runner(window))
     try:
@@ -520,23 +694,24 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
                 {task}, timeout=max(0.0, min(run.settings.poll_s, run.deadline - run.monotonic()))
             )
             if not task.done():
-                run.heartbeat()
-                if run.monotonic() >= run.deadline:
-                    run.fail(504, "deadline_exceeded", "the fit did not finish within the budget")
+                await run.heartbeat()
+                run.check_deadline("the fit ran")
         result = task.result()
     except InsufficientExcitation as e:
         run.fail(422, "insufficient_excitation", str(e))
-    except (InvalidFit, RuntimeError, ValueError) as e:
+    except BrokenExecutor as e:
+        run.fail(503, "fit_worker_failed", f"the fit worker process died: {e!r}; retry")
+    except (InvalidFit, RuntimeError) as e:
         # A plain RuntimeError is TRF not converging or LSODA failing; both
-        # are properties of this window, not a server fault.
+        # are properties of this window, not a server fault. ValueError is not
+        # caught: window_from_samples already vetted the window, so one from
+        # fit is a bug and must surface as a 500.
         run.fail(422, "invalid_fit", str(e))
     finally:
         task.cancel()
 
-    run.store.update_trial(
-        trial_id,
+    await run.heartbeat(
         status="succeeded",
-        heartbeat_ns=run.wall_ns(),
         tau_o_s=result.params.tau_o_s,
         tau_w_s=result.params.tau_w_s,
         dtheta_or_k=result.params.dtheta_or_k,

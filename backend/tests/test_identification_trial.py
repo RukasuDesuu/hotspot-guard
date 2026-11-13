@@ -30,6 +30,7 @@ from twin.identification_trial import (
     IncompleteWindow,
     PlantConflict,
     PlantError,
+    PlantProtocolError,
     PlantStatus,
     Settings,
     run_identification,
@@ -37,7 +38,7 @@ from twin.identification_trial import (
 )
 from twin.identify import FitResult, IdentificationWindow, InvalidFit, fit
 from twin.model import TwinParams
-from twin.storage import Sample, TrialConflict, TwinStore
+from twin.storage import Sample, StoreBusy, TrialConflict, TwinStore
 
 client = TestClient(twin.api.app)
 
@@ -166,9 +167,12 @@ class FakePlant:
         with self._lock:
             self.calls.append(("start", trial_id))
             active = self.state in ("pending", "running", "cancel_pending")
-            if active and (trial_id, seed) != (self.trial_id, self.seed):
+            if trial_id == self.trial_id:
+                if seed != self.seed or self.state not in ("pending", "running"):
+                    raise PlantConflict(self._status())
+            elif active:
                 raise PlantConflict(self._status())
-            if not active:
+            else:
                 self.trial_id, self.seed, self.state = trial_id, seed, "pending"
                 self.t_start = self.t_end = None
             return self._status()
@@ -449,9 +453,11 @@ def test_shutdown_mid_trial_marks_the_trial_interrupted_and_cancels_it(
             await task
 
     asyncio.run(scenario())
-    record = fresh_twin_store.load_trial(1)
-    assert record is not None and (record.status, record.reason) == ("interrupted", "shutdown")
-    assert fake.calls[-1] == ("cancel", 1)
+    trial_id = next(i for kind, i in fake.calls if kind == "start")
+    assert trial_id is not None
+    record = fresh_twin_store.load_trial(trial_id)
+    assert record is not None and (record.status, record.reason) == ("interrupted", "cancelled")
+    assert fake.calls[-1] == ("cancel", trial_id)
 
 
 def test_fit_that_outlives_the_deadline_is_504(fresh_twin_store: TwinStore) -> None:
@@ -691,7 +697,7 @@ def test_http_link_gives_up_on_garbage_4xx_and_dead_hosts(
     link = HttpPlantLink(server.url, timeout_s=2.0)
     with pytest.raises(PlantError, match="unusable trial status"):
         link.status()
-    with pytest.raises(PlantError, match="HTTP 400"):
+    with pytest.raises(PlantProtocolError, match="HTTP 400"):
         link.start(1, 1)
     # Nothing listens on the port the closed server had.
     url = server.url
@@ -790,7 +796,7 @@ def test_done_without_window_bounds_is_a_plant_fault(fresh_twin_store: TwinStore
                 fresh_twin_store, fake, "default", 7, settings=FAST, fit_runner=inline_fit
             )
         )
-    assert (excinfo.value.status_code, excinfo.value.code) == (502, "plant_unreachable")
+    assert (excinfo.value.status_code, excinfo.value.code) == (502, "plant_protocol")
 
 
 def test_an_unexpected_error_is_recorded_before_it_propagates(
@@ -807,5 +813,173 @@ def test_an_unexpected_error_is_recorded_before_it_propagates(
                 fresh_twin_store, fake, "default", 7, settings=FAST, fit_runner=broken
             )
         )
-    record = fresh_twin_store.load_trial(1)
+    trial_id = next(i for kind, i in fake.calls if kind == "start")
+    assert trial_id is not None
+    record = fresh_twin_store.load_trial(trial_id)
     assert record is not None and (record.status, record.reason) == ("failed", "internal_error")
+
+
+# --- review follow-ups --------------------------------------------------------
+
+
+def _run(store: TwinStore, plant: FakePlant, **kwargs: Any) -> Any:
+    kwargs.setdefault("settings", FAST)
+    kwargs.setdefault("fit_runner", inline_fit)
+    return asyncio.run(run_identification(store, plant, "default", 7, **kwargs))
+
+
+def test_a_stale_trial_still_running_on_the_plant_is_cancelled_before_the_start(
+    fresh_twin_store: TwinStore,
+) -> None:
+    fake = FakePlant(ticks_per_status=400)
+    stale, _ = fresh_twin_store.begin_trial("default", 7, 0, int(60e9))
+    # The plant still runs the stale trial when the new request arrives.
+    fake.trial_id, fake.seed, fake.state = stale, 7, "running"
+    fake.t_start, fake.t_end = 0.0, 1e9
+    outcome = _run(fresh_twin_store, fake)
+    assert outcome.trial_id != stale
+    kinds = [c for c in fake.calls if c[0] != "status"]
+    assert kinds[:2] == [("cancel", stale), ("start", outcome.trial_id)]
+
+
+def test_an_orphan_of_a_failed_run_is_reclaimed(fresh_twin_store: TwinStore) -> None:
+    # A run that failed while the plant was unreachable left its trial running.
+    fake = FakePlant(ticks_per_status=400)
+    orphan, _ = fresh_twin_store.begin_trial("default", 7, _now_ns(), int(60e9))
+    fresh_twin_store.update_trial(orphan, status="failed", reason="plant_unreachable")
+    fake.trial_id, fake.seed, fake.state = orphan, 7, "running"
+    fake.t_start, fake.t_end = 0.0, 1e9
+    outcome = _run(fresh_twin_store, fake)
+    assert ("cancel", orphan) in fake.calls
+    assert outcome.trial_id != orphan
+
+
+def test_another_sessions_trial_is_not_reclaimed(fresh_twin_store: TwinStore) -> None:
+    fake = FakePlant(ticks_per_status=400)
+    other, _ = fresh_twin_store.begin_trial("bench-2", 7, _now_ns(), int(60e9))
+    fresh_twin_store.update_trial(other, status="failed")
+    fake.trial_id, fake.seed, fake.state = other, 7, "running"
+    fake.t_start, fake.t_end = 0.0, 1e9
+    with pytest.raises(IdentifyError) as excinfo:
+        _run(fresh_twin_store, fake)
+    assert excinfo.value.code == "plant_busy"
+    assert ("cancel", other) not in fake.calls
+
+
+def test_a_short_outage_of_status_polls_does_not_abort_the_trial(
+    fresh_twin_store: TwinStore,
+) -> None:
+    fake = FakePlant(ticks_per_status=200)
+    original = fake.status
+    failures = iter([False, True, True, True])
+
+    def flaky() -> PlantStatus:
+        if next(failures, False):
+            raise PlantError("GET /trial: timed out")
+        return original()
+
+    fake.status = flaky  # type: ignore[method-assign]
+    outcome = _run(fresh_twin_store, fake)
+    assert outcome.n_samples == int(DURATION_S / 60.0) + 1
+
+
+def test_a_long_outage_of_status_polls_is_502_and_cancels(fresh_twin_store: TwinStore) -> None:
+    fake = FakePlant(ticks_per_status=1)
+    original = fake.status
+    clock = itertools.count(step=7.0)
+    polls = itertools.count()
+
+    def gone() -> PlantStatus:
+        if next(polls) >= 3:
+            raise PlantError("GET /trial: connection refused")
+        return original()
+
+    fake.status = gone  # type: ignore[method-assign]
+    with pytest.raises(IdentifyError) as excinfo:
+        _run(
+            fresh_twin_store,
+            fake,
+            settings=Settings(deadline_s=1e6, poll_s=0.001),
+            monotonic=lambda: float(next(clock)),
+        )
+    assert (excinfo.value.status_code, excinfo.value.code) == (502, "plant_unreachable")
+    assert fake.calls[-1][0] == "cancel"
+
+
+def test_a_plant_too_slow_for_the_deadline_fails_early(fresh_twin_store: TwinStore) -> None:
+    # One 60 s sample per poll while the clock reads ~30 s per poll: the plant
+    # runs at 2x instead of 60x and the 6 h window would need ~3 h of wall.
+    fake = FakePlant(ticks_per_status=1)
+    clock = itertools.count(step=10.0)
+    with pytest.raises(IdentifyError) as excinfo:
+        _run(
+            fresh_twin_store,
+            fake,
+            settings=Settings(deadline_s=3000.0, poll_s=0.001),
+            monotonic=lambda: float(next(clock)),
+        )
+    assert (excinfo.value.status_code, excinfo.value.code) == (504, "deadline_exceeded")
+    assert "simulated s per s" in excinfo.value.message
+    # Well before the trial or the budget ran out.
+    assert fake.t < DURATION_S / 10
+
+
+def test_a_dead_fit_worker_is_503_not_a_bad_window(fresh_twin_store: TwinStore) -> None:
+    from concurrent.futures.process import BrokenProcessPool
+
+    async def crashed(_: IdentificationWindow) -> FitResult:
+        raise BrokenProcessPool("worker killed")
+
+    with pytest.raises(IdentifyError) as excinfo:
+        _run(fresh_twin_store, FakePlant(ticks_per_status=400), fit_runner=crashed)
+    assert (excinfo.value.status_code, excinfo.value.code) == (503, "fit_worker_failed")
+
+
+def test_a_busy_store_skips_heartbeats_but_not_transitions(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = fresh_twin_store.update_trial
+    skipped: list[int] = []
+
+    def busy_on_bare_beats(trial_id: int, **values: Any) -> None:
+        if set(values) == {"heartbeat_ns"}:
+            skipped.append(trial_id)
+            raise StoreBusy("another process writes")
+        original(trial_id, **values)
+
+    monkeypatch.setattr(fresh_twin_store, "update_trial", busy_on_bare_beats)
+    backlog: list[dict[str, Any]] = []
+    fake = FakePlant(post=backlog.append, ticks_per_status=1)
+    original_status = fake.status
+
+    def lagging() -> PlantStatus:
+        result = original_status()
+        while len(backlog) > 2:
+            _post_step(backlog.pop(0))
+        return result
+
+    async def drain(_: float) -> None:
+        if backlog and fake.state == "done":
+            _post_step(backlog.pop(0))
+        await asyncio.sleep(0)
+
+    fake.status = lagging  # type: ignore[method-assign]
+    outcome = _run(fresh_twin_store, fake, sleep=drain)
+    assert skipped  # the drain wait beat while the store was busy
+    record = original.__self__.load_trial(outcome.trial_id)  # type: ignore[attr-defined]
+    assert record is not None and record.status == "succeeded"
+
+
+def test_trial_ids_start_from_the_wall_clock(fresh_twin_store: TwinStore) -> None:
+    # An in-memory store after a restart must not reuse id 1, 2, ... which the
+    # plant may still be running.
+    first, _ = fresh_twin_store.begin_trial("default", 7, 1_800_000_000 * 10**9, int(60e9))
+    assert first == 1_800_000_000
+    fresh_twin_store.update_trial(first, status="failed")
+    second, _ = fresh_twin_store.begin_trial("default", 7, 1_800_000_000 * 10**9, int(60e9))
+    assert second == first + 1
+
+
+def test_a_window_too_short_to_fit_is_incomplete() -> None:
+    with pytest.raises(IncompleteWindow, match="too short"):
+        window_from_samples(_samples(3), 600.0, 720.0)

@@ -446,8 +446,8 @@ _IDENTIFY_ERRORS: dict[int | str, dict[str, Any]] = {
         " trial_rejected or trial_lost",
         422: "request validation (detail is a list), incomplete_window,"
         " insufficient_excitation or invalid_fit",
-        502: "plant_unreachable",
-        503: "plant_not_configured or store_busy",
+        502: "plant_unreachable or plant_protocol",
+        503: "plant_not_configured, store_busy or fit_worker_failed",
         504: "deadline_exceeded",
     }.items()
 }

@@ -120,15 +120,21 @@ gravado na tabela `trials` do SQLite antes da resposta:
 | 422 | `incomplete_window` | falta amostra ou metadado `I_load_before` na janela — bit perdido não é interpolado (#67) |
 | 422 | `insufficient_excitation` | `cond(JᵀJ) ≥ 1e8` |
 | 422 | `invalid_fit` | ótimo na fronteira de busca ou TRF sem convergência |
-| 502 | `plant_unreachable` | o painel não respondeu (3 tentativas de 5 s por comando) |
-| 503 | `plant_not_configured`, `store_busy` | sem `TWIN_PLANT_URL`; SQLite travado |
-| 504 | `deadline_exceeded` | prazo esgotado; o ensaio é cancelado na planta |
+| 502 | `plant_unreachable` | o painel não respondeu ao início (3 tentativas de 5 s), ou a consulta de estado ficou 120 s sem resposta |
+| 502 | `plant_protocol` | o painel recusou o comando (4xx) ou terminou sem informar a janela |
+| 503 | `plant_not_configured`, `store_busy`, `fit_worker_failed` | sem `TWIN_PLANT_URL`; SQLite travado; o processo do ajuste morreu (o próximo pedido usa outro) |
+| 504 | `deadline_exceeded` | prazo esgotado, ou o ritmo medido da planta não alcança `t_end` dentro dele (verificado após 120 s); o ensaio é cancelado na planta |
 
 Os parâmetros identificados são **registrados, não ativados**: o twin continua
 integrando com a placa e `GET /twin/state` segue mostrando a placa até a
 aceitação de ±10 % (#21) decidir se o conjunto entra em serviço. Um ensaio cujo
 orquestrador morreu (backend reiniciado no meio) fica sem heartbeat; após
-120 s o próximo pedido o marca `interrupted`, cancela-o na planta e começa outro.
+120 s o próximo pedido o marca `interrupted`, cancela-o na planta, espera o
+cancelamento valer e começa outro. Um ensaio de execução já recusada que a
+planta ainda roda (cancelamento não entregue) também é cancelado pelo pedido
+seguinte, em vez de responder `plant_busy`. Se o cliente desistir antes do
+fim, o resultado continua gravado na tabela `trials`, mas nenhuma rota o
+expõe ainda.
 
 ### Firmware
 

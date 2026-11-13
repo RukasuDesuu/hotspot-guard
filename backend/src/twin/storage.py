@@ -189,6 +189,7 @@ CREATE TABLE IF NOT EXISTS steps (
 # One row per POST /twin/identify (tarefa 3.5). AUTOINCREMENT, not the plain
 # rowid: the id is the trial_id the plant is told, and a recycled id would let
 # the plant take a new request for a retry of a trial that already finished.
+# begin_trial also floors new ids at the wall clock (see there).
 _TRIALS_DDL = """
 CREATE TABLE IF NOT EXISTS trials (
     trial_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -463,10 +464,16 @@ class TwinStore:
                         stale.trial_id,
                     ),
                 )
+            # Ids start from the wall clock in seconds, not at 1: an in-memory
+            # store (or a fresh file) after a restart must not hand out an id
+            # the plant may still be running, which it would take for a retry.
+            # Still a uint32 for the firmware until 2106.
+            (last,) = self._conn.execute("SELECT COALESCE(MAX(trial_id), 0) FROM trials").fetchone()
             cur = self._conn.execute(
-                "INSERT INTO trials (session_id, seed, status, created_ns, heartbeat_ns)"
-                " VALUES (?, ?, 'starting', ?, ?)",
-                (session_id, seed, now_ns, now_ns),
+                "INSERT INTO trials"
+                " (trial_id, session_id, seed, status, created_ns, heartbeat_ns)"
+                " VALUES (?, ?, ?, 'starting', ?, ?)",
+                (max(int(last) + 1, now_ns // 1_000_000_000), session_id, seed, now_ns, now_ns),
             )
             trial_id = cur.lastrowid
         if trial_id is None:  # pragma: no cover - sqlite3 always sets it after INSERT
@@ -484,6 +491,10 @@ class TwinStore:
             return
         assignments = ", ".join(f"{name} = ?" for name in values)
         with self._lock, self._conn:
+            # Explicit, so a writer in another process surfaces as StoreBusy
+            # (which the orchestrator handles) instead of a bare
+            # OperationalError at the UPDATE.
+            self._begin_immediate(f"trial {trial_id}")
             cur = self._conn.execute(
                 f"UPDATE trials SET {assignments} WHERE trial_id = ?", (*values.values(), trial_id)
             )
