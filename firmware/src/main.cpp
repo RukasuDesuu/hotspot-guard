@@ -21,8 +21,8 @@
 #define TWIN_BACKEND_URL "http://host.wokwi.internal:8000/twin/step"
 #endif
 
-// Ensaio opt-in no boot, antes de inicializar a planta. A API de Profile
-// também permite iniciar no relógio corrente, para a orquestração da 3.5.
+// Ensaio opt-in no boot, antes de inicializar a planta. Com a planta rodando,
+// o ensaio é pedido pelo backend nas rotas /trial do painel (dashboard.h).
 #ifndef TWIN_IDENTIFICATION_TRIAL
 #define TWIN_IDENTIFICATION_TRIAL 0
 #endif
@@ -134,6 +134,11 @@ void loop() {
     const PlantInput u = {LoadAt(plant_state().t_sim_s), kAmbientK};
     plant_step(kPlantNominal, u, kPlantDtS);
   }
+
+  // Comando de ensaio pedido pelo backend (POST /twin/identify) entra aqui, na
+  // fronteira de 60 s e antes da amostra: o intervalo que acabou de ser
+  // integrado nunca muda de carga, e a amostra de t já sai com o perfil novo.
+  dashboard_trial_tick(plant_state().t_sim_s, g_profile);
 
   // Uma amostra por tick de relógio (1 Hz). O submit não bloqueia: o POST roda
   // na task do twin_client, então a rede nunca atrasa o próximo passo.

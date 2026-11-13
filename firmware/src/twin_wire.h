@@ -41,9 +41,23 @@ struct TwinReply {
   char fault_hypothesis[16];  // "" quando null
 };
 
-// Teto do corpo de request serializado. Cinco números com 6 casas decimais e as
-// chaves cabem em ~150 bytes; a folga cobre t_sim de vários anos simulados.
-constexpr size_t kTwinRequestMaxLen = 256;
+// Sessão do twin a que esta planta posta (StepRequest.session_id no backend).
+// Fixa por build: o POST /twin/identify confere que a sessão pedida é a que a
+// planta informa em GET /trial, e uma identidade que mudasse durante a
+// execução separaria a janela do ensaio do seu próprio backlog. O default é o
+// mesmo DEFAULT_SESSION do backend, que valia quando o campo não ia no fio.
+#ifndef TWIN_SESSION_ID
+#define TWIN_SESSION_ID "default"
+#endif
+constexpr char kTwinSessionId[] = TWIN_SESSION_ID;
+// Mesmos limites de SESSION_ID_MAX_LEN no backend: fora deles, todo POST seria 422.
+static_assert(sizeof(kTwinSessionId) > 1 && sizeof(kTwinSessionId) - 1 <= 64,
+              "TWIN_SESSION_ID must have 1..64 characters");
+
+// Teto do corpo de request serializado. Seis números com 6 casas decimais e as
+// chaves cabem em ~180 bytes, mais ~80 de session_id no pior caso; a folga
+// cobre t_sim de vários anos simulados.
+constexpr size_t kTwinRequestMaxLen = 320;
 
 // Política de envio (issue #4): até 3 retries após a primeira tentativa, com
 // espera dobrando a partir de 100 ms. kTwinAttemptTimeoutMs vai para
