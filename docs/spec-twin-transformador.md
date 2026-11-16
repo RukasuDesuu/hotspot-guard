@@ -106,7 +106,11 @@ $$V = 2^{(\theta_h - 98)/6}, \qquad L(t) = \int_0^t V(\tau)\, d\tau$$
 
 # 7. Identificação paramétrica
 
-- Ensaio automatizado: degrau de K = 0.3 → 1.0, mantido até estado estacionário; PRBS de amplitude ±0.15 sobreposto por 6 h simuladas.
+- Ensaio automatizado: patamar em K = 0.3 por 7 τ_o nominais, degrau para
+  K = 1.0 por mais 7 τ_o nominais e PRBS de amplitude ±0.15 por 6 h simuladas.
+  O ajuste usa as amostras desde o início do primeiro patamar até o fim da PRBS,
+  incluindo o transitório do degrau. A janela completa tem 147.600 s simulados
+  para a unidade de referência (2.461 amostras a cada 60 s).
 - Estimador: mínimos quadrados não-lineares (`scipy.optimize.least_squares`) sobre {τ_o, τ_w, Δθ_or, Δθ_hr}.
 - Fixos por placa: R, x, y (não identificáveis com boa condição no ensaio proposto).
 - Incerteza: matriz de covariância via jacobiano no ótimo → IC 95% para cada parâmetro.

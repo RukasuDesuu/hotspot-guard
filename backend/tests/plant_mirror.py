@@ -8,8 +8,8 @@ only means something if the plant side really is the C++ the ESP32 runs, so
 nothing here reimplements it:
 
 * the **trajectory** comes from `firmware/tools/plant_trajectory.cpp`, a host
-  program that links `plant.cpp` and `load_profile.cpp` and walks the loop of
-  `main.cpp`. It is compiled here, on demand, with the same stub for
+  program that links `plant.cpp`, `load_profile.cpp`, and `trial_signal.cpp`
+  and walks the loop of `main.cpp`. It is compiled here, on demand, with the same stub for
   `<Arduino.h>` that `pio test -e native` uses. An earlier version of this file
   integrated the twin's own vector field in Python instead: the gate passed,
   but it compared two integrators of the *backend's* model, so a plant
@@ -107,6 +107,7 @@ def _plant_binary() -> Path:
             str(_HARNESS),
             str(_FIRMWARE / "src" / "plant.cpp"),
             str(_FIRMWARE / "src" / "load_profile.cpp"),
+            str(_FIRMWARE / "src" / "trial_signal.cpp"),
             "-o",
             str(out),
         ],
@@ -155,8 +156,17 @@ def plant_run(duration_s: float, theta_amb_k: float = AMBIENT_K) -> PlantRun:
     `plant_reset` leaves behind and what `main.cpp` submits before its first
     integration step), then one row per 60 s sample.
     """
+    return _run_plant(theta_amb_k, repr(duration_s))
+
+
+def identification_plant_run(tau_o_s: float) -> PlantRun:
+    """Run the full firmware trial with an off-nominal oil time constant."""
+    return _run_plant(AMBIENT_K, "--trial", repr(tau_o_s))
+
+
+def _run_plant(theta_amb_k: float, *args: str) -> PlantRun:
     result = subprocess.run(  # noqa: S603 - fixed argv, no shell
-        [str(_plant_binary()), repr(theta_amb_k), repr(duration_s)],
+        [str(_plant_binary()), repr(theta_amb_k), *args],
         check=True,
         capture_output=True,
         text=True,

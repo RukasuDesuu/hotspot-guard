@@ -68,16 +68,21 @@ seis colunas, com `s² = RSS / (2*N - 6)`: os estados de incômodo são
 marginalizados, não fixados no valor ajustado. `ci95_half_width` dá o IC 95 %
 de cada parâmetro (t de Student, `params ± meia-largura`), supondo resíduos
 independentes com a mesma variância nos dois sensores. `condition_number` é
-`cond(JᵀJ)` das seis colunas, em SI: é o maior dos três candidatos (6×6, bloco
-térmico 4×4 e informação marginalizada), e o teto só discrimina nessa convenção
-de unidades. `fit` aplica o teto: `cond(JᵀJ) ≥ MAX_CONDITION_NUMBER = 1e8`,
-inclusive `JᵀJ` singular, levanta `InsufficientExcitation` (subclasse de
-`InvalidFit`), que é falha do ensaio, não da unidade. No ensaio degrau + PRBS de
-6 h o valor fica em ~1,2e7; com carga constante a 1 K do equilíbrio, em ~3e9.
-Esse ensaio só identifica τ_o até ~15.500 s: acima disso o cond passa de 1e8
-e a janela é recusada por construção, mesmo dentro da faixa de busca (τ_o =
-21.000 s dá ~4,6e8; um ensaio de 12 h o traz para ~6,8e7). Resolver isso é
-decisão de `docs/`, porque mexe na faixa ou na duração do ensaio.
+`cond(JᵀJ)` das seis colunas, em SI. `fit` levanta
+`InsufficientExcitation` (subclasse de `InvalidFit`) para uma janela singular
+ou com `cond(JᵀJ) ≥ 10⁸`.
+
+A identificação usa toda a janela do firmware, com 17,5 h no patamar baixo,
+17,5 h após o degrau e 6 h de PRBS. A janela soma 147.600 s simulados
+(2.461 amostras e 41 min a 60×). Com τ_o = 21.000 s, demais parâmetros de
+placa e ruído de 0,3 K (seed 0), a planta C++ deu `cond(JᵀJ) ≈ 2,04×10⁷`
+e o ajuste recuperou 20.968 s. A janela sintética de 6 h **totais**, com
+patamares abreviados, deu `cond(JᵀJ) ≈ 5,21×10⁸` para o mesmo τ_o.
+Ao usar apenas as amostras da PRBS da mesma trajetória C++, o ajuste
+atingiu o limite de busca de 21.600 s e foi recusado. A #80 mantém as
+6 h de PRBS e documenta a janela completa como entrada do ajuste.
+Reproduza o caso da planta C++ com
+`uv run pytest tests/test_identify.py -k full_firmware_trial` em `backend/`.
 A orquestração HTTP é o #20.
 
 ### Firmware
