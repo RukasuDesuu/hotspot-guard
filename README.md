@@ -91,8 +91,10 @@ Uma chamada dispara o ensaio no ESP32, espera a janela chegar pelo
 planta — o destino é configuração, nunca vem no request:
 
 ```bash
-TWIN_PLANT_URL=http://localhost:8180 TWIN_STATE_DB=data/twin.db   uv run uvicorn twin.api:app
-curl -X POST localhost:8000/twin/identify -H 'Content-Type: application/json'   -d '{"session_id": "default", "seed": 44257}' --max-time 3100
+TWIN_PLANT_URL=http://localhost:8180 TWIN_STATE_DB=data/twin.db \
+  uv run uvicorn twin.api:app
+curl -X POST localhost:8000/twin/identify -H 'Content-Type: application/json' \
+  -d '{"session_id": "default", "seed": 44257}' --max-time 3100
 ```
 
 `seed` (1–65535, default `0xACE1`) é a semente da PRBS; `session_id` tem de
@@ -102,7 +104,8 @@ traz `trial_id`, a janela no relógio simulado da planta (`t_start_s`,
 parâmetro), `rms_k` e `condition_jtj`.
 
 **A chamada dura o ensaio inteiro:** 147.600 s simulados, ~41 min de relógio a
-60×, mais a drenagem das últimas amostras e ~25 s de ajuste. O prazo total é
+60×, mais a drenagem das últimas amostras e 20–35 s de ajuste (mais longo com
+τ_o alto). O prazo total é
 `TWIN_IDENTIFY_DEADLINE_S` (3000 s por default); cliente e proxy na frente da
 rota precisam de timeout maior. O `/twin/step` continua sendo atendido durante
 a espera, e o ajuste roda num processo separado para não disputar o
@@ -117,6 +120,7 @@ gravado na tabela `trials` do SQLite antes da resposta:
 | 409 | `session_mismatch` | a planta posta em outra sessão; nada é iniciado |
 | 409 | `plant_busy` | a planta roda outro ensaio |
 | 409 | `trial_cancelled`, `trial_rejected`, `trial_lost` | cancelado no painel, recusado pela planta, ou a planta reiniciou |
+| 409 | `window_in_the_past` | o twin já tem a sessão além do início do ensaio: a planta reiniciou na mesma sessão (#71) e a janela seria da execução anterior; use outro `session_id` |
 | 422 | `incomplete_window` | falta amostra ou metadado `I_load_before` na janela — bit perdido não é interpolado (#67) |
 | 422 | `insufficient_excitation` | `cond(JᵀJ) ≥ 1e8` |
 | 422 | `invalid_fit` | ótimo na fronteira de busca ou TRF sem convergência |

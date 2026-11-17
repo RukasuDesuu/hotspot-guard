@@ -40,6 +40,7 @@ from twin.storage import (
     Sample,
     StoreBusy,
     TrialConflict,
+    TwinState,
     TwinStore,
 )
 
@@ -61,7 +62,7 @@ MAX_SEED = 0xFFFF
 
 # The trial is 147 600 s simulated, 2460 s of wall clock at 60x; the rest of
 # the budget covers the wait for the next 60 s boundary, draining the last
-# samples and a ~25 s fit of the 2461-sample window.
+# samples and a 20-35 s fit of the 2461-sample window (longer at high tau_o).
 DEFAULT_DEADLINE_S = 3000.0
 DEFAULT_POLL_S = 5.0
 # A trial row whose heartbeat is older than this has lost its orchestrator (a
@@ -634,10 +635,18 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
     trial_id = run.trial_id
     status = await run.plant_call(run.plant.status)
     _check_session(run, status)
+    # Where the twin's history for this session ends before the trial exists.
+    # The plant only moves forward, so a trial it starts lies after this; one
+    # that does not is a plant that restarted under the same session (#71),
+    # and the steps already logged on [t_start, t_end] belong to its previous
+    # run — possibly a complete window of an older trial that would be fitted
+    # and reported under this request's trial_id and seed.
+    before = await asyncio.to_thread(run.store.load, run.session_id)
     status = await _start(run, trial_id)
     await run.heartbeat(status="running")
 
     first_running: tuple[float, float] | None = None
+    bounds: tuple[float | None, float | None] = (None, None)
     while True:
         _check_session(run, status)
         if status.trial_id != trial_id:
@@ -649,6 +658,8 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
                 " it rebooted or another client took it over",
             )
         if status.state == "done":
+            # A plant that finished between two polls never showed "running".
+            _check_not_in_the_past(run, before, status)
             break
         if status.state in ("cancelled", "rejected"):
             run.started_on_plant = False
@@ -657,10 +668,17 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
                 f"trial_{status.state}",
                 f"the plant {status.state} trial {trial_id} at t={status.t_s:g} s",
             )
+        _check_not_in_the_past(run, before, status)
         if status.state == "running" and first_running is None:
             first_running = (run.monotonic(), status.t_s)
         _check_progress(run, first_running, status)
-        await run.heartbeat(t_start_s=status.t_start_s, t_end_s=status.t_end_s)
+        if (status.t_start_s, status.t_end_s) != bounds:
+            # A change of record, written with retries; otherwise a plain beat
+            # that a busy store may skip.
+            bounds = (status.t_start_s, status.t_end_s)
+            await run.heartbeat(t_start_s=bounds[0], t_end_s=bounds[1])
+        else:
+            await run.heartbeat()
         await run.wait(f"trial {trial_id} ran on the plant ({status.state}, t={status.t_s:g} s)")
         status = await _poll_status(run, trial_id)
     # Done on the plant: nothing left to cancel, whatever happens next.
@@ -710,19 +728,29 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
     finally:
         task.cancel()
 
-    await run.heartbeat(
-        status="succeeded",
-        tau_o_s=result.params.tau_o_s,
-        tau_w_s=result.params.tau_w_s,
-        dtheta_or_k=result.params.dtheta_or_k,
-        dtheta_hr_k=result.params.dtheta_hr_k,
-        ci95_tau_o_s=float(result.ci95_half_width[0]),
-        ci95_tau_w_s=float(result.ci95_half_width[1]),
-        ci95_dtheta_or_k=float(result.ci95_half_width[2]),
-        ci95_dtheta_hr_k=float(result.ci95_half_width[3]),
-        rms_k=result.rms_k,
-        condition_jtj=result.condition_number,
-    )
+    record = {
+        "tau_o_s": result.params.tau_o_s,
+        "tau_w_s": result.params.tau_w_s,
+        "dtheta_or_k": result.params.dtheta_or_k,
+        "dtheta_hr_k": result.params.dtheta_hr_k,
+        "ci95_tau_o_s": float(result.ci95_half_width[0]),
+        "ci95_tau_w_s": float(result.ci95_half_width[1]),
+        "ci95_dtheta_or_k": float(result.ci95_half_width[2]),
+        "ci95_dtheta_hr_k": float(result.ci95_half_width[3]),
+        "rms_k": result.rms_k,
+        "condition_jtj": result.condition_number,
+    }
+    try:
+        await run.heartbeat(status="succeeded", **record)
+    except StoreBusy:
+        # Another process held the file through every retry. The fit is
+        # valid and cost a 41 min trial: answer it, and leave the parameters
+        # in the log, rather than turn a success into a 500 and a row that
+        # says it failed. The row stays 'fitting' and its lease expires.
+        log.error(
+            "fitted trial could not be recorded; the store stayed busy",
+            extra=run.context(**record),
+        )
     return IdentificationOutcome(
         trial_id=trial_id,
         session_id=run.session_id,
@@ -732,6 +760,17 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
         n_samples=len(samples),
         result=result,
     )
+
+
+def _check_not_in_the_past(run: _Run, before: TwinState | None, status: PlantStatus) -> None:
+    if before is not None and status.t_start_s is not None and before.t >= status.t_start_s:
+        run.fail(
+            409,
+            "window_in_the_past",
+            f"the twin already holds session {run.session_id!r} up to t={before.t:g} s,"
+            f" at or past the trial's start t={status.t_start_s:g} s: the plant"
+            " restarted under the same session (#71); use a new session_id",
+        )
 
 
 def _check_session(run: _Run, status: PlantStatus) -> None:

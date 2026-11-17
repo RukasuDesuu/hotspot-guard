@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import numpy as np
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import twin.api
@@ -983,3 +984,76 @@ def test_trial_ids_start_from_the_wall_clock(fresh_twin_store: TwinStore) -> Non
 def test_a_window_too_short_to_fit_is_incomplete() -> None:
     with pytest.raises(IncompleteWindow, match="too short"):
         window_from_samples(_samples(3), 600.0, 720.0)
+
+
+# --- PR #81 review ------------------------------------------------------------
+
+
+def test_a_plant_restarted_under_the_session_cannot_fit_the_old_runs_window(
+    fresh_twin_store: TwinStore,
+) -> None:
+    # The previous run left the twin's history at t=200 000 s; the rebooted
+    # plant starts over at t=0 and every sample it posts is refused (#71).
+    _post_step(
+        {
+            "t": 200_000.0,
+            "I_load": DAILY_K,
+            "theta_amb": 25.0,
+            "theta_oil_meas": 60.0,
+            "theta_hs_meas": 70.0,
+        }
+    )
+
+    def refused(body: dict[str, Any]) -> None:
+        with pytest.raises(HTTPException):
+            _post_step(body)
+
+    fake = FakePlant(post=refused, ticks_per_status=400)
+    with pytest.raises(IdentifyError) as excinfo:
+        _run(fresh_twin_store, fake)
+    assert (excinfo.value.status_code, excinfo.value.code) == (409, "window_in_the_past")
+    assert fake.calls[-1] == ("cancel", excinfo.value.trial_id)
+
+
+def test_a_busy_store_at_the_end_still_returns_the_fit(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = fresh_twin_store.update_trial
+
+    def busy_on_success(trial_id: int, **values: Any) -> None:
+        if values.get("status") == "succeeded":
+            raise StoreBusy("another process writes")
+        original(trial_id, **values)
+
+    monkeypatch.setattr(fresh_twin_store, "update_trial", busy_on_success)
+    outcome = _run(fresh_twin_store, FakePlant(ticks_per_status=400))
+    assert outcome.result.condition_number < 1e8
+    record = fresh_twin_store.load_trial(outcome.trial_id)
+    assert record is not None and record.status == "fitting"
+
+
+def test_trial_bounds_are_written_once_not_every_poll(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = fresh_twin_store.update_trial
+    writes: list[dict[str, Any]] = []
+
+    def recording(trial_id: int, **values: Any) -> None:
+        writes.append(values)
+        original(trial_id, **values)
+
+    monkeypatch.setattr(fresh_twin_store, "update_trial", recording)
+    _run(fresh_twin_store, FakePlant(ticks_per_status=20))
+    with_bounds = [w for w in writes if "t_start_s" in w and "status" not in w]
+    # pending (no bounds yet) -> running: two distinct pairs at most.
+    assert 1 <= len(with_bounds) <= 2
+    assert len(writes) > 10
+
+
+def test_openapi_422_admits_both_bodies() -> None:
+    schema = twin.api.app.openapi()["paths"]["/twin/identify"]["post"]["responses"]["422"]
+    refs = {s["$ref"] for s in schema["content"]["application/json"]["schema"]["anyOf"]}
+    assert refs == {
+        "#/components/schemas/IdentifyErrorBody",
+        "#/components/schemas/ValidationErrorBody",
+    }

@@ -439,17 +439,30 @@ def _interval(value: float, half_width: float) -> tuple[float, float]:
     return (value - half_width, value + half_width)
 
 
+class ValidationErrorBody(BaseModel):
+    """What validation_error_handler sends: Pydantic's error list, `input` kept when JSON-safe."""
+
+    detail: list[dict[str, Any]]
+
+
 _IDENTIFY_ERRORS: dict[int | str, dict[str, Any]] = {
     code: {"model": IdentifyErrorBody, "description": description}
     for code, description in {
         409: "trial_in_progress, session_mismatch, plant_busy, trial_cancelled,"
-        " trial_rejected or trial_lost",
-        422: "request validation (detail is a list), incomplete_window,"
-        " insufficient_excitation or invalid_fit",
+        " trial_rejected, trial_lost or window_in_the_past",
         502: "plant_unreachable or plant_protocol",
         503: "plant_not_configured, store_busy or fit_worker_failed",
         504: "deadline_exceeded",
     }.items()
+}
+# Two shapes share 422, and a client generated from the schema must see both:
+# a request the validator refused (detail is a list) and a window the fit
+# refused (incomplete_window, insufficient_excitation, invalid_fit; detail is
+# an object).
+_IDENTIFY_ERRORS[422] = {
+    "model": IdentifyErrorBody | ValidationErrorBody,
+    "description": "request validation (detail is a list), or incomplete_window,"
+    " insufficient_excitation or invalid_fit (detail is an object)",
 }
 
 
