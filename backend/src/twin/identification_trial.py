@@ -473,6 +473,10 @@ async def run_identification(
             )
             await _cancel_and_settle(run, stale.trial_id)
         outcome = await _orchestrate(run, fit_runner)
+    except StoreBusy as e:
+        await _abort(run, "failed", "store_busy", str(e))
+        log.warning("identification store stayed busy", extra=run.context(reason="store_busy"))
+        raise IdentifyError(503, "store_busy", f"{e}; retry", run.trial_id) from None
     except IdentifyError as e:
         await _abort(run, "failed", e.code, e.message)
         log.warning("identification trial refused", extra=run.context(reason=e.code))
@@ -675,8 +679,8 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
         if (status.t_start_s, status.t_end_s) != bounds:
             # A change of record, written with retries; otherwise a plain beat
             # that a busy store may skip.
+            await run.heartbeat(t_start_s=status.t_start_s, t_end_s=status.t_end_s)
             bounds = (status.t_start_s, status.t_end_s)
-            await run.heartbeat(t_start_s=bounds[0], t_end_s=bounds[1])
         else:
             await run.heartbeat()
         await run.wait(f"trial {trial_id} ran on the plant ({status.state}, t={status.t_s:g} s)")
@@ -769,7 +773,8 @@ def _check_not_in_the_past(run: _Run, before: TwinState | None, status: PlantSta
             "window_in_the_past",
             f"the twin already holds session {run.session_id!r} up to t={before.t:g} s,"
             f" at or past the trial's start t={status.t_start_s:g} s: the plant"
-            " restarted under the same session (#71); use a new session_id",
+            " restarted under the same session (#71); rebuild the firmware with a new"
+            " TWIN_SESSION_ID and request that session_id",
         )
 
 

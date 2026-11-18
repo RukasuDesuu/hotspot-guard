@@ -19,8 +19,10 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `{session_id, seed}` (seed 1–65535); o destino da planta é
   `TWIN_PLANT_URL`, nunca o request. Recusas estruturadas
   `{"detail": {"code", "message", "trial_id"}}`: 409 (conflito de ensaio ou
-  de sessão), 422 (janela incompleta, excitação insuficiente, ajuste
-  inválido), 502 (planta inacessível), 503 (sem `TWIN_PLANT_URL`) e 504
+  de sessão ou janela de execução anterior, `window_in_the_past`),
+  422 (janela incompleta, excitação insuficiente, ajuste inválido),
+  502 (planta inacessível), 503 (`plant_not_configured`, `store_busy` ou
+  `fit_worker_failed`) e 504
   (prazo de `TWIN_IDENTIFY_DEADLINE_S`, 3000 s por default), todas no OpenAPI.
   Cada execução é uma linha da nova tabela `trials`, com um ensaio ativo por
   sessão garantido por índice único entre processos e heartbeat para retomar

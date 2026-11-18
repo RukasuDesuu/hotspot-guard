@@ -1032,6 +1032,33 @@ def test_a_busy_store_at_the_end_still_returns_the_fit(
     assert record is not None and record.status == "fitting"
 
 
+@pytest.mark.parametrize("write", ["running", "bounds", "collecting", "fitting"])
+def test_a_busy_store_during_the_trial_is_503(
+    plant: FakePlant,
+    fresh_twin_store: TwinStore,
+    monkeypatch: pytest.MonkeyPatch,
+    write: str,
+) -> None:
+    original = fresh_twin_store.update_trial
+
+    def busy_on_transition(trial_id: int, **values: Any) -> None:
+        if values.get("status") == write or (
+            write == "bounds" and "t_start_s" in values and "status" not in values
+        ):
+            raise StoreBusy("another process writes")
+        original(trial_id, **values)
+
+    monkeypatch.setattr(fresh_twin_store, "update_trial", busy_on_transition)
+    response = identify()
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["code"] == "store_busy"
+    record = fresh_twin_store.load_trial(detail["trial_id"])
+    assert record is not None and record.status == "failed" and record.reason == "store_busy"
+    if write in ("running", "bounds"):
+        assert plant.calls[-1] == ("cancel", detail["trial_id"])
+
+
 def test_trial_bounds_are_written_once_not_every_poll(
     fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -120,7 +120,7 @@ gravado na tabela `trials` do SQLite antes da resposta:
 | 409 | `session_mismatch` | a planta posta em outra sessão; nada é iniciado |
 | 409 | `plant_busy` | a planta roda outro ensaio |
 | 409 | `trial_cancelled`, `trial_rejected`, `trial_lost` | cancelado no painel, recusado pela planta, ou a planta reiniciou |
-| 409 | `window_in_the_past` | o twin já tem a sessão além do início do ensaio: a planta reiniciou na mesma sessão (#71) e a janela seria da execução anterior; use outro `session_id` |
+| 409 | `window_in_the_past` | o twin já tem a sessão além do início do ensaio: a planta reiniciou na mesma sessão (#71) e a janela seria da execução anterior; recompile o firmware com outro `TWIN_SESSION_ID` e informe essa sessão no request |
 | 422 | `incomplete_window` | falta amostra ou metadado `I_load_before` na janela — bit perdido não é interpolado (#67) |
 | 422 | `insufficient_excitation` | `cond(JᵀJ) ≥ 1e8` |
 | 422 | `invalid_fit` | ótimo na fronteira de busca ou TRF sem convergência |
