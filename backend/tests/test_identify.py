@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from plant_mirror import identification_plant_run
 from twin.identify import (
     MAX_CONDITION_NUMBER,
     THERMAL_LOWER,
@@ -360,6 +361,20 @@ def test_identification_trial_is_well_conditioned() -> None:
         np.linalg.cond(trial.jacobian.T @ trial.jacobian)
     )
     assert trial.condition_number < MAX_CONDITION_NUMBER
+
+
+def test_full_firmware_trial_identifies_a_slow_oil_response() -> None:
+    tau_o_s = 21_000.0
+    run = identification_plant_run(tau_o_s)
+    np.testing.assert_array_equal(run.t_s, np.arange(0.0, 147_601.0, 60.0))
+    oil_k, hs_k = run.measure(seed=0)
+    result = fit(
+        IdentificationWindow(
+            run.t_s, run.k_load, np.full_like(run.t_s, run.theta_amb_k), oil_k, hs_k
+        )
+    )
+    assert result.condition_number < MAX_CONDITION_NUMBER
+    assert result.params.tau_o_s == pytest.approx(tau_o_s, rel=0.02)
 
 
 @pytest.mark.parametrize(

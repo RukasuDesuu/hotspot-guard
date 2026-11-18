@@ -138,6 +138,13 @@ Cada tarefa tem: entrada (o que precisa existir antes), saída (o que produz), D
 | 3.6   | Critério de aceitação (±10 % vs placa) + estado do twin      | 1  | Twin marca-se como `qualified` ou `rejected`     |
 | 3.7   | Teste: planta com params off-nominal → recuperar dentro IC   | 3  | 20 seeds, taxa de recuperação ≥ 95 %             |
 
+O teste 3.7 usa a janela completa do sinal embarcado (dois patamares
+seguidos de 6 h de PRBS, conforme a spec §7). O protocolo off-nominal da
+[issue #22](https://github.com/RukasuDesuu/hotspot-guard/issues/22) fixa
+τ_o em 9.720 s e varia as sementes do ruído. O caso de τ_o = 21.000 s
+da [issue #80](https://github.com/RukasuDesuu/hotspot-guard/issues/80)
+verifica separadamente o condicionamento para uma resposta lenta do óleo.
+
 **Gate 3 → 4:**
 - Planta sintética com params conhecidos: recuperação dentro de IC 95 % em ≥ 95 % das runs.
 - Condicionamento de `J^T J` < 10⁸ (senão o ensaio precisa mais excitação).
