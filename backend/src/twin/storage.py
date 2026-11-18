@@ -186,12 +186,86 @@ CREATE TABLE IF NOT EXISTS steps (
 );
 """
 
+# One row per POST /twin/identify (tarefa 3.5). AUTOINCREMENT, not the plain
+# rowid: the id is the trial_id the plant is told, and a recycled id would let
+# the plant take a new request for a retry of a trial that already finished.
+# begin_trial also floors new ids at the wall clock (see there).
+_TRIALS_DDL = """
+CREATE TABLE IF NOT EXISTS trials (
+    trial_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    seed INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT,
+    detail TEXT,
+    t_start_s REAL,
+    t_end_s REAL,
+    n_samples INTEGER,
+    tau_o_s REAL, tau_w_s REAL, dtheta_or_k REAL, dtheta_hr_k REAL,
+    ci95_tau_o_s REAL, ci95_tau_w_s REAL, ci95_dtheta_or_k REAL, ci95_dtheta_hr_k REAL,
+    rms_k REAL,
+    condition_jtj REAL,
+    created_ns INTEGER NOT NULL,
+    heartbeat_ns INTEGER NOT NULL
+);
+-- The exclusion has to hold across processes sharing the file, which no
+-- in-process lock can see: this index is what refuses a second active trial.
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_trial_per_session
+    ON trials (session_id) WHERE status IN ('starting', 'running', 'collecting', 'fitting');
+"""
+
 _DDL = f"""
 CREATE TABLE IF NOT EXISTS twin_state (
     session_id TEXT PRIMARY KEY, {_real_columns(_STATE_COLUMNS)}
 );
 {_STEPS_DDL}
+{_TRIALS_DDL}
 """
+
+ACTIVE_TRIAL_STATUSES = ("starting", "running", "collecting", "fitting")
+FINAL_TRIAL_STATUSES = ("succeeded", "failed", "interrupted")
+_TRIAL_STATUSES = frozenset(ACTIVE_TRIAL_STATUSES + FINAL_TRIAL_STATUSES)
+
+
+@dataclass(frozen=True, slots=True)
+class TrialRecord:
+    """One identification run as persisted; result columns stay None until it succeeds."""
+
+    trial_id: int
+    session_id: str
+    seed: int
+    status: str
+    reason: str | None
+    detail: str | None
+    t_start_s: float | None
+    t_end_s: float | None
+    n_samples: int | None
+    tau_o_s: float | None
+    tau_w_s: float | None
+    dtheta_or_k: float | None
+    dtheta_hr_k: float | None
+    ci95_tau_o_s: float | None
+    ci95_tau_w_s: float | None
+    ci95_dtheta_or_k: float | None
+    ci95_dtheta_hr_k: float | None
+    rms_k: float | None
+    condition_jtj: float | None
+    created_ns: int
+    heartbeat_ns: int
+
+
+_TRIAL_COLUMNS = [f.name for f in fields(TrialRecord)]
+# What update_trial may write: the identity columns and created_ns never change.
+_TRIAL_UPDATABLE = frozenset(_TRIAL_COLUMNS) - {"trial_id", "session_id", "seed", "created_ns"}
+TrialValue = str | int | float | None
+
+
+class TrialConflict(Exception):
+    """The session already has an active trial whose orchestrator is still alive."""
+
+    def __init__(self, trial_id: int) -> None:
+        super().__init__(f"trial {trial_id} is still active")
+        self.trial_id = trial_id
 
 
 # sqlite3's name for a database that lives only as long as the connection.
@@ -308,15 +382,7 @@ class TwinStore:
             # lock before the read, so no other connection can commit between
             # the check and the writes; sqlite3's implicit BEGIN would come
             # only at the first INSERT, after the check.
-            try:
-                self._conn.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError as e:
-                # In WAL this BEGIN is the only statement here that waits on
-                # another connection: once it holds the lock, nothing else does.
-                # The low byte is the primary code; extended BUSY_* codes count too.
-                if e.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY:
-                    raise StoreBusy(f"session {session_id!r}: write lock busy") from e
-                raise
+            self._begin_immediate(session_id)
             row = self._conn.execute(
                 "SELECT t FROM twin_state WHERE session_id = ?", (session_id,)
             ).fetchone()
@@ -349,6 +415,109 @@ class TwinStore:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM twin_state WHERE session_id = ?", (session_id,))
             self._conn.execute("DELETE FROM steps WHERE session_id = ?", (session_id,))
+
+    def steps_between(self, session_id: str, t_first: float, t_last: float) -> list[Sample]:
+        """Logged samples with ``t_first <= t <= t_last``, ordered by ``t``.
+
+        Under the store's lock, unlike ``dump_parquet``: the in-memory store has
+        no file for a second connection, and a trial window is ~2500 rows read
+        off the primary-key index in milliseconds, far under the 500 ms a
+        concurrent /twin/step may wait.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {', '.join(_SAMPLE_COLUMNS)} FROM steps"
+                " WHERE session_id = ? AND t >= ? AND t <= ? ORDER BY t",
+                (session_id, t_first, t_last),
+            ).fetchall()
+        return [Sample(*row) for row in rows]
+
+    def begin_trial(
+        self, session_id: str, seed: int, now_ns: int, lease_ns: int
+    ) -> tuple[int, TrialRecord | None]:
+        """Register a new active trial; return its id and the stale one it replaced.
+
+        An active trial whose heartbeat is older than ``lease_ns`` belongs to an
+        orchestrator that died (a backend restart mid-trial): it is marked
+        ``interrupted`` and handed back so the caller can cancel it on the
+        plant. A live one raises ``TrialConflict``. The check and the insert
+        share one IMMEDIATE transaction, so two processes cannot both find the
+        session free.
+        """
+        with self._lock, self._conn:
+            self._begin_immediate(session_id)
+            row = self._conn.execute(
+                f"SELECT {', '.join(_TRIAL_COLUMNS)} FROM trials WHERE session_id = ?"
+                f" AND status IN ({', '.join('?' * len(ACTIVE_TRIAL_STATUSES))})",
+                (session_id, *ACTIVE_TRIAL_STATUSES),
+            ).fetchone()
+            stale = None if row is None else TrialRecord(*row)
+            if stale is not None:
+                if now_ns - stale.heartbeat_ns < lease_ns:
+                    raise TrialConflict(stale.trial_id)
+                self._conn.execute(
+                    "UPDATE trials SET status = 'interrupted', reason = 'orchestrator_lost',"
+                    " detail = ?, heartbeat_ns = ? WHERE trial_id = ?",
+                    (
+                        f"no heartbeat since {stale.heartbeat_ns} ns; replaced by a new request",
+                        now_ns,
+                        stale.trial_id,
+                    ),
+                )
+            # Ids start from the wall clock in seconds, not at 1: an in-memory
+            # store (or a fresh file) after a restart must not hand out an id
+            # the plant may still be running, which it would take for a retry.
+            # Still a uint32 for the firmware until 2106.
+            (last,) = self._conn.execute("SELECT COALESCE(MAX(trial_id), 0) FROM trials").fetchone()
+            cur = self._conn.execute(
+                "INSERT INTO trials"
+                " (trial_id, session_id, seed, status, created_ns, heartbeat_ns)"
+                " VALUES (?, ?, ?, 'starting', ?, ?)",
+                (max(int(last) + 1, now_ns // 1_000_000_000), session_id, seed, now_ns, now_ns),
+            )
+            trial_id = cur.lastrowid
+        if trial_id is None:  # pragma: no cover - sqlite3 always sets it after INSERT
+            raise RuntimeError("SQLite returned no id for the new trial")
+        return trial_id, stale
+
+    def update_trial(self, trial_id: int, **values: TrialValue) -> None:
+        """Overwrite the given columns of a trial row (status, times, results)."""
+        unknown = set(values) - _TRIAL_UPDATABLE
+        if unknown:
+            raise ValueError(f"not updatable trial columns: {sorted(unknown)}")
+        if "status" in values and values["status"] not in _TRIAL_STATUSES:
+            raise ValueError(f"unknown trial status {values['status']!r}")
+        if not values:
+            return
+        assignments = ", ".join(f"{name} = ?" for name in values)
+        with self._lock, self._conn:
+            # Explicit, so a writer in another process surfaces as StoreBusy
+            # (which the orchestrator handles) instead of a bare
+            # OperationalError at the UPDATE.
+            self._begin_immediate(f"trial {trial_id}")
+            cur = self._conn.execute(
+                f"UPDATE trials SET {assignments} WHERE trial_id = ?", (*values.values(), trial_id)
+            )
+        if cur.rowcount != 1:
+            raise KeyError(f"trial {trial_id} does not exist")
+
+    def load_trial(self, trial_id: int) -> TrialRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {', '.join(_TRIAL_COLUMNS)} FROM trials WHERE trial_id = ?", (trial_id,)
+            ).fetchone()
+        return None if row is None else TrialRecord(*row)
+
+    def _begin_immediate(self, session_id: str) -> None:
+        # In WAL this BEGIN is the only statement of a write transaction that
+        # waits on another connection: once it holds the lock, nothing else
+        # does. The low byte is the primary code; extended BUSY_* codes count.
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as e:
+            if e.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY:
+                raise StoreBusy(f"session {session_id!r}: write lock busy") from e
+            raise
 
     def step_count(self, session_id: str) -> int:
         with self._lock:

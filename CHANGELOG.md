@@ -11,6 +11,29 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **API 0.8.0 — `POST /twin/identify` (#20).** Uma chamada dispara o ensaio
+  degrau + PRBS no ESP32, espera a planta concluí-lo e a última amostra chegar
+  pelo `/twin/step`, lê a janela do SQLite pelo `t` simulado que a planta
+  informou e devolve `params`, `confidence_95`, `rms_k`, `condition_jtj`,
+  `trial_id`, `t_start_s`, `t_end_s` e `n_samples`. Request estrito
+  `{session_id, seed}` (seed 1–65535); o destino da planta é
+  `TWIN_PLANT_URL`, nunca o request. Recusas estruturadas
+  `{"detail": {"code", "message", "trial_id"}}`: 409 (conflito de ensaio ou
+  de sessão ou janela de execução anterior, `window_in_the_past`),
+  422 (janela incompleta, excitação insuficiente, ajuste inválido),
+  502 (planta inacessível), 503 (`plant_not_configured`, `store_busy` ou
+  `fit_worker_failed`) e 504
+  (prazo de `TWIN_IDENTIFY_DEADLINE_S`, 3000 s por default), todas no OpenAPI.
+  Cada execução é uma linha da nova tabela `trials`, com um ensaio ativo por
+  sessão garantido por índice único entre processos e heartbeat para retomar
+  após reinício do backend. O ajuste roda num processo separado. Os
+  parâmetros são registrados, não ativados: `/twin/step` e `/twin/state`
+  seguem na placa até a aceitação da #21.
+- Firmware: rotas `GET /trial`, `POST /trial/start` e `POST /trial/cancel` no
+  painel (`trial_control`), aplicadas pelo loop da planta na fronteira de
+  60 s antes da amostra; pedido repetido não reinicia o ensaio. Toda amostra
+  passa a levar `session_id` (`TWIN_SESSION_ID`, default `"default"`), e o
+  teto do corpo do request sobe para 320 bytes.
 - **Identificação (#19):** `FitResult` passa a trazer a covariância dos quatro
   parâmetros térmicos, marginalizando os estados iniciais (`s² (JᵀJ)⁻¹` com
   `2*N - 6` graus de liberdade), a meia-largura do IC 95 % e `cond(JᵀJ)` das

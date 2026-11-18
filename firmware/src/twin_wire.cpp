@@ -10,10 +10,10 @@ constexpr double kZeroCelsiusK = 273.15;
 
 // Capacidades fixas dos documentos ArduinoJson. StaticJsonDocument vive na
 // pilha de quem chama, sem heap: a DoD da issue #4 proíbe alocação em runtime.
-// 6 membros no request (I_load_before opcional); 9 na resposta. Como o corpo chega como const
+// 7 membros no request (I_load_before opcional); 9 na resposta. Como o corpo chega como const
 // char*, o parser duplica no pool toda string, chaves inclusive (~130 bytes só delas); 256 bytes
 // cobrem chaves, `alarm` e `fault_hypothesis` com folga.
-constexpr size_t kRequestDocCapacity = JSON_OBJECT_SIZE(6);
+constexpr size_t kRequestDocCapacity = JSON_OBJECT_SIZE(7);
 constexpr size_t kReplyDocCapacity = JSON_OBJECT_SIZE(9) + 256;
 
 double ToCelsius(double kelvin) { return kelvin - kZeroCelsiusK; }
@@ -57,6 +57,7 @@ size_t twin_wire_encode(const TwinSample& s, char* out, size_t out_len) {
   if (s.has_load_before) {
     doc["I_load_before"] = s.k_load_before;
   }
+  doc["session_id"] = kTwinSessionId;  // Ponteiro para a constante: sem cópia no pool
   if (doc.overflowed() || measureJson(doc) >= out_len) {
     return 0;
   }

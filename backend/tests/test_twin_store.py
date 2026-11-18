@@ -270,3 +270,77 @@ def test_env_selects_file_or_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     with twin_store_from_env() as store:
         _commit(store, "plant-a", 1)
     assert path.exists()
+
+
+# --- identification trials (tarefa 3.5) ---------------------------------------
+
+LEASE_NS = 60_000_000_000
+
+
+def test_steps_between_returns_the_closed_window_in_order(tmp_path: Path) -> None:
+    with TwinStore(tmp_path / "twin.db") as store:
+        for k in range(1, 6):
+            _commit(store, "plant-a", k)
+        _commit(store, "plant-b", 3)
+        window = store.steps_between("plant-a", 120.0, 240.0)
+    assert [s.t for s in window] == [120.0, 180.0, 240.0]
+    assert window[0] == _step(2)[0]
+
+
+def test_one_active_trial_per_session_across_processes(tmp_path: Path) -> None:
+    path = tmp_path / "twin.db"
+    # Two stores on one file stand for two backend processes.
+    with TwinStore(path) as first, TwinStore(path) as second:
+        trial_id, stale = first.begin_trial("plant-a", 7, 1_000, LEASE_NS)
+        assert stale is None
+        with pytest.raises(twin.storage.TrialConflict) as excinfo:
+            second.begin_trial("plant-a", 9, 2_000, LEASE_NS)
+        assert excinfo.value.trial_id == trial_id
+        # Another session is independent.
+        other, _ = second.begin_trial("plant-b", 9, 2_000, LEASE_NS)
+        assert other != trial_id
+        # A finished trial frees the session.
+        first.update_trial(trial_id, status="failed", reason="plant_busy")
+        third, stale = second.begin_trial("plant-a", 9, 3_000, LEASE_NS)
+        assert third > other and stale is None
+
+
+def test_a_trial_without_heartbeat_is_taken_over(tmp_path: Path) -> None:
+    with TwinStore(tmp_path / "twin.db") as store:
+        old, _ = store.begin_trial("plant-a", 7, 0, LEASE_NS)
+        store.update_trial(old, heartbeat_ns=10)
+        with pytest.raises(twin.storage.TrialConflict):
+            store.begin_trial("plant-a", 7, LEASE_NS, LEASE_NS)
+        new, stale = store.begin_trial("plant-a", 7, LEASE_NS + 10, LEASE_NS)
+        assert stale is not None and stale.trial_id == old
+        record = store.load_trial(old)
+        assert record is not None
+        assert (record.status, record.reason) == ("interrupted", "orchestrator_lost")
+        current = store.load_trial(new)
+        assert current is not None and current.status == "starting"
+
+
+def test_update_trial_refuses_unknown_columns_statuses_and_ids(tmp_path: Path) -> None:
+    with TwinStore(tmp_path / "twin.db") as store:
+        trial_id, _ = store.begin_trial("plant-a", 7, 0, LEASE_NS)
+        with pytest.raises(ValueError, match="session_id"):
+            store.update_trial(trial_id, session_id="plant-b")
+        with pytest.raises(ValueError, match="status"):
+            store.update_trial(trial_id, status="almost")
+        with pytest.raises(KeyError):
+            store.update_trial(trial_id + 1, status="failed")
+        store.update_trial(trial_id)  # nothing to write is not an error
+        store.update_trial(trial_id, status="succeeded", tau_o_s=9100.0, condition_jtj=3e6)
+        record = store.load_trial(trial_id)
+    assert record is not None
+    assert (record.status, record.tau_o_s, record.condition_jtj) == ("succeeded", 9100.0, 3e6)
+    assert record.session_id == "plant-a" and record.seed == 7
+
+
+def test_begin_trial_reports_a_busy_writer(tmp_path: Path) -> None:
+    path = tmp_path / "twin.db"
+    with TwinStore(path) as store, closing(sqlite3.connect(path)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(StoreBusy):
+            store.begin_trial("plant-a", 7, 0, LEASE_NS)
+        other.rollback()

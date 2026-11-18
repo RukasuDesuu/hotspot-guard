@@ -3,7 +3,7 @@ import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request, status
@@ -12,7 +12,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from twin import life, model
+from twin import identification_trial, life, model
+from twin.identification_trial import IdentifyError
 from twin.instrumentation import configure_logging, install_instrumentation
 from twin.storage import (
     Sample,
@@ -29,6 +30,11 @@ configure_logging()
 sample_log: SampleLog | None = sample_log_from_env()
 # Module-level for the same reason; in memory unless TWIN_STATE_DB is set.
 store = twin_store_from_env()
+# The ESP32's trial routes; None unless TWIN_PLANT_URL is set, and then
+# POST /twin/identify answers 503. Tests swap all three.
+plant_link: identification_trial.PlantLink | None = identification_trial.plant_link_from_env()
+identify_settings = identification_trial.settings_from_env()
+fit_runner: identification_trial.FitRunner = identification_trial.fit_in_process
 
 ZERO_CELSIUS_K = 273.15
 
@@ -41,6 +47,7 @@ SESSION_ID_MAX_LEN = 64
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
+    identification_trial.shutdown_executor()
     # The last partial batch (< flush_every rows) would otherwise be lost on a
     # clean shutdown, and the Gate run ends with exactly such a batch.
     if sample_log is not None:
@@ -57,7 +64,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # 0.6.0 makes `life_consumed_h` a real integral of the aging law instead of
 # the constant 0.0 clients saw until now.
 # 0.7.0 accepts pre-boundary load metadata for the identification trial.
-app = FastAPI(title="Twin Trafo Backend", version="0.7.0", lifespan=_lifespan)
+# 0.8.0 adds POST /twin/identify.
+app = FastAPI(title="Twin Trafo Backend", version="0.8.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -375,4 +383,132 @@ def twin_state(
         params=model.NOMINAL,
         confidence_95=Confidence95(tau_o_s=None, tau_w_s=None, dtheta_or_k=None, dtheta_hr_k=None),
         life_consumed_h=0.0 if state is None else state.life_consumed_s / 3600.0,
+    )
+
+
+class IdentifyRequest(BaseModel):
+    """Run the identification trial on the plant posting to ``session_id`` and fit it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    session_id: str = Field(
+        default=DEFAULT_SESSION,
+        min_length=1,
+        max_length=SESSION_ID_MAX_LEN,
+        description="Session the plant posts its samples to (firmware TWIN_SESSION_ID)",
+    )
+    seed: int = Field(
+        default=identification_trial.DEFAULT_SEED,
+        ge=1,
+        le=identification_trial.MAX_SEED,
+        description="Seed of the plant's 16-bit PRBS LFSR; zero is its lock-up state",
+    )
+
+
+class IdentifyResponse(BaseModel):
+    """Fitted thermal parameters of one trial window (spec §7).
+
+    The parameters are reported, not activated: the twin keeps stepping with
+    nameplate until the ±10 % acceptance of tarefa 3.6 decides whether this
+    set may replace it.
+    """
+
+    session_id: str
+    trial_id: int
+    seed: int
+    t_start_s: float = Field(description="Plant time of the trial's first sample [s]")
+    t_end_s: float = Field(description="Plant time of the trial's last sample [s]")
+    n_samples: int
+    params: model.TwinParams
+    confidence_95: Confidence95
+    rms_k: float = Field(description="RMS of the oil and hot-spot residuals together [K]")
+    condition_jtj: float = Field(description="cond(J^T J) over the six fitted columns, in SI")
+
+
+class IdentifyErrorDetail(BaseModel):
+    code: str
+    message: str
+    trial_id: int | None
+
+
+class IdentifyErrorBody(BaseModel):
+    detail: IdentifyErrorDetail
+
+
+def _interval(value: float, half_width: float) -> tuple[float, float]:
+    return (value - half_width, value + half_width)
+
+
+class ValidationErrorBody(BaseModel):
+    """What validation_error_handler sends: Pydantic's error list, `input` kept when JSON-safe."""
+
+    detail: list[dict[str, Any]]
+
+
+_IDENTIFY_ERRORS: dict[int | str, dict[str, Any]] = {
+    code: {"model": IdentifyErrorBody, "description": description}
+    for code, description in {
+        409: "trial_in_progress, session_mismatch, plant_busy, trial_cancelled,"
+        " trial_rejected, trial_lost or window_in_the_past",
+        502: "plant_unreachable or plant_protocol",
+        503: "plant_not_configured, store_busy or fit_worker_failed",
+        504: "deadline_exceeded",
+    }.items()
+}
+# Two shapes share 422, and a client generated from the schema must see both:
+# a request the validator refused (detail is a list) and a window the fit
+# refused (incomplete_window, insufficient_excitation, invalid_fit; detail is
+# an object).
+_IDENTIFY_ERRORS[422] = {
+    "model": IdentifyErrorBody | ValidationErrorBody,
+    "description": "request validation (detail is a list), or incomplete_window,"
+    " insufficient_excitation or invalid_fit (detail is an object)",
+}
+
+
+@app.post("/twin/identify", response_model=IdentifyResponse, responses=_IDENTIFY_ERRORS)
+async def twin_identify(request: IdentifyRequest) -> IdentifyResponse:
+    """Start the step + PRBS trial on the plant, wait for its window and fit it.
+
+    Blocks for the whole trial: ~41 min of wall clock at 60x compression, with
+    a budget of TWIN_IDENTIFY_DEADLINE_S (3000 s by default). A client or proxy
+    in front of this route needs a timeout above that. /twin/step keeps being
+    served meanwhile: this coroutine only awaits.
+    """
+    if plant_link is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=IdentifyError(
+                503, "plant_not_configured", "set TWIN_PLANT_URL to the ESP32 panel's base URL"
+            ).as_detail(),
+        )
+    try:
+        outcome = await identification_trial.run_identification(
+            store,
+            plant_link,
+            request.session_id,
+            request.seed,
+            settings=identify_settings,
+            fit_runner=fit_runner,
+        )
+    except IdentifyError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.as_detail()) from None
+    fit = outcome.result
+    p, half = fit.params, [float(h) for h in fit.ci95_half_width]
+    return IdentifyResponse(
+        session_id=outcome.session_id,
+        trial_id=outcome.trial_id,
+        seed=outcome.seed,
+        t_start_s=outcome.t_start_s,
+        t_end_s=outcome.t_end_s,
+        n_samples=outcome.n_samples,
+        params=p,
+        confidence_95=Confidence95(
+            tau_o_s=_interval(p.tau_o_s, half[0]),
+            tau_w_s=_interval(p.tau_w_s, half[1]),
+            dtheta_or_k=_interval(p.dtheta_or_k, half[2]),
+            dtheta_hr_k=_interval(p.dtheta_hr_k, half[3]),
+        ),
+        rms_k=fit.rms_k,
+        condition_jtj=fit.condition_number,
     )

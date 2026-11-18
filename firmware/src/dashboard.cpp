@@ -5,6 +5,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include "trial_control.h"
+
 namespace {
 
 // Task própria, e não handleClient() no loop(): o WebServer espera até 5 s
@@ -24,6 +26,12 @@ WebServer g_server(80);
 StaticTask_t g_task_tcb;
 StackType_t g_task_stack[kTaskStackWords];
 char g_data[kDashboardDataMaxLen];
+
+// Pedido vem da task HTTP (core 0), apply do loop da planta (core 1). A seção
+// crítica cobre só a máquina de estados: o Profile é tocado apenas pelo loop.
+portMUX_TYPE g_trial_lock = portMUX_INITIALIZER_UNLOCKED;
+trial_control::Controller g_trial;
+char g_trial_json[trial_control::kStatusMaxLen];
 
 void HandlePage() {
   g_server.send_P(200, "text/html; charset=utf-8", kDashboardPage, kDashboardPageLen);
@@ -45,9 +53,57 @@ void HandleData() {
   g_server.send_P(200, "application/json", g_data, n);
 }
 
+void SendTrial(int code) {
+  portENTER_CRITICAL(&g_trial_lock);
+  const trial_control::Status st = g_trial.status();
+  portEXIT_CRITICAL(&g_trial_lock);
+  const size_t n =
+      trial_control::format_status(st, kTwinSessionId, g_trial_json, sizeof(g_trial_json));
+  if (n == 0) {
+    g_server.send_P(500, "text/plain", "trial buffer too small");
+    return;
+  }
+  g_server.sendHeader("Cache-Control", "no-store");
+  g_server.send_P(code, "application/json", g_trial_json, n);
+}
+
+void HandleTrialStatus() { SendTrial(200); }
+
+void HandleTrialStart() {
+  // O WebServer guarda o corpo de um POST que não é formulário no arg "plain".
+  const String& body = g_server.arg("plain");
+  uint32_t trial_id = 0;
+  uint16_t seed = 0;
+  if (!trial_control::parse_start(body.c_str(), body.length(), trial_id, seed)) {
+    g_server.send_P(400, "text/plain",
+                    "expected {\"trial_id\": 1..4294967295, \"seed\": 1..65535}");
+    return;
+  }
+  portENTER_CRITICAL(&g_trial_lock);
+  const trial_control::Reply reply = g_trial.request_start(trial_id, seed);
+  portEXIT_CRITICAL(&g_trial_lock);
+  SendTrial(reply == trial_control::Reply::kAccepted ? 202 : 409);
+}
+
+void HandleTrialCancel() {
+  const String& body = g_server.arg("plain");
+  uint32_t trial_id = 0;
+  if (!trial_control::parse_cancel(body.c_str(), body.length(), trial_id)) {
+    g_server.send_P(400, "text/plain", "expected {\"trial_id\": 1..4294967295}");
+    return;
+  }
+  portENTER_CRITICAL(&g_trial_lock);
+  const trial_control::Reply reply = g_trial.request_cancel(trial_id);
+  portEXIT_CRITICAL(&g_trial_lock);
+  SendTrial(reply == trial_control::Reply::kAccepted ? 202 : 409);
+}
+
 void ServerTask(void*) {
   g_server.on("/", HTTP_GET, HandlePage);
   g_server.on("/data", HTTP_GET, HandleData);
+  g_server.on("/trial", HTTP_GET, HandleTrialStatus);
+  g_server.on("/trial/start", HTTP_POST, HandleTrialStart);
+  g_server.on("/trial/cancel", HTTP_POST, HandleTrialCancel);
   g_server.begin();
   for (;;) {
     g_server.handleClient();
@@ -60,4 +116,12 @@ void ServerTask(void*) {
 void dashboard_begin() {
   xTaskCreateStaticPinnedToCore(ServerTask, "dashboard", kTaskStackWords, nullptr, kTaskPriority,
                                 g_task_stack, &g_task_tcb, kTaskCore);
+}
+
+void dashboard_trial_tick(double t_sim_s, trial_signal::Profile& profile) {
+  // start/cancel do Profile são aritmética sobre três doubles: cabem na seção
+  // crítica sem atrasar a task HTTP de forma perceptível.
+  portENTER_CRITICAL(&g_trial_lock);
+  g_trial.apply(t_sim_s, profile);
+  portEXIT_CRITICAL(&g_trial_lock);
 }

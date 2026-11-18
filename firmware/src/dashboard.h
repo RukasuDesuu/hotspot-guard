@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 
+#include "trial_signal.h"
 #include "twin_client.h"
 #include "twin_wire.h"
 
@@ -37,6 +38,18 @@ size_t dashboard_format_data(const TwinReply* reply, double t_sim_s, const TwinC
 
 // Sobe o servidor HTTP na porta 80, numa task própria. Chamar depois de
 // twin_client_begin, que liga o WiFi.
+//
+// Além do painel, serve o comando do ensaio de identificação (tarefa 3.5),
+// usado por POST /twin/identify no backend:
+//   GET  /trial          estado atual (trial_control::format_status)
+//   POST /trial/start    {"trial_id", "seed"}: 202 aceito, 409 outro ensaio ativo
+//   POST /trial/cancel   {"trial_id"}: 202 aceito, 409 não é o ensaio ativo
+// Corpo inválido devolve 400. Sem autenticação: como o painel, é rede local
+// (anti-escopo do plano §9 reserva autenticação para /fault/inject).
 void dashboard_begin();
+
+// Aplica no loop da planta o comando pendente da task HTTP. Chamar a cada
+// amostra, com t na grade de 60 s, depois de integrar e antes de SubmitSample.
+void dashboard_trial_tick(double t_sim_s, trial_signal::Profile& profile);
 
 #endif  // DASHBOARD_H_

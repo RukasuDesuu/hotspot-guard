@@ -83,7 +83,62 @@ atingiu o limite de busca de 21.600 s e foi recusado. A #80 mantém as
 6 h de PRBS e documenta a janela completa como entrada do ajuste.
 Reproduza o caso da planta C++ com
 `uv run pytest tests/test_identify.py -k full_firmware_trial` em `backend/`.
-A orquestração HTTP é o #20.
+
+#### Identificação pela API (`POST /twin/identify`)
+
+Uma chamada dispara o ensaio no ESP32, espera a janela chegar pelo
+`/twin/step` e devolve o ajuste. O backend precisa saber onde está o painel da
+planta — o destino é configuração, nunca vem no request:
+
+```bash
+TWIN_PLANT_URL=http://localhost:8180 TWIN_STATE_DB=data/twin.db \
+  uv run uvicorn twin.api:app
+curl -X POST localhost:8000/twin/identify -H 'Content-Type: application/json' \
+  -d '{"session_id": "default", "seed": 44257}' --max-time 3100
+```
+
+`seed` (1–65535, default `0xACE1`) é a semente da PRBS; `session_id` tem de
+ser a sessão que a planta posta (`TWIN_SESSION_ID` do firmware). A resposta
+traz `trial_id`, a janela no relógio simulado da planta (`t_start_s`,
+`t_end_s`, `n_samples`), `params`, `confidence_95` (`[low, high]` de cada
+parâmetro), `rms_k` e `condition_jtj`.
+
+**A chamada dura o ensaio inteiro:** 147.600 s simulados, ~41 min de relógio a
+60×, mais a drenagem das últimas amostras e 20–35 s de ajuste (mais longo com
+τ_o alto). O prazo total é
+`TWIN_IDENTIFY_DEADLINE_S` (3000 s por default); cliente e proxy na frente da
+rota precisam de timeout maior. O `/twin/step` continua sendo atendido durante
+a espera, e o ajuste roda num processo separado para não disputar o
+interpretador com os passos online.
+
+Recusas trazem `{"detail": {"code", "message", "trial_id"}}`, e o motivo fica
+gravado na tabela `trials` do SQLite antes da resposta:
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| 409 | `trial_in_progress` | a sessão já tem um ensaio ativo (inclusive em outro processo no mesmo arquivo) |
+| 409 | `session_mismatch` | a planta posta em outra sessão; nada é iniciado |
+| 409 | `plant_busy` | a planta roda outro ensaio |
+| 409 | `trial_cancelled`, `trial_rejected`, `trial_lost` | cancelado no painel, recusado pela planta, ou a planta reiniciou |
+| 409 | `window_in_the_past` | o twin já tem a sessão além do início do ensaio: a planta reiniciou na mesma sessão (#71) e a janela seria da execução anterior; recompile o firmware com outro `TWIN_SESSION_ID` e informe essa sessão no request |
+| 422 | `incomplete_window` | falta amostra ou metadado `I_load_before` na janela — bit perdido não é interpolado (#67) |
+| 422 | `insufficient_excitation` | `cond(JᵀJ) ≥ 1e8` |
+| 422 | `invalid_fit` | ótimo na fronteira de busca ou TRF sem convergência |
+| 502 | `plant_unreachable` | o painel não respondeu ao início (3 tentativas de 5 s), ou a consulta de estado ficou 120 s sem resposta |
+| 502 | `plant_protocol` | o painel recusou o comando (4xx) ou terminou sem informar a janela |
+| 503 | `plant_not_configured`, `store_busy`, `fit_worker_failed` | sem `TWIN_PLANT_URL`; SQLite travado; o processo do ajuste morreu (o próximo pedido usa outro) |
+| 504 | `deadline_exceeded` | prazo esgotado, ou o ritmo medido da planta não alcança `t_end` dentro dele (verificado após 120 s); o ensaio é cancelado na planta |
+
+Os parâmetros identificados são **registrados, não ativados**: o twin continua
+integrando com a placa e `GET /twin/state` segue mostrando a placa até a
+aceitação de ±10 % (#21) decidir se o conjunto entra em serviço. Um ensaio cujo
+orquestrador morreu (backend reiniciado no meio) fica sem heartbeat; após
+120 s o próximo pedido o marca `interrupted`, cancela-o na planta, espera o
+cancelamento valer e começa outro. Um ensaio de execução já recusada que a
+planta ainda roda (cancelamento não entregue) também é cancelado pelo pedido
+seguinte, em vez de responder `plant_busy`. Se o cliente desistir antes do
+fim, o resultado continua gravado na tabela `trials`, mas nenhuma rota o
+expõe ainda.
 
 ### Firmware
 
@@ -124,6 +179,13 @@ o corpo do primeiro 422 por boot (até 511 bytes) na task de envio, junto de
 um aviso sobre a versão mínima; a amostra continua sendo descartada pela
 política de erros 4xx. O aviso diagnostica a recusa, sem converter o ensaio
 para o contrato antigo e alterar sua interpretação física.
+Com a planta rodando, o ensaio é pedido pelo backend (`POST /twin/identify`)
+nas rotas `GET /trial`, `POST /trial/start` e `POST /trial/cancel` do painel.
+A task HTTP só registra o pedido; o loop da planta o aplica na próxima
+fronteira de 60 s, antes de publicar a amostra, sem reiniciar relógio nem
+estado. Repetir o pedido do ensaio ativo não o reinicia. O firmware envia
+`session_id` em toda amostra, fixo por build (`-DTWIN_SESSION_ID=\"bancada-1\"`,
+1–64 caracteres; default `"default"`, a mesma sessão que o backend assumia).
 Início e cancelamento pela API C++ devem ocorrer na grade de 60 s,
 antes de publicar a amostra dessa fronteira. Lacunas por perda de amostras
 continuam sujeitas à aproximação já documentada na #67.

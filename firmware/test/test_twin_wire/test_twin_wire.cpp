@@ -58,6 +58,23 @@ void test_encode_marks_held_load_intervals_without_changing_normal_requests() {
   TEST_ASSERT_EQUAL(0, twin_wire_encode(s, buf, sizeof(buf)));
 }
 
+void test_encode_names_the_session_the_plant_posts_to() {
+  char buf[kTwinRequestMaxLen];
+  TEST_ASSERT_GREATER_THAN(0, twin_wire_encode(kSample, buf, sizeof(buf)));
+  // Default do build: a mesma sessão que o backend assumia sem o campo.
+  TEST_ASSERT_NOT_NULL(strstr(buf, "\"session_id\":\"default\""));
+}
+
+void test_encode_fits_the_worst_case_in_the_request_buffer() {
+  // Tempo de décadas simuladas, todos os campos e I_load_before presente.
+  const TwinSample worst = {9.87654321e10, 1.234567, 1273.15, 1273.15, 1273.15, 1.234567, true};
+  char buf[kTwinRequestMaxLen];
+  const size_t n = twin_wire_encode(worst, buf, sizeof(buf));
+  TEST_ASSERT_GREATER_THAN(0, n);
+  // A sessão default tem 7 caracteres; o teto aceita 64.
+  TEST_ASSERT_LESS_THAN(kTwinRequestMaxLen, n + 64 - 7);
+}
+
 void test_encode_refuses_short_buffer() {
   char buf[16];
   TEST_ASSERT_EQUAL(0, twin_wire_encode(kSample, buf, sizeof(buf)));
@@ -153,6 +170,8 @@ int main() {
   RUN_TEST(test_encode_uses_contract_field_names_and_celsius);
   RUN_TEST(test_encode_refuses_non_finite);
   RUN_TEST(test_encode_marks_held_load_intervals_without_changing_normal_requests);
+  RUN_TEST(test_encode_names_the_session_the_plant_posts_to);
+  RUN_TEST(test_encode_fits_the_worst_case_in_the_request_buffer);
   RUN_TEST(test_encode_refuses_short_buffer);
   RUN_TEST(test_decode_contract_example);
   RUN_TEST(test_decode_fault_hypothesis_string);
