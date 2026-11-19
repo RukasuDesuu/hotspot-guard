@@ -83,3 +83,17 @@ Zig/Clang. O CI repete a bateria com GCC no Linux e Python 3.11/3.12.
 | 17 | não | 4054020 | 0.30500 | dtheta_or_k |
 | 18 | sim | 3789283 | 0.29978 | — |
 | 19 | sim | 4381481 | 0.29866 | — |
+
+## Revisão independente das falhas
+
+Nas seeds 5, 10 e 17, uma auditoria sem repetir o ajuste comparou a trajetória
+C++ à solução exponencial exata por intervalo: diferença máxima de
+2,79 × 10⁻¹² K. ICs recalculados com o Jacobiano da solução exata diferiram
+até 1,68% em largura; a correção local do ótimo foi inferior a 0,006
+meia-largura de IC. Nenhuma das falhas desapareceu nessa verificação.
+
+Não foi identificado defeito concreto de alinhamento, integração ou inferência
+que justificasse alterar o código para aprovar a bateria. O resultado é
+estatisticamente plausível para ICs marginais e não demonstra a recuperação
+conjunta exigida. Qualquer revisão do protocolo/critério requer discussão e
+PR docs separado, conforme `CONTRIBUTING.md`; este PR preserva o gate vermelho.
