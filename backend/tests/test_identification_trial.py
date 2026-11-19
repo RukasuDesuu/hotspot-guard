@@ -9,6 +9,7 @@ temperatures come from the exact ZOH recurrence, never from the twin.
 import asyncio
 import itertools
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -240,13 +241,58 @@ def test_one_call_runs_the_trial_and_returns_the_fit(
     assert [c for c in plant.calls if c[0] != "status"] == [("start", body["trial_id"])]
 
 
-def test_identify_is_not_activated_in_the_twin(plant: FakePlant) -> None:
-    assert identify().status_code == 200
+def test_identify_activates_only_a_qualified_fit(plant: FakePlant) -> None:
+    fitted = identify().json()
     state = client.get("/twin/state").json()
-    # Tarefa 3.6 decides whether a fit may replace nameplate; until then the
-    # twin keeps stepping with it, and /twin/state says so.
+    assert state["params"] == fitted["params"]
+    assert state["confidence_95"] == fitted["confidence_95"]
+    assert state["qualification"]["status"] == fitted["qualification"]["status"] == "qualified"
+    assert fitted["activated"] and state["detection_eligible"]
+    assert state["candidate"]["trial_id"] == fitted["trial_id"]
+
+
+def test_rejected_fit_is_observable_without_changing_active_params(
+    plant: FakePlant, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def out_of_range(window: IdentificationWindow) -> FitResult:
+        result = fit(window)
+        return replace(result, params=replace(result.params, tau_o_s=11000.0))
+
+    monkeypatch.setattr(twin.api, "fit_runner", out_of_range)
+    fitted = identify().json()
+    state = client.get("/twin/state").json()
+    assert fitted["qualification"]["status"] == "rejected" and not fitted["activated"]
+    assert state["qualification"]["status"] == "rejected" and not state["detection_eligible"]
     assert state["params"]["tau_o_s"] == 9000.0
-    assert state["confidence_95"]["tau_o_s"] is None
+    assert state["candidate"]["params"]["tau_o_s"] == 11000.0
+    assert state["qualification"]["rejected_parameters"][0]["name"] == "tau_o_s"
+    assert "twin qualification rejected" in caplog.text
+    posted = client.post(
+        "/twin/step",
+        json={
+            "t": plant.t + 60.0,
+            "I_load": 0.5,
+            "theta_amb": 25.0,
+            "theta_oil_meas": 60.0,
+            "theta_hs_meas": 70.0,
+        },
+    ).json()
+    assert not posted["detection_eligible"] and posted["cusum_pos"] == posted["cusum_neg"] == 0
+
+
+@pytest.mark.parametrize("widths", [np.array([np.nan] * 4), np.array([-1.0] * 4), np.ones(3)])
+def test_fit_without_valid_confidence_is_not_qualified(
+    plant: FakePlant, monkeypatch: pytest.MonkeyPatch, widths: np.ndarray
+) -> None:
+    async def invalid(window: IdentificationWindow) -> FitResult:
+        return replace(fit(window), ci95_half_width=widths)
+
+    monkeypatch.setattr(twin.api, "fit_runner", invalid)
+    response = identify()
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_fit"
+    state = client.get("/twin/state").json()
+    assert state["qualification"]["status"] == "unidentified" and not state["detection_eligible"]
 
 
 def test_request_is_strict_and_bounded() -> None:
@@ -1028,6 +1074,9 @@ def test_a_busy_store_at_the_end_still_returns_the_fit(
     monkeypatch.setattr(fresh_twin_store, "update_trial", busy_on_success)
     outcome = _run(fresh_twin_store, FakePlant(ticks_per_status=400))
     assert outcome.result.condition_number < 1e8
+    assert outcome.model_revision is None
+    session_model = fresh_twin_store.load_model("default")
+    assert session_model.status == "unidentified" and not session_model.detection_eligible
     record = fresh_twin_store.load_trial(outcome.trial_id)
     assert record is not None and record.status == "fitting"
 
@@ -1075,6 +1124,65 @@ def test_trial_bounds_are_written_once_not_every_poll(
     # pending (no bounds yet) -> running: two distinct pairs at most.
     assert 1 <= len(with_bounds) <= 2
     assert len(writes) > 10
+
+
+@pytest.mark.parametrize("stage", ["running", "fitting"])
+def test_superseded_trial_is_409_without_rewriting_terminal_record_or_error_log(
+    plant: FakePlant,
+    fresh_twin_store: TwinStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    stage: str,
+) -> None:
+    original = fresh_twin_store.update_trial
+    replacements: list[int] = []
+
+    def take_over(trial_id: int, **values: Any) -> int | None:
+        if values.get("status") == stage and not replacements:
+            current = fresh_twin_store.load_trial(trial_id)
+            assert current is not None
+            lease_ns = int(FAST.lease_s * 1e9)
+            replacement, stale = fresh_twin_store.begin_trial(
+                "default", 9, current.heartbeat_ns + lease_ns, lease_ns
+            )
+            assert stale is not None and stale.trial_id == trial_id
+            replacements.append(replacement)
+        return original(trial_id, **values)
+
+    monkeypatch.setattr(fresh_twin_store, "update_trial", take_over)
+    response = identify()
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "trial_superseded"
+    previous = fresh_twin_store.load_trial(detail["trial_id"])
+    assert previous is not None
+    assert (previous.status, previous.reason) == ("interrupted", "orchestrator_lost")
+    replacement = fresh_twin_store.load_trial(replacements[0])
+    assert replacement is not None and replacement.status == "starting"
+    assert fresh_twin_store.load_model("default").candidate == replacement
+    if stage == "running":
+        assert plant.calls[-1] == ("cancel", detail["trial_id"])
+    assert ("cancel", replacement.trial_id) not in plant.calls
+    warnings = [r for r in caplog.records if getattr(r, "reason", None) == "trial_superseded"]
+    assert len(warnings) == 1
+    warning = warnings[0]
+    assert warning.levelno == logging.WARNING and warning.exc_info is None
+    assert getattr(warning, "trial_id", None) == detail["trial_id"]
+    assert getattr(warning, "session_id", None) == "default"
+    assert not any(r.levelno >= logging.ERROR for r in caplog.records)
+
+
+def test_a_busy_store_during_abort_still_logs_persistence_failure(
+    plant: FakePlant, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def busy(trial_id: int, **values: Any) -> None:
+        raise StoreBusy("another process writes")
+
+    monkeypatch.setattr(twin.api.store, "update_trial", busy)
+    assert identify().status_code == 503
+    errors = [r for r in caplog.records if r.getMessage() == "could not persist the trial outcome"]
+    assert len(errors) == 1 and errors[0].levelno == logging.ERROR
+    assert errors[0].exc_info is not None
 
 
 def test_openapi_422_admits_both_bodies() -> None:

@@ -9,6 +9,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import twin.storage
+from twin.model import NOMINAL
 from twin.storage import (
     STEP_SCHEMA,
     Sample,
@@ -330,7 +331,7 @@ def test_update_trial_refuses_unknown_columns_statuses_and_ids(tmp_path: Path) -
         with pytest.raises(KeyError):
             store.update_trial(trial_id + 1, status="failed")
         store.update_trial(trial_id)  # nothing to write is not an error
-        store.update_trial(trial_id, status="succeeded", tau_o_s=9100.0, condition_jtj=3e6)
+        store.update_trial(trial_id, **{**_fit_values(9100.0), "condition_jtj": 3e6})
         record = store.load_trial(trial_id)
     assert record is not None
     assert (record.status, record.tau_o_s, record.condition_jtj) == ("succeeded", 9100.0, 3e6)
@@ -344,3 +345,131 @@ def test_begin_trial_reports_a_busy_writer(tmp_path: Path) -> None:
         with pytest.raises(StoreBusy):
             store.begin_trial("plant-a", 7, 0, LEASE_NS)
         other.rollback()
+
+
+def _fitted_trial(store: TwinStore, session: str, *, tau_o_s: float = 9500.0) -> int:
+    trial_id, _ = store.begin_trial(session, 7, time.time_ns(), LEASE_NS)
+    store.update_trial(trial_id, **_fit_values(tau_o_s))
+    return trial_id
+
+
+def _fit_values(tau_o_s: float = 9500.0) -> dict[str, float | str]:
+    return {
+        "status": "succeeded",
+        "tau_o_s": tau_o_s,
+        "tau_w_s": 420.0,
+        "dtheta_or_k": 55.0,
+        "dtheta_hr_k": 23.0,
+        "ci95_tau_o_s": 50.0,
+        "ci95_tau_w_s": 2.0,
+        "ci95_dtheta_or_k": 0.2,
+        "ci95_dtheta_hr_k": 0.1,
+        "rms_k": 0.3,
+        "condition_jtj": 1e6,
+    }
+
+
+def test_qualification_survives_restart_and_preserves_active_model_and_life(tmp_path: Path) -> None:
+    path = tmp_path / "qualified.db"
+    with TwinStore(path) as store:
+        _commit(store, "plant-a", 1)
+        before = store.load("plant-a")
+        accepted = _fitted_trial(store, "plant-a")
+        active = store.load_model("plant-a")
+        assert active.status == "qualified" and active.detection_eligible
+        assert active.params.tau_o_s == 9500.0
+        assert active.confidence_95 == (50.0, 2.0, 0.2, 0.1)
+        rejected = _fitted_trial(store, "plant-a", tau_o_s=11000.0)
+        assert store.load("plant-a") == before
+    with TwinStore(path) as store:
+        saved = store.load_model("plant-a")
+        assert saved.status == "rejected" and not saved.detection_eligible
+        assert saved.params == active.params and saved.confidence_95 == active.confidence_95
+        assert saved.candidate is not None and saved.candidate.trial_id == rejected
+        assert saved.candidate.tau_o_s == 11000.0
+        assert saved.revision > active.revision
+        assert store.load_model("plant-b").status == "unidentified"
+        assert store.load("plant-a") == before
+        assert store.load_trial(accepted) is not None
+        _fitted_trial(store, "plant-a", tau_o_s=9700.0)
+        assert store.load_model("plant-a").params.tau_o_s == 9700.0
+        assert store.load_model("plant-a").detection_eligible
+
+
+def test_new_trial_invalidates_detection_and_old_results_cannot_overwrite_it(
+    tmp_path: Path,
+) -> None:
+    with TwinStore(tmp_path / "race.db") as store:
+        _fitted_trial(store, "plant-a")
+        old, _ = store.begin_trial("plant-a", 7, 0, LEASE_NS)
+        assert not store.load_model("plant-a").detection_eligible
+        new, _ = store.begin_trial("plant-a", 9, LEASE_NS + 1, LEASE_NS)
+        store.update_trial(new, **_fit_values(9700.0))
+        current = store.load_model("plant-a")
+        with pytest.raises(StaleState):
+            store.update_trial(old, **_fit_values(9600.0))
+        assert store.load_model("plant-a") == current
+        old_record = store.load_trial(old)
+        assert old_record is not None and old_record.status == "interrupted"
+
+
+def test_step_computed_before_activation_cannot_commit_after_it(tmp_path: Path) -> None:
+    with (
+        TwinStore(tmp_path / "step-race.db") as first,
+        TwinStore(tmp_path / "step-race.db") as other,
+    ):
+        _commit(first, "plant-a", 1)
+        revision = first.load_model("plant-a").revision
+        _fitted_trial(other, "plant-a")
+        with pytest.raises(StaleState):
+            first.commit("plant-a", *_step(2), 60.0, expected_revision=revision)
+        assert first.step_count("plant-a") == 1
+
+
+@pytest.mark.parametrize("bad_width", [float("nan"), float("inf"), -1.0])
+def test_invalid_confidence_does_not_activate_or_finish_trial(
+    tmp_path: Path, bad_width: float
+) -> None:
+    with TwinStore(tmp_path / "invalid.db") as store:
+        trial, _ = store.begin_trial("plant-a", 7, 0, LEASE_NS)
+        values = {**_fit_values(), "ci95_tau_o_s": bad_width}
+        with pytest.raises(ValueError):
+            store.update_trial(trial, **values)
+        assert store.load_model("plant-a").status == "unidentified"
+        record = store.load_trial(trial)
+        assert record is not None and record.status == "starting"
+
+
+def test_reset_forgets_qualification_and_invalidates_old_model_revision(tmp_path: Path) -> None:
+    with TwinStore(tmp_path / "reset.db") as store:
+        _commit(store, "plant-a", 1)
+        _fitted_trial(store, "plant-a")
+        before = store.load_model("plant-a")
+        store.reset("plant-a")
+        after = store.load_model("plant-a")
+        assert after.status == "unidentified" and not after.detection_eligible
+        assert after.params.tau_o_s == 9000.0 and after.candidate is None
+        assert after.revision > before.revision
+
+
+def test_api_08_migration_keeps_completed_fit_unqualified_and_preserves_history(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "api08.db"
+    with TwinStore(path) as store:
+        _commit(store, "plant-a", 1)
+        trial = _fitted_trial(store, "plant-a")
+        state, record = store.load("plant-a"), store.load_trial(trial)
+    # The state, steps and trials schemas are unchanged from API 0.8;
+    # only the new 0.9 model table must be absent before migration.
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE twin_model")
+    for _ in range(2):
+        with TwinStore(path) as store:
+            saved = store.load_model("plant-a")
+            assert saved.status == "unidentified" and not saved.detection_eligible
+            assert saved.params == NOMINAL
+            assert saved.confidence_95 is None and saved.candidate is None
+            assert store.load("plant-a") == state
+            assert store.load_trial(trial) == record
+            assert store.step_count("plant-a") == 1

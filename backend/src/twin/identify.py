@@ -7,6 +7,8 @@ excitation. R/x/y stay at nameplate throughout the optimization.
 """
 
 from dataclasses import dataclass
+from math import isfinite
+from typing import Literal
 
 import numpy as np
 from scipy import stats
@@ -23,6 +25,34 @@ THERMAL_UPPER = np.array([21600.0, 1800.0, 100.0, 60.0])
 THERMAL_NAMEPLATE = np.array(
     [NOMINAL.tau_o_s, NOMINAL.tau_w_s, NOMINAL.dtheta_or_k, NOMINAL.dtheta_hr_k]
 )
+
+
+@dataclass(frozen=True)
+class RejectedParameter:
+    name: str
+    value: float
+    lower: float
+    upper: float
+
+
+@dataclass(frozen=True)
+class QualificationResult:
+    status: Literal["qualified", "rejected"]
+    rejected_parameters: tuple[RejectedParameter, ...]
+
+
+def qualify(params: TwinParams) -> QualificationResult:
+    """Apply inclusive ±10% nameplate limits without rounding or clipping."""
+    rejected = []
+    for name in THERMAL_PARAMETER_NAMES:
+        value = getattr(params, name)
+        # Integer ratios avoid admitting the first float above e.g. 462 s.
+        lower, upper = getattr(NOMINAL, name) * 9 / 10, getattr(NOMINAL, name) * 11 / 10
+        if not isfinite(value) or not lower <= value <= upper:
+            rejected.append(RejectedParameter(name, value, lower, upper))
+    return QualificationResult("rejected" if rejected else "qualified", tuple(rejected))
+
+
 # Hard exclusion: an optimum this close to a limit is refused. SciPy's
 # active_mask alone only flags xtol*|limit| (1e-6 K at 100 K), so optima a few
 # microkelvin under the ceiling leaked through as valid fits. A fraction of

@@ -11,6 +11,21 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **API 0.9.0 — qualificação e ativação por sessão (#21).** Os quatro
+  parâmetros térmicos são aceitos dentro de ±10% da placa (limites inclusivos).
+  Parâmetros/IC aceitos são promovidos junto com `qualified` em uma transação;
+  `rejected` conserva o modelo ativo anterior, guarda o candidato e emite log
+  estruturado com os limites excedidos. `GET /twin/state` separa `candidate`
+  de `params`/`confidence_95` ativos e expõe `qualification` e
+  `detection_eligible`; identify acrescenta `qualification` e `activated`.
+  `/twin/step` usa os parâmetros ativos e acrescenta `detection_eligible`.
+  Novo ensaio invalida a elegibilidade; falhas/interrupções não são rejeições.
+  Estado e vida não são resetados na troca; revisão e tempo protegem commits
+  concorrentes, e 409 `trial_superseded` recusa resultados de ensaios antigos.
+  Essa recusa esperada gera warning, preserva o motivo terminal gravado pelo
+  sucessor e mantém o cancelamento do ensaio antigo, sem traceback de persistência.
+  O CUSUM continua placeholder até a Fase 4. Migração preserva dados antigos
+  sem qualificá-los automaticamente; parser do firmware aceita o campo novo.
 - **API 0.8.0 — `POST /twin/identify` (#20).** Uma chamada dispara o ensaio
   degrau + PRBS no ESP32, espera a planta concluí-lo e a última amostra chegar
   pelo `/twin/step`, lê a janela do SQLite pelo `t` simulado que a planta

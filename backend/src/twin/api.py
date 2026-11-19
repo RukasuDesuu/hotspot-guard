@@ -3,7 +3,7 @@ import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request, status
@@ -12,15 +12,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from twin import identification_trial, life, model
+from twin import identification_trial, identify, life, model
 from twin.identification_trial import IdentifyError
 from twin.instrumentation import configure_logging, install_instrumentation
 from twin.storage import (
     Sample,
     SampleLog,
+    SessionModel,
     StaleState,
     TwinState,
     sample_log_from_env,
+    trial_parameters,
     twin_store_from_env,
 )
 
@@ -65,7 +67,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # the constant 0.0 clients saw until now.
 # 0.7.0 accepts pre-boundary load metadata for the identification trial.
 # 0.8.0 adds POST /twin/identify.
-app = FastAPI(title="Twin Trafo Backend", version="0.8.0", lifespan=_lifespan)
+# 0.9.0 qualifies and activates fitted parameters, exposing detection eligibility.
+app = FastAPI(title="Twin Trafo Backend", version="0.9.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -184,6 +187,7 @@ class StepResponse(BaseModel):
     # OpenAPI schema should mark it required-and-nullable, not optional.
     fault_hypothesis: FaultHypothesis | None
     life_consumed_h: float
+    detection_eligible: bool
 
 
 def _to_si(sample: StepRequest) -> Sample:
@@ -210,11 +214,13 @@ PROFILE_STEP_S = 60.0
 MAX_SUBSTEPS = 60
 
 
-def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState:
+def _advance(
+    prev: tuple[Sample, TwinState] | None, sample: Sample, params: model.TwinParams = model.NOMINAL
+) -> TwinState:
     if prev is None:
         # The plant starts at steady state (plant_reset), so a new session does
         # too, rather than reporting a 5·τ_o start-up transient as residual.
-        y = model.steady_state(model.NOMINAL, sample.I_load, sample.theta_amb)
+        y = model.steady_state(params, sample.I_load, sample.theta_amb)
         life_s = 0.0
     else:
         last, state = prev
@@ -246,7 +252,7 @@ def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState
             f = (i + 0.5) / n
             y_next = model.step(
                 y,
-                model.NOMINAL,
+                params,
                 # A discontinuity at t must not act on the preceding interval.
                 # Missing samples retain the existing gap approximation.
                 last.I_load + f * (end_load - last.I_load),
@@ -262,7 +268,7 @@ def _advance(prev: tuple[Sample, TwinState] | None, sample: Sample) -> TwinState
     )
 
 
-def _respond(sample: Sample, state: TwinState) -> StepResponse:
+def _respond(sample: Sample, state: TwinState, detection_eligible: bool = False) -> StepResponse:
     theta_hs = state.theta_oil + state.delta_theta_hs
     return StepResponse(
         theta_oil_pred=state.theta_oil - ZERO_CELSIUS_K,
@@ -277,6 +283,7 @@ def _respond(sample: Sample, state: TwinState) -> StepResponse:
         alarm=Alarm.none,
         fault_hypothesis=None,
         life_consumed_h=state.life_consumed_s / life.SECONDS_PER_HOUR,
+        detection_eligible=detection_eligible,
     )
 
 
@@ -287,6 +294,7 @@ def twin_step(request: StepRequest) -> StepResponse:
         sample_log.append(**request.model_dump(exclude={"session_id"}))
     session = request.session_id
     sample = _to_si(request)
+    session_model = store.load_model(session)
 
     logged = store.load_step(session, sample.t)
     if logged is None:
@@ -299,10 +307,18 @@ def twin_step(request: StepRequest) -> StepResponse:
                 # first-sample branch would restart the session at steady
                 # state and silently zero the consumed life with it.
                 raise RuntimeError(f"session {session!r} has a state at t={state.t} but no step")
-            new = _advance(prev, sample)
+            new = _advance(prev, sample, session_model.params)
             try:
-                store.commit(session, sample, new, None if state is None else state.t)
-                return _respond(sample, new)
+                store.commit(
+                    session,
+                    sample,
+                    new,
+                    None if state is None else state.t,
+                    expected_revision=session_model.revision,
+                )
+                # Fase 4 must advance its detector only behind this gate. No
+                # CUSUM exists yet; eligibility is distinct from alarm=none.
+                return _respond(sample, new, session_model.detection_eligible)
             except StaleState:
                 # Another request moved the session after the load. A copy of
                 # this sample (a retry overlapping the original) is replayed
@@ -319,7 +335,9 @@ def twin_step(request: StepRequest) -> StepResponse:
     # A firmware retry whose response got lost: answer as the first time rather
     # than integrate the same interval twice.
     if logged is not None and logged[0] == sample:
-        return _respond(*logged)
+        # Predictions/life replay the committed sample. Eligibility describes
+        # the current model, and may change when an identification starts.
+        return _respond(*logged, store.load_model(session).detection_eligible)
     # Behind the session's last sample, or a different reading at a logged t:
     # most likely a plant that rebooted under the same session. Retrying cannot
     # fix it, hence a 409 (not retried by twin_client) instead of a 5xx.
@@ -343,13 +361,48 @@ class Confidence95(BaseModel):
     dtheta_hr_k: tuple[float, float] | None
 
 
+def _confidence(params: model.TwinParams, half: tuple[float, ...] | None) -> Confidence95:
+    return Confidence95(
+        **{
+            name: None if half is None else _interval(getattr(params, name), half[i])
+            for i, name in enumerate(identify.THERMAL_PARAMETER_NAMES)
+        }
+    )
+
+
+class QualificationResponse(BaseModel):
+    status: Literal["unidentified", "qualified", "rejected"]
+    revision: int | None
+    trial_id: int | None
+    rejected_parameters: tuple[identify.RejectedParameter, ...]
+
+
+class CandidateResponse(BaseModel):
+    trial_id: int
+    params: model.TwinParams
+    confidence_95: Confidence95
+
+
+def _qualification(session_model: SessionModel) -> QualificationResponse:
+    candidate = session_model.candidate
+    rejected: tuple[identify.RejectedParameter, ...] = ()
+    if session_model.status == "rejected" and candidate is not None:
+        params, _ = trial_parameters(candidate)
+        rejected = identify.qualify(params).rejected_parameters
+    return QualificationResponse(
+        status=session_model.status,
+        revision=session_model.revision,
+        trial_id=None if candidate is None else candidate.trial_id,
+        rejected_parameters=rejected,
+    )
+
+
 class StateResponse(BaseModel):
     """Current twin parameters, their intervals and accumulated life (spec §6).
 
-    A session with no samples yet still answers 200: `params` and
-    `confidence_95` do not depend on the session, and Fase 3's acceptance
-    (identified within ±10 % of nameplate, spec §7) wants the nameplate before
-    the plant runs. Only `t` is null then, and life is zero.
+    A session with no samples answers 200 with t=null and zero life. Params
+    and confidence describe the active model, while candidate and
+    qualification describe the latest identification attempt separately.
 
     An unknown session_id, including a typo, gets that same response: t=null
     means no samples are stored for this id, not that a plant is alive or
@@ -360,13 +413,13 @@ class StateResponse(BaseModel):
     t: float | None = Field(
         description="Plant time of the session's last sample [s]; null before the first"
     )
-    # Unit in each key name (_s, _k), as in twin.model; rises are differences,
-    # so the same number in K and °C. Fase 3 has to give TwinStore a column set
-    # for the identified parameters (twin_state has none) and step with them,
-    # or this keeps reporting nameplate while the twin integrates with a fit.
+    # These are always the parameters actually used to integrate the model.
     params: model.TwinParams
     confidence_95: Confidence95
     life_consumed_h: float
+    qualification: QualificationResponse
+    candidate: CandidateResponse | None
+    detection_eligible: bool
 
 
 @app.get("/twin/state", response_model=StateResponse)
@@ -376,13 +429,23 @@ def twin_state(
     ] = DEFAULT_SESSION,
 ) -> StateResponse:
     state = store.load(session_id)
+    session_model = store.load_model(session_id)
+    candidate = session_model.candidate
+    candidate_response = None
+    if candidate is not None and candidate.status == "succeeded":
+        params, half = trial_parameters(candidate)
+        candidate_response = CandidateResponse(
+            trial_id=candidate.trial_id, params=params, confidence_95=_confidence(params, half)
+        )
     return StateResponse(
         session_id=session_id,
         t=None if state is None else state.t,
-        # Nameplate until Fase 3 identifies a set; the twin steps with these.
-        params=model.NOMINAL,
-        confidence_95=Confidence95(tau_o_s=None, tau_w_s=None, dtheta_or_k=None, dtheta_hr_k=None),
+        params=session_model.params,
+        confidence_95=_confidence(session_model.params, session_model.confidence_95),
         life_consumed_h=0.0 if state is None else state.life_consumed_s / 3600.0,
+        qualification=_qualification(session_model),
+        candidate=candidate_response,
+        detection_eligible=session_model.detection_eligible,
     )
 
 
@@ -408,9 +471,8 @@ class IdentifyRequest(BaseModel):
 class IdentifyResponse(BaseModel):
     """Fitted thermal parameters of one trial window (spec §7).
 
-    The parameters are reported, not activated: the twin keeps stepping with
-    nameplate until the ±10 % acceptance of tarefa 3.6 decides whether this
-    set may replace it.
+    Params/intervals describe this candidate. Qualification decides the ±10%
+    rule; activated confirms it was durably promoted to the session model.
     """
 
     session_id: str
@@ -423,6 +485,8 @@ class IdentifyResponse(BaseModel):
     confidence_95: Confidence95
     rms_k: float = Field(description="RMS of the oil and hot-spot residuals together [K]")
     condition_jtj: float = Field(description="cond(J^T J) over the six fitted columns, in SI")
+    qualification: QualificationResponse
+    activated: bool
 
 
 class IdentifyErrorDetail(BaseModel):
@@ -449,7 +513,7 @@ _IDENTIFY_ERRORS: dict[int | str, dict[str, Any]] = {
     code: {"model": IdentifyErrorBody, "description": description}
     for code, description in {
         409: "trial_in_progress, session_mismatch, plant_busy, trial_cancelled,"
-        " trial_rejected, trial_lost or window_in_the_past",
+        " trial_rejected, trial_lost, window_in_the_past or trial_superseded",
         502: "plant_unreachable or plant_protocol",
         503: "plant_not_configured, store_busy or fit_worker_failed",
         504: "deadline_exceeded",
@@ -495,6 +559,7 @@ async def twin_identify(request: IdentifyRequest) -> IdentifyResponse:
         raise HTTPException(status_code=e.status_code, detail=e.as_detail()) from None
     fit = outcome.result
     p, half = fit.params, [float(h) for h in fit.ci95_half_width]
+    decision = identify.qualify(p)
     return IdentifyResponse(
         session_id=outcome.session_id,
         trial_id=outcome.trial_id,
@@ -511,4 +576,11 @@ async def twin_identify(request: IdentifyRequest) -> IdentifyResponse:
         ),
         rms_k=fit.rms_k,
         condition_jtj=fit.condition_number,
+        qualification=QualificationResponse(
+            status=decision.status,
+            revision=outcome.model_revision,
+            trial_id=outcome.trial_id,
+            rejected_parameters=decision.rejected_parameters,
+        ),
+        activated=outcome.model_revision is not None and decision.status == "qualified",
     )

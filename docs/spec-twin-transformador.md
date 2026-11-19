@@ -101,8 +101,16 @@ $$V = 2^{(\theta_h - 98)/6}, \qquad L(t) = \int_0^t V(\tau)\, d\tau$$
   "cusum_pos": 2.1, "cusum_neg": 0.0,
   "alarm": "none",                    // none | warning | critical
   "fault_hypothesis": null,           // cooling_loss | sensor_bias | aging | overload
-  "life_consumed_h": 0.0142 }
+  "life_consumed_h": 0.0142,
+  "detection_eligible": true }        // qualified, sem ensaio ativo/invalidação
 ```
+
+Na API 0.9.0, `/twin/identify` informa `qualification` e `activated`.
+`/twin/state` separa os parâmetros/IC ativos do `candidate` da tentativa mais
+recente (null enquanto executa ou se falhou) e expõe `qualification` e
+`detection_eligible`. Falha ou
+interrupção deixa a sessão `unidentified`; rejeição de parâmetros fica
+`rejected`, preserva o modelo ativo anterior e bloqueia a detecção.
 
 # 7. Identificação paramétrica
 

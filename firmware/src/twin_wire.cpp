@@ -10,11 +10,11 @@ constexpr double kZeroCelsiusK = 273.15;
 
 // Capacidades fixas dos documentos ArduinoJson. StaticJsonDocument vive na
 // pilha de quem chama, sem heap: a DoD da issue #4 proíbe alocação em runtime.
-// 7 membros no request (I_load_before opcional); 9 na resposta. Como o corpo chega como const
+// 7 membros no request (I_load_before opcional); 10 na resposta. Como o corpo chega como const
 // char*, o parser duplica no pool toda string, chaves inclusive (~130 bytes só delas); 256 bytes
 // cobrem chaves, `alarm` e `fault_hypothesis` com folga.
 constexpr size_t kRequestDocCapacity = JSON_OBJECT_SIZE(7);
-constexpr size_t kReplyDocCapacity = JSON_OBJECT_SIZE(9) + 256;
+constexpr size_t kReplyDocCapacity = JSON_OBJECT_SIZE(10) + 256;
 
 double ToCelsius(double kelvin) { return kelvin - kZeroCelsiusK; }
 
