@@ -9,6 +9,7 @@ temperatures come from the exact ZOH recurrence, never from the twin.
 import asyncio
 import itertools
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -1123,6 +1124,65 @@ def test_trial_bounds_are_written_once_not_every_poll(
     # pending (no bounds yet) -> running: two distinct pairs at most.
     assert 1 <= len(with_bounds) <= 2
     assert len(writes) > 10
+
+
+@pytest.mark.parametrize("stage", ["running", "fitting"])
+def test_superseded_trial_is_409_without_rewriting_terminal_record_or_error_log(
+    plant: FakePlant,
+    fresh_twin_store: TwinStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    stage: str,
+) -> None:
+    original = fresh_twin_store.update_trial
+    replacements: list[int] = []
+
+    def take_over(trial_id: int, **values: Any) -> int | None:
+        if values.get("status") == stage and not replacements:
+            current = fresh_twin_store.load_trial(trial_id)
+            assert current is not None
+            lease_ns = int(FAST.lease_s * 1e9)
+            replacement, stale = fresh_twin_store.begin_trial(
+                "default", 9, current.heartbeat_ns + lease_ns, lease_ns
+            )
+            assert stale is not None and stale.trial_id == trial_id
+            replacements.append(replacement)
+        return original(trial_id, **values)
+
+    monkeypatch.setattr(fresh_twin_store, "update_trial", take_over)
+    response = identify()
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "trial_superseded"
+    previous = fresh_twin_store.load_trial(detail["trial_id"])
+    assert previous is not None
+    assert (previous.status, previous.reason) == ("interrupted", "orchestrator_lost")
+    replacement = fresh_twin_store.load_trial(replacements[0])
+    assert replacement is not None and replacement.status == "starting"
+    assert fresh_twin_store.load_model("default").candidate == replacement
+    if stage == "running":
+        assert plant.calls[-1] == ("cancel", detail["trial_id"])
+    assert ("cancel", replacement.trial_id) not in plant.calls
+    warnings = [r for r in caplog.records if getattr(r, "reason", None) == "trial_superseded"]
+    assert len(warnings) == 1
+    warning = warnings[0]
+    assert warning.levelno == logging.WARNING and warning.exc_info is None
+    assert getattr(warning, "trial_id", None) == detail["trial_id"]
+    assert getattr(warning, "session_id", None) == "default"
+    assert not any(r.levelno >= logging.ERROR for r in caplog.records)
+
+
+def test_a_busy_store_during_abort_still_logs_persistence_failure(
+    plant: FakePlant, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def busy(trial_id: int, **values: Any) -> None:
+        raise StoreBusy("another process writes")
+
+    monkeypatch.setattr(twin.api.store, "update_trial", busy)
+    assert identify().status_code == 503
+    errors = [r for r in caplog.records if r.getMessage() == "could not persist the trial outcome"]
+    assert len(errors) == 1 and errors[0].levelno == logging.ERROR
+    assert errors[0].exc_info is not None
 
 
 def test_openapi_422_admits_both_bodies() -> None:

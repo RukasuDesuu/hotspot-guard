@@ -489,6 +489,7 @@ async def run_identification(
         raise IdentifyError(503, "store_busy", f"{e}; retry", run.trial_id) from None
     except StaleState as e:
         await _abort(run, "interrupted", "trial_superseded", str(e))
+        log.warning("identification trial superseded", extra=run.context(reason="trial_superseded"))
         raise IdentifyError(409, "trial_superseded", str(e), run.trial_id) from None
     except IdentifyError as e:
         await _abort(run, "failed", e.code, e.message)
@@ -564,7 +565,10 @@ async def _abort(run: _Run, status: str, reason: str, detail: str) -> None:
             detail=detail,
             heartbeat_ns=run.wall_ns(),
         )
-    except Exception:  # pragma: no cover - the refusal being reported matters more
+    except Exception as e:
+        # The successor owns the terminal record and its persisted reason.
+        if isinstance(e, StaleState) and not isinstance(e, StoreBusy):
+            return
         log.exception("could not persist the trial outcome", extra=run.context())
 
 

@@ -22,6 +22,8 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   Novo ensaio invalida a elegibilidade; falhas/interrupções não são rejeições.
   Estado e vida não são resetados na troca; revisão e tempo protegem commits
   concorrentes, e 409 `trial_superseded` recusa resultados de ensaios antigos.
+  Essa recusa esperada gera warning, preserva o motivo terminal gravado pelo
+  sucessor e mantém o cancelamento do ensaio antigo, sem traceback de persistência.
   O CUSUM continua placeholder até a Fase 4. Migração preserva dados antigos
   sem qualificá-los automaticamente; parser do firmware aceita o campo novo.
 - **API 0.8.0 — `POST /twin/identify` (#20).** Uma chamada dispara o ensaio

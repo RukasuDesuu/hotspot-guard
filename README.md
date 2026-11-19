@@ -150,6 +150,10 @@ com uma qualificação válida e sem novo ensaio/invalidação. O CUSUM permanec
 placeholder até a Fase 4, que deverá consumir esse bloqueio antes de avançar
 seu estado. `alarm=none` sozinho não significa monitoramento habilitado.
 Replays mantêm predição/vida gravadas e mostram a elegibilidade atual.
+O resíduo logo após a ativação pode incluir um transitório de acomodação do
+estado térmico preservado ao modelo novo; isso não deve ser interpretado
+automaticamente como falha física. A Fase 4 deverá tratar essa estabilização
+antes de alimentar o CUSUM com o resíduo pós-ativação.
 
 Se o banco continuar ocupado ao gravar o ajuste final, o resultado ainda é
 devolvido e registrado no log: `activated=false`, revisão null. A sessão
@@ -162,6 +166,9 @@ planta ainda roda (cancelamento não entregue) também é cancelado pelo pedido
 seguinte, em vez de responder `plant_busy`. Se o cliente desistir antes do
 fim, o resultado continua gravado na tabela `trials`, mas nenhuma rota o
 expõe ainda.
+Ao observar que foi substituído, o orquestrador antigo responde 409
+`trial_superseded` e registra um warning com esse motivo. A linha terminal
+mantém `interrupted`/`orchestrator_lost`, gravado por quem reaproveitou a sessão.
 
 ### Firmware
 
