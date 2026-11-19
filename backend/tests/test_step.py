@@ -25,6 +25,7 @@ RESPONSE_KEYS = {
     "alarm",
     "fault_hypothesis",
     "life_consumed_h",
+    "detection_eligible",
 }
 
 
@@ -39,6 +40,7 @@ def test_step_default_alarm_state_is_none_with_no_fault_hypothesis() -> None:
     body = client.post("/twin/step", json=VALID_REQUEST).json()
     assert body["alarm"] == "none"
     assert body["fault_hypothesis"] is None
+    assert body["detection_eligible"] is False
 
 
 def test_step_missing_field_is_rejected() -> None:

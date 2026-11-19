@@ -34,10 +34,19 @@ from urllib.parse import urlsplit
 import numpy as np
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from twin.identify import FitResult, IdentificationWindow, InsufficientExcitation, InvalidFit, fit
+from twin.identify import (
+    THERMAL_PARAMETER_NAMES,
+    FitResult,
+    IdentificationWindow,
+    InsufficientExcitation,
+    InvalidFit,
+    fit,
+)
+from twin.model import NOMINAL
 from twin.storage import (
     ACTIVE_TRIAL_STATUSES,
     Sample,
+    StaleState,
     StoreBusy,
     TrialConflict,
     TwinState,
@@ -260,6 +269,7 @@ class IdentificationOutcome:
     t_end_s: float
     n_samples: int
     result: FitResult
+    model_revision: int | None = None
 
 
 FitRunner = Callable[[IdentificationWindow], Awaitable[FitResult]]
@@ -400,7 +410,7 @@ class _Run:
         except PlantError as e:
             self.fail(502, "plant_unreachable", f"plant did not answer the trial command: {e}")
 
-    async def heartbeat(self, **values: str | float | int | None) -> None:
+    async def heartbeat(self, **values: str | float | int | None) -> int | None:
         """Record liveness, plus any status change passed in ``values``.
 
         A bare heartbeat skips a busy store (another process holding the write
@@ -411,16 +421,16 @@ class _Run:
         trial_id = self.trial_id
         for attempt in range(3):
             try:
-                await asyncio.to_thread(
+                return await asyncio.to_thread(
                     self.store.update_trial, trial_id, heartbeat_ns=self.wall_ns(), **values
                 )
-                return
             except StoreBusy:
                 if not values:
-                    return
+                    return None
                 if attempt == 2:
                     raise
                 await self.sleep(0.2)
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def check_deadline(self, what: str) -> None:
         if self.monotonic() >= self.deadline:
@@ -477,6 +487,9 @@ async def run_identification(
         await _abort(run, "failed", "store_busy", str(e))
         log.warning("identification store stayed busy", extra=run.context(reason="store_busy"))
         raise IdentifyError(503, "store_busy", f"{e}; retry", run.trial_id) from None
+    except StaleState as e:
+        await _abort(run, "interrupted", "trial_superseded", str(e))
+        raise IdentifyError(409, "trial_superseded", str(e), run.trial_id) from None
     except IdentifyError as e:
         await _abort(run, "failed", e.code, e.message)
         log.warning("identification trial refused", extra=run.context(reason=e.code))
@@ -719,6 +732,17 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
                 await run.heartbeat()
                 run.check_deadline("the fit ran")
         result = task.result()
+        if (
+            result.ci95_half_width.shape != (4,)
+            or not np.isfinite(result.ci95_half_width).all()
+            or np.any(result.ci95_half_width < 0)
+            or any(not math.isfinite(getattr(result.params, n)) for n in THERMAL_PARAMETER_NAMES)
+            or any(
+                getattr(result.params, n) != getattr(NOMINAL, n)
+                for n in ("r_ratio", "x_exp", "y_exp")
+            )
+        ):
+            raise InvalidFit("fit must have finite parameters, valid confidence and fixed R/x/y")
     except InsufficientExcitation as e:
         run.fail(422, "insufficient_excitation", str(e))
     except BrokenExecutor as e:
@@ -744,8 +768,9 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
         "rms_k": result.rms_k,
         "condition_jtj": result.condition_number,
     }
+    model_revision = None
     try:
-        await run.heartbeat(status="succeeded", **record)
+        model_revision = await run.heartbeat(status="succeeded", **record)
     except StoreBusy:
         # Another process held the file through every retry. The fit is
         # valid and cost a 41 min trial: answer it, and leave the parameters
@@ -763,6 +788,7 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
         t_end_s=t_end,
         n_samples=len(samples),
         result=result,
+        model_revision=model_revision,
     )
 
 

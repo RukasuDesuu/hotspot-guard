@@ -16,7 +16,7 @@ const TwinSample kSample = {1234.5, 0.82, 298.15, 341.55, 357.35};
 const char kReply[] =
     "{\"theta_oil_pred\":67.9,\"theta_hs_pred\":83.7,\"residual_oil\":0.5,"
     "\"residual_hs\":0.5,\"cusum_pos\":2.1,\"cusum_neg\":0.0,\"alarm\":\"none\","
-    "\"fault_hypothesis\":null,\"life_consumed_h\":0.0142}";
+    "\"fault_hypothesis\":null,\"life_consumed_h\":0.0142,\"detection_eligible\":false}";
 
 }  // namespace
 

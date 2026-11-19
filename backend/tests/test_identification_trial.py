@@ -240,13 +240,58 @@ def test_one_call_runs_the_trial_and_returns_the_fit(
     assert [c for c in plant.calls if c[0] != "status"] == [("start", body["trial_id"])]
 
 
-def test_identify_is_not_activated_in_the_twin(plant: FakePlant) -> None:
-    assert identify().status_code == 200
+def test_identify_activates_only_a_qualified_fit(plant: FakePlant) -> None:
+    fitted = identify().json()
     state = client.get("/twin/state").json()
-    # Tarefa 3.6 decides whether a fit may replace nameplate; until then the
-    # twin keeps stepping with it, and /twin/state says so.
+    assert state["params"] == fitted["params"]
+    assert state["confidence_95"] == fitted["confidence_95"]
+    assert state["qualification"]["status"] == fitted["qualification"]["status"] == "qualified"
+    assert fitted["activated"] and state["detection_eligible"]
+    assert state["candidate"]["trial_id"] == fitted["trial_id"]
+
+
+def test_rejected_fit_is_observable_without_changing_active_params(
+    plant: FakePlant, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def out_of_range(window: IdentificationWindow) -> FitResult:
+        result = fit(window)
+        return replace(result, params=replace(result.params, tau_o_s=11000.0))
+
+    monkeypatch.setattr(twin.api, "fit_runner", out_of_range)
+    fitted = identify().json()
+    state = client.get("/twin/state").json()
+    assert fitted["qualification"]["status"] == "rejected" and not fitted["activated"]
+    assert state["qualification"]["status"] == "rejected" and not state["detection_eligible"]
     assert state["params"]["tau_o_s"] == 9000.0
-    assert state["confidence_95"]["tau_o_s"] is None
+    assert state["candidate"]["params"]["tau_o_s"] == 11000.0
+    assert state["qualification"]["rejected_parameters"][0]["name"] == "tau_o_s"
+    assert "twin qualification rejected" in caplog.text
+    posted = client.post(
+        "/twin/step",
+        json={
+            "t": plant.t + 60.0,
+            "I_load": 0.5,
+            "theta_amb": 25.0,
+            "theta_oil_meas": 60.0,
+            "theta_hs_meas": 70.0,
+        },
+    ).json()
+    assert not posted["detection_eligible"] and posted["cusum_pos"] == posted["cusum_neg"] == 0
+
+
+@pytest.mark.parametrize("widths", [np.array([np.nan] * 4), np.array([-1.0] * 4), np.ones(3)])
+def test_fit_without_valid_confidence_is_not_qualified(
+    plant: FakePlant, monkeypatch: pytest.MonkeyPatch, widths: np.ndarray
+) -> None:
+    async def invalid(window: IdentificationWindow) -> FitResult:
+        return replace(fit(window), ci95_half_width=widths)
+
+    monkeypatch.setattr(twin.api, "fit_runner", invalid)
+    response = identify()
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_fit"
+    state = client.get("/twin/state").json()
+    assert state["qualification"]["status"] == "unidentified" and not state["detection_eligible"]
 
 
 def test_request_is_strict_and_bounded() -> None:
@@ -1028,6 +1073,9 @@ def test_a_busy_store_at_the_end_still_returns_the_fit(
     monkeypatch.setattr(fresh_twin_store, "update_trial", busy_on_success)
     outcome = _run(fresh_twin_store, FakePlant(ticks_per_status=400))
     assert outcome.result.condition_number < 1e8
+    assert outcome.model_revision is None
+    session_model = fresh_twin_store.load_model("default")
+    assert session_model.status == "unidentified" and not session_model.detection_eligible
     record = fresh_twin_store.load_trial(outcome.trial_id)
     assert record is not None and record.status == "fitting"
 

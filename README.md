@@ -121,6 +121,7 @@ gravado na tabela `trials` do SQLite antes da resposta:
 | 409 | `plant_busy` | a planta roda outro ensaio |
 | 409 | `trial_cancelled`, `trial_rejected`, `trial_lost` | cancelado no painel, recusado pela planta, ou a planta reiniciou |
 | 409 | `window_in_the_past` | o twin já tem a sessão além do início do ensaio: a planta reiniciou na mesma sessão (#71) e a janela seria da execução anterior; recompile o firmware com outro `TWIN_SESSION_ID` e informe essa sessão no request |
+| 409 | `trial_superseded` | a execução perdeu a sessão para um ensaio mais recente; o resultado antigo não pode sobrescrever o modelo |
 | 422 | `incomplete_window` | falta amostra ou metadado `I_load_before` na janela — bit perdido não é interpolado (#67) |
 | 422 | `insufficient_excitation` | `cond(JᵀJ) ≥ 1e8` |
 | 422 | `invalid_fit` | ótimo na fronteira de busca ou TRF sem convergência |
@@ -129,9 +130,31 @@ gravado na tabela `trials` do SQLite antes da resposta:
 | 503 | `plant_not_configured`, `store_busy`, `fit_worker_failed` | sem `TWIN_PLANT_URL`; SQLite travado; o processo do ajuste morreu (o próximo pedido usa outro) |
 | 504 | `deadline_exceeded` | prazo esgotado, ou o ritmo medido da planta não alcança `t_end` dentro dele (verificado após 120 s); o ensaio é cancelado na planta |
 
-Os parâmetros identificados são **registrados, não ativados**: o twin continua
-integrando com a placa e `GET /twin/state` segue mostrando a placa até a
-aceitação de ±10 % (#21) decidir se o conjunto entra em serviço. Um ensaio cujo
+**Qualificação (API 0.9.0, #21):** os quatro parâmetros são comparados com
+`[0,9 × placa, 1,1 × placa]`, inclusive, sem arredondamento. Dentro da faixa,
+o candidato e seus IC são ativados em uma transação (`qualified`); fora dela,
+o candidato fica `rejected`, com os parâmetros reprovados e seus limites,
+e o modelo ativo anterior é preservado. R/x/y continuam fixos na placa.
+A troca preserva tempo, estado térmico e vida acumulada.
+
+`POST /twin/identify` traz `qualification` (estado, revisão, ensaio e parâmetros
+reprovados) e `activated`. `GET /twin/state` mantém `params`/`confidence_95`
+como o modelo **ativo**, expõe em `candidate` o candidato da tentativa mais
+recente se ela concluiu o ajuste (null enquanto executa ou se falhou), e
+a qualificação atual em `qualification`. Esses dados sobrevivem ao reinício.
+Uma sessão nova ou uma identificação iniciada fica `unidentified`: falha ou
+interrupção do ensaio não significa reprovação dos parâmetros.
+
+`detection_eligible`, no state e em cada resposta de `/twin/step`, só é true
+com uma qualificação válida e sem novo ensaio/invalidação. O CUSUM permanece
+placeholder até a Fase 4, que deverá consumir esse bloqueio antes de avançar
+seu estado. `alarm=none` sozinho não significa monitoramento habilitado.
+Replays mantêm predição/vida gravadas e mostram a elegibilidade atual.
+
+Se o banco continuar ocupado ao gravar o ajuste final, o resultado ainda é
+devolvido e registrado no log: `activated=false`, revisão null. A sessão
+permanece inelegível; um registro `interrupted` não significa `rejected`.
+Um ensaio cujo
 orquestrador morreu (backend reiniciado no meio) fica sem heartbeat; após
 120 s o próximo pedido o marca `interrupted`, cancela-o na planta, espera o
 cancelamento valer e começa outro. Um ensaio de execução já recusada que a

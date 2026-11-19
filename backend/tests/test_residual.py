@@ -215,8 +215,10 @@ def test_retry_racing_the_original_replays_the_winner(
     # commits first, so this commit is refused and must answer with its step.
     real_commit = fresh_twin_store.commit
 
-    def lose_the_race(session_id: str, sample: Any, state: Any, prev_t: float | None) -> None:
-        real_commit(session_id, sample, state, prev_t)
+    def lose_the_race(
+        session_id: str, sample: Any, state: Any, prev_t: float | None, **kwargs: Any
+    ) -> None:
+        real_commit(session_id, sample, state, prev_t, **kwargs)
         raise StaleState("lost the race")
 
     expected = _post(_sample(60.0, 0.8, 68.4, 84.2, session_id="twin"))
@@ -231,10 +233,12 @@ def test_commit_overtaken_by_another_sample_asks_for_a_retry(
     _post(_sample(60.0, 0.8, 68.4, 84.2))
     real_commit = fresh_twin_store.commit
 
-    def overtaken(session_id: str, sample: Any, state: Any, prev_t: float | None) -> None:
+    def overtaken(
+        session_id: str, sample: Any, state: Any, prev_t: float | None, **kwargs: Any
+    ) -> None:
         # Another sample (t=90) commits between this request's load and commit.
         real_commit(session_id, replace(sample, t=90.0), replace(state, t=90.0), prev_t)
-        real_commit(session_id, sample, state, prev_t)
+        real_commit(session_id, sample, state, prev_t, **kwargs)
 
     monkeypatch.setattr(fresh_twin_store, "commit", overtaken)
     response = client.post("/twin/step", json=_sample(120.0, 0.8, 68.5, 84.4))

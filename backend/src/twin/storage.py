@@ -15,18 +15,25 @@ atomic rename means a crash never leaves a half-written file.
 the integration and the consumed life instead of starting a session over.
 """
 
+import logging
+import math
 import os
 import sqlite3
 import threading
 import time
 from contextlib import closing
-from dataclasses import astuple, dataclass, fields
+from dataclasses import asdict, astuple, dataclass, fields
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import Literal, Self
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+from twin.identify import THERMAL_PARAMETER_NAMES, qualify
+from twin.model import NOMINAL, TwinParams
+
+log = logging.getLogger("twin.qualification")
 
 SCHEMA = pa.schema(
     [
@@ -220,6 +227,13 @@ CREATE TABLE IF NOT EXISTS twin_state (
 );
 {_STEPS_DDL}
 {_TRIALS_DDL}
+CREATE TABLE IF NOT EXISTS twin_model (
+    session_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    active_trial_id INTEGER,
+    candidate_trial_id INTEGER
+);
 """
 
 ACTIVE_TRIAL_STATUSES = ("starting", "running", "collecting", "fitting")
@@ -252,6 +266,32 @@ class TrialRecord:
     condition_jtj: float | None
     created_ns: int
     heartbeat_ns: int
+
+
+def trial_parameters(trial: TrialRecord) -> tuple[TwinParams, tuple[float, ...]]:
+    """Read a complete finite fit; incomplete/interrupted records cannot qualify."""
+    values = []
+    for name in (*THERMAL_PARAMETER_NAMES, *(f"ci95_{n}" for n in THERMAL_PARAMETER_NAMES)):
+        value = getattr(trial, name)
+        if value is None or not math.isfinite(value):
+            raise ValueError(f"trial {trial.trial_id} has no finite {name}")
+        values.append(float(value))
+    if any(v < 0 for v in values[4:]):
+        raise ValueError("confidence half widths must be non-negative")
+    return TwinParams(*values[:4]), tuple(values[4:])
+
+
+@dataclass(frozen=True)
+class SessionModel:
+    revision: int = 0
+    status: Literal["unidentified", "qualified", "rejected"] = "unidentified"
+    params: TwinParams = NOMINAL
+    confidence_95: tuple[float, ...] | None = None
+    candidate: TrialRecord | None = None
+
+    @property
+    def detection_eligible(self) -> bool:
+        return self.status == "qualified"
 
 
 _TRIAL_COLUMNS = [f.name for f in fields(TrialRecord)]
@@ -362,7 +402,13 @@ class TwinStore:
         return Sample(*row[:n]), TwinState(row[0], *row[n:])
 
     def commit(
-        self, session_id: str, sample: Sample, state: TwinState, prev_t: float | None
+        self,
+        session_id: str,
+        sample: Sample,
+        state: TwinState,
+        prev_t: float | None,
+        *,
+        expected_revision: int | None = None,
     ) -> None:
         """Log ``sample`` and make ``state`` the session's current state.
 
@@ -383,6 +429,13 @@ class TwinStore:
             # the check and the writes; sqlite3's implicit BEGIN would come
             # only at the first INSERT, after the check.
             self._begin_immediate(session_id)
+            if expected_revision is not None:
+                row = self._conn.execute(
+                    "SELECT revision FROM twin_model WHERE session_id = ?", (session_id,)
+                ).fetchone()
+                revision = 0 if row is None else row[0]
+                if revision != expected_revision:
+                    raise StaleState(f"session {session_id!r} model revision changed")
             row = self._conn.execute(
                 "SELECT t FROM twin_state WHERE session_id = ?", (session_id,)
             ).fetchone()
@@ -413,8 +466,14 @@ class TwinStore:
         matters. When to reset is the endpoint's policy, not the store's.
         """
         with self._lock, self._conn:
+            self._begin_immediate(session_id)
             self._conn.execute("DELETE FROM twin_state WHERE session_id = ?", (session_id,))
             self._conn.execute("DELETE FROM steps WHERE session_id = ?", (session_id,))
+            self._conn.execute(
+                "UPDATE twin_model SET revision = revision + 1, status = 'unidentified',"
+                " active_trial_id = NULL, candidate_trial_id = NULL WHERE session_id = ?",
+                (session_id,),
+            )
 
     def steps_between(self, session_id: str, t_first: float, t_last: float) -> list[Sample]:
         """Logged samples with ``t_first <= t <= t_last``, ordered by ``t``.
@@ -476,11 +535,18 @@ class TwinStore:
                 (max(int(last) + 1, now_ns // 1_000_000_000), session_id, seed, now_ns, now_ns),
             )
             trial_id = cur.lastrowid
+            self._conn.execute(
+                "INSERT INTO twin_model (session_id, revision, status, candidate_trial_id)"
+                " VALUES (?, 1, 'unidentified', ?) ON CONFLICT(session_id) DO UPDATE SET"
+                " revision = revision + 1, status = 'unidentified',"
+                " candidate_trial_id = excluded.candidate_trial_id",
+                (session_id, trial_id),
+            )
         if trial_id is None:  # pragma: no cover - sqlite3 always sets it after INSERT
             raise RuntimeError("SQLite returned no id for the new trial")
         return trial_id, stale
 
-    def update_trial(self, trial_id: int, **values: TrialValue) -> None:
+    def update_trial(self, trial_id: int, **values: TrialValue) -> int | None:
         """Overwrite the given columns of a trial row (status, times, results)."""
         unknown = set(values) - _TRIAL_UPDATABLE
         if unknown:
@@ -488,18 +554,77 @@ class TwinStore:
         if "status" in values and values["status"] not in _TRIAL_STATUSES:
             raise ValueError(f"unknown trial status {values['status']!r}")
         if not values:
-            return
+            return None
         assignments = ", ".join(f"{name} = ?" for name in values)
+        revision = None
         with self._lock, self._conn:
             # Explicit, so a writer in another process surfaces as StoreBusy
             # (which the orchestrator handles) instead of a bare
             # OperationalError at the UPDATE.
             self._begin_immediate(f"trial {trial_id}")
+            row = self._conn.execute(
+                f"SELECT {', '.join(_TRIAL_COLUMNS)} FROM trials WHERE trial_id = ?", (trial_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"trial {trial_id} does not exist")
+            previous = TrialRecord(*row)
+            if previous.status not in ACTIVE_TRIAL_STATUSES:
+                raise StaleState(f"trial {trial_id} is already {previous.status}")
             cur = self._conn.execute(
                 f"UPDATE trials SET {assignments} WHERE trial_id = ?", (*values.values(), trial_id)
             )
+            if values.get("status") == "succeeded":
+                row = self._conn.execute(
+                    f"SELECT {', '.join(_TRIAL_COLUMNS)} FROM trials WHERE trial_id = ?",
+                    (trial_id,),
+                ).fetchone()
+                params, _ = trial_parameters(TrialRecord(*row))
+                decision = qualify(params)
+                changed = self._conn.execute(
+                    "UPDATE twin_model SET revision = revision + 1, status = ?,"
+                    " active_trial_id = CASE WHEN ? = 'qualified' THEN ? ELSE active_trial_id END"
+                    " WHERE session_id = ? AND candidate_trial_id = ?",
+                    (decision.status, decision.status, trial_id, previous.session_id, trial_id),
+                )
+                if changed.rowcount != 1:
+                    raise StaleState(f"trial {trial_id} no longer owns the session model")
+                (revision,) = self._conn.execute(
+                    "SELECT revision FROM twin_model WHERE session_id = ?", (previous.session_id,)
+                ).fetchone()
         if cur.rowcount != 1:
             raise KeyError(f"trial {trial_id} does not exist")
+        if values.get("status") == "succeeded" and decision.status == "rejected":
+            log.warning(
+                "twin qualification rejected",
+                extra={
+                    "session_id": previous.session_id,
+                    "trial_id": trial_id,
+                    "revision": revision,
+                    "rejected_parameters": [asdict(p) for p in decision.rejected_parameters],
+                },
+            )
+        return revision
+
+    def load_model(self, session_id: str) -> SessionModel:
+        # One SELECT gives a consistent view even if another process activates
+        # a model while this request reads its parameters and confidence.
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT m.revision, m.status, "
+                + ", ".join(f"a.{c}" for c in _TRIAL_COLUMNS)
+                + ", "
+                + ", ".join(f"c.{c}" for c in _TRIAL_COLUMNS)
+                + " FROM twin_model m LEFT JOIN trials a ON a.trial_id = m.active_trial_id"
+                " LEFT JOIN trials c ON c.trial_id = m.candidate_trial_id WHERE m.session_id = ?",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return SessionModel()
+        n = len(_TRIAL_COLUMNS)
+        active = None if row[2] is None else TrialRecord(*row[2 : 2 + n])
+        candidate = None if row[2 + n] is None else TrialRecord(*row[2 + n :])
+        params, confidence = (NOMINAL, None) if active is None else trial_parameters(active)
+        return SessionModel(row[0], row[1], params, confidence, candidate)
 
     def load_trial(self, trial_id: int) -> TrialRecord | None:
         with self._lock:
