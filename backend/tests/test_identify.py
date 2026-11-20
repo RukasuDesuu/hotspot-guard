@@ -316,7 +316,7 @@ def constant_load_window(
 def test_ci95_covers_ground_truth_in_monte_carlo() -> None:
     # Seeds fixed in the #19 plan, kept apart from the Gate 3 -> 4 battery (#22).
     seeds = range(1000, 1040)
-    estimates, half_widths, covered = [], [], []
+    estimates, half_widths, covered, simultaneous_covered = [], [], [], []
     for seed in seeds:
         window, truth = trial_window(noise_k=0.3, seed=seed)
         result = fit(window)
@@ -324,6 +324,7 @@ def test_ci95_covers_ground_truth_in_monte_carlo() -> None:
         estimates.append(thermal_vector(result.params))
         half_widths.append(result.ci95_half_width)
         covered.append(np.abs(error) <= result.ci95_half_width)
+        simultaneous_covered.append(np.all(np.abs(error) <= result.simultaneous_ci95_half_width))
     # Marginal coverage per parameter, not joint: four correct 95 % intervals
     # all hold together in fewer runs. Tolerance fixed before looking at data:
     # one-sided binomial at 5 % does not reject coverage >= 95 % (36 of 40).
@@ -331,6 +332,7 @@ def test_ci95_covers_ground_truth_in_monte_carlo() -> None:
     # dtheta_or lands exactly on the bar (36/40): the seeds are fixed, so this is
     # not a flake, but any change in the optimizer path (e.g. a SciPy bump) moves it.
     assert np.all(hits >= stats.binom.ppf(0.05, len(seeds), 0.95)), hits
+    assert sum(simultaneous_covered) >= stats.binom.ppf(0.05, len(seeds), 0.95)
     # Coverage alone is loose at this many seeds; the spread of the estimates
     # must also match the width the covariance predicts, and stay unbiased.
     predicted_std = np.mean(half_widths, axis=0) / 1.96
@@ -353,6 +355,17 @@ def test_covariance_marginalizes_nuisance_states_with_2n_minus_6_dof() -> None:
     np.testing.assert_allclose(
         result.ci95_half_width, 1.9633 * np.sqrt(np.diag(expected)), rtol=1e-4
     )
+
+
+def test_simultaneous_ci95_controls_the_four_parameter_family() -> None:
+    result = fit(trial_window(noise_k=0.3)[0])
+    # t(1 - 0.05/(2*4), 722-6): the two nuisance states only reduce the dof.
+    np.testing.assert_allclose(
+        result.simultaneous_ci95_half_width,
+        2.5040333483584654 * np.sqrt(np.diag(result.covariance)),
+        rtol=1e-10,
+    )
+    assert np.all(result.simultaneous_ci95_half_width > result.ci95_half_width)
 
 
 def test_identification_trial_is_well_conditioned() -> None:

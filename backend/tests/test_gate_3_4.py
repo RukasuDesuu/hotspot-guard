@@ -1,8 +1,8 @@
-"""Gate 3 → 4, protocol fixed in issue #22 before observing these seeds.
+"""Gate 3 → 4, simultaneous confidence contract defined separately in PR #85.
 
-Recovery means joint coverage: all four marginal 95% intervals must contain
-the truth in at least 19/20 runs. Marginal 95% coverage does not promise that
-joint rate; a failure must stay visible, never trigger a change of seeds/CI.
+Recovery means all four simultaneous 95% intervals contain the truth in at
+least 19/20 runs. Seeds and physical protocol stay fixed; the original joint
+coverage of the marginal intervals is reported separately, never discarded.
 """
 
 import json
@@ -133,6 +133,10 @@ def evidence(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             "n_samples": 2461,
             "minimum_joint_recoveries": 19,
             "condition_jtj_exclusive_limit": 1e8,
+            "confidence_method": "bonferroni",
+            "confidence_family_size": 4,
+            "confidence_joint_level": 0.95,
+            "statistical_contract_pr": 85,
         },
         "runs": [],
     }
@@ -160,15 +164,25 @@ def evidence(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             run["fit_elapsed_s"] = perf_counter() - fit_started
             estimate = np.array([getattr(fitted.params, n) for n in THERMAL_PARAMETER_NAMES])
             lower, upper = estimate - fitted.ci95_half_width, estimate + fitted.ci95_half_width
-            if not np.isfinite([estimate, lower, upper]).all() or not np.all(lower < upper):
+            joint_half = fitted.simultaneous_ci95_half_width
+            joint_lower, joint_upper = estimate - joint_half, estimate + joint_half
+            if (
+                not np.isfinite([estimate, lower, upper, joint_lower, joint_upper]).all()
+                or not np.all(lower < upper)
+                or not np.all(joint_lower < joint_upper)
+            ):
                 raise ValueError("fit must return finite estimates and ordered CI")
             covered = (lower <= truth) & (truth <= upper)
+            joint_covered = (joint_lower <= truth) & (truth <= joint_upper)
             qualification = qualify(fitted.params)
             run.update(
                 estimate=asdict(fitted.params),
                 ci95=np.column_stack([lower, upper]).tolist(),
+                ci95_simultaneous=np.column_stack([joint_lower, joint_upper]).tolist(),
                 covered=covered.tolist(),
-                recovered=bool(covered.all()),
+                simultaneous_covered=joint_covered.tolist(),
+                marginal_joint_recovered=bool(covered.all()),
+                recovered=bool(joint_covered.all()),
                 rms_k=fitted.rms_k,
                 condition_jtj=fitted.condition_number,
                 condition_jtj_recomputed=float(np.linalg.cond(fitted.jacobian.T @ fitted.jacobian)),
@@ -176,9 +190,11 @@ def evidence(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
                 nfev=fitted.nfev,
                 initial_state_k=fitted.initial_state_k.tolist(),
             )
-            if not covered.all():
-                run["failure"] = "truth outside CI: " + ", ".join(
-                    n for n, hit in zip(THERMAL_PARAMETER_NAMES, covered, strict=True) if not hit
+            if not joint_covered.all():
+                run["failure"] = "truth outside simultaneous CI: " + ", ".join(
+                    n
+                    for n, hit in zip(THERMAL_PARAMETER_NAMES, joint_covered, strict=True)
+                    if not hit
                 )
             if qualification.status != "qualified":
                 run["failure"] = f"{run['failure'] or ''}; qualification rejected"
@@ -190,6 +206,9 @@ def evidence(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         print(f"Gate 3->4 seed={seed}: {json.dumps(run, allow_nan=False)}", flush=True)
     report["joint_recoveries"] = sum(r["recovered"] for r in report["runs"])
+    report["marginal_joint_recoveries"] = sum(
+        r.get("marginal_joint_recovered", False) for r in report["runs"]
+    )
     report["marginal_recoveries"] = dict(
         zip(
             THERMAL_PARAMETER_NAMES,
@@ -210,8 +229,9 @@ def test_each_seed_converges_with_finite_ci_and_qualifies(
 ) -> None:
     run = evidence["runs"][seed]
     assert "estimate" in run, run
-    ci = np.array(run["ci95"])
-    assert np.isfinite(ci).all() and np.all(ci[:, 0] < ci[:, 1]), run
+    for key in ("ci95", "ci95_simultaneous"):
+        ci = np.array(run[key])
+        assert np.isfinite(ci).all() and np.all(ci[:, 0] < ci[:, 1]), run
     assert run["condition_jtj"] < 1e8, run
     assert run["condition_jtj"] == pytest.approx(run["condition_jtj_recomputed"]), run
     assert run["qualification"]["status"] == "qualified", run

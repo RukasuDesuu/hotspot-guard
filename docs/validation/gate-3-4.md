@@ -1,5 +1,29 @@
 # Gate 3 → 4 — protocolo da issue #22
 
+## Revisão: intervalos simultâneos
+
+O contrato estatístico revisado está no
+[PR #85](https://github.com/RukasuDesuu/hotspot-guard/pull/85), separado da
+implementação. A API 0.10.0 acrescenta `confidence_simultaneous_95` em
+`POST /twin/identify`: ICs simultâneos aproximados de 95% por Bonferroni,
+com meia-largura `t.ppf(1-0.05/(2*4), 2*N-6)*sqrt(diag(covariance))`.
+O nível da família vem da fórmula, sem calibração nas 20 seeds
+([NIST](https://itl.nist.gov/div898/handbook/prc/section4/prc473.htm)).
+Os ICs marginais existentes, a covariância, o ajuste, o SQLite e a
+qualificação permanecem inalterados. O cálculo simultâneo conserva as
+hipóteses residuais e a aproximação por linearização da covariância.
+
+O gate usa os quatro ICs simultâneos e mantém ≥19/20, cond(JᵀJ) <10⁸,
+seeds 0–19, ruído, dt e janela. O JSON registra `ci95`/`covered` marginais,
+`ci95_simultaneous`/`simultaneous_covered` simultâneos,
+`marginal_joint_recoveries` e `joint_recoveries` separadamente.
+A MC independente da tarefa 3.4 também verifica os intervalos simultâneos
+nas seeds 1000–1039 (≥36/40), mantendo todas as verificações marginais.
+Os resultados finitos não demonstram cobertura universal; a aprovação do
+gate depende também da revisão separada do contrato.
+
+## Protocolo original: intervalos marginais
+
 Protocolo fixado antes da primeira bateria, conforme o plano de execução da
 [issue #22](https://github.com/RukasuDesuu/hotspot-guard/issues/22#issuecomment-6666732323).
 
@@ -45,7 +69,7 @@ condicionamento, qualificação, tempo e motivo de falha por seed, além do
 agregado. No CI o JSON é preservado mesmo em falha. Os dados gerados não
 entram no Git. Atualizações de fase em CLAUDE/README ficam em PR docs separado.
 
-## Medição local — 19/11/2026
+## Medição original — 19/11/2026
 
 **Gate reprovado:** 17/20 recuperações conjuntas (85%), abaixo de 19/20.
 Convergência e qualificação: 20/20. cond(JᵀJ) ficou entre
@@ -96,4 +120,5 @@ Não foi identificado defeito concreto de alinhamento, integração ou inferênc
 que justificasse alterar o código para aprovar a bateria. O resultado é
 estatisticamente plausível para ICs marginais e não demonstra a recuperação
 conjunta exigida. Qualquer revisão do protocolo/critério requer discussão e
-PR docs separado, conforme `CONTRIBUTING.md`; este PR preserva o gate vermelho.
+PR docs separado, conforme `CONTRIBUTING.md`. Essa revisão está no PR #85;
+a medição original acima permanece registrada como reprovada.

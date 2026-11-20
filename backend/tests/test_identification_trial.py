@@ -227,8 +227,13 @@ def test_one_call_runs_the_trial_and_returns_the_fit(
     assert body["n_samples"] == int(DURATION_S / 60.0) + 1
     for name in ("tau_o_s", "tau_w_s", "dtheta_or_k", "dtheta_hr_k"):
         low, high = body["confidence_95"][name]
+        simultaneous_low, simultaneous_high = body["confidence_simultaneous_95"][name]
         assert low < body["params"][name] < high
         assert low < getattr(TRUTH, name) < high, name
+        assert simultaneous_low < low < high < simultaneous_high
+        assert (simultaneous_high - simultaneous_low) / (high - low) == pytest.approx(
+            2.5040333483584654 / 1.9632827251228897
+        )
     assert (body["params"]["r_ratio"], body["params"]["x_exp"]) == (6.0, 0.8)
     assert 0.03 < body["rms_k"] < 0.07
     assert body["condition_jtj"] < 1e8
@@ -280,12 +285,21 @@ def test_rejected_fit_is_observable_without_changing_active_params(
     assert not posted["detection_eligible"] and posted["cusum_pos"] == posted["cusum_neg"] == 0
 
 
-@pytest.mark.parametrize("widths", [np.array([np.nan] * 4), np.array([-1.0] * 4), np.ones(3)])
+@pytest.mark.parametrize(
+    ("field", "values"),
+    [
+        ("ci95_half_width", np.array([np.nan] * 4)),
+        ("ci95_half_width", np.array([-1.0] * 4)),
+        ("ci95_half_width", np.ones(3)),
+        ("covariance", np.full((4, 4), np.nan)),
+        ("covariance", np.eye(3)),
+    ],
+)
 def test_fit_without_valid_confidence_is_not_qualified(
-    plant: FakePlant, monkeypatch: pytest.MonkeyPatch, widths: np.ndarray
+    plant: FakePlant, monkeypatch: pytest.MonkeyPatch, field: str, values: np.ndarray
 ) -> None:
     async def invalid(window: IdentificationWindow) -> FitResult:
-        return replace(fit(window), ci95_half_width=widths)
+        return replace(fit(window), **{field: values})
 
     monkeypatch.setattr(twin.api, "fit_runner", invalid)
     response = identify()

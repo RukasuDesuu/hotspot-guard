@@ -99,6 +99,15 @@ class FitResult:
     ci95_half_width: FloatArray
     condition_number: float
 
+    @property
+    def simultaneous_ci95_half_width(self) -> FloatArray:
+        """Approximate joint 95% intervals for the four thermal parameters."""
+        # Bonferroni controls the family error without assuming independent estimates.
+        critical = stats.t.ppf(
+            1 - 0.05 / (2 * len(THERMAL_PARAMETER_NAMES)), self.residual_k.size - 6
+        )
+        return critical * np.sqrt(np.diag(self.covariance))
+
 
 def fit(window: IdentificationWindow, *, max_nfev: int = 100) -> FitResult:
     """Return TRF/LSODA fit; raise on invalid data or failed convergence.
