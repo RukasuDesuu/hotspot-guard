@@ -112,6 +112,14 @@ recente (null enquanto executa ou se falhou) e expõe `qualification` e
 interrupção deixa a sessão `unidentified`; rejeição de parâmetros fica
 `rejected`, preserva o modelo ativo anterior e bloqueia a detecção.
 
+A API 0.10.0 deve acrescentar `confidence_simultaneous_95` à resposta de
+`POST /twin/identify`: quatro pares `[low, high]` em SI com cobertura conjunta
+aproximada de pelo menos 95%, pelo método de Bonferroni descrito na §7.
+`confidence_95` continua marginal, com a mesma semântica e persistência;
+`GET /twin/state` e os registros existentes não mudam. Os intervalos
+simultâneos são derivados do ajuste e retornados nessa resposta, sem nova
+persistência nem mudança na qualificação por ±10% da placa.
+
 # 7. Identificação paramétrica
 
 - Ensaio automatizado: patamar em K = 0.3 por 7 τ_o nominais, degrau para
@@ -121,7 +129,17 @@ interrupção deixa a sessão `unidentified`; rejeição de parâmetros fica
   para a unidade de referência (2.461 amostras a cada 60 s).
 - Estimador: mínimos quadrados não-lineares (`scipy.optimize.least_squares`) sobre {τ_o, τ_w, Δθ_or, Δθ_hr}.
 - Fixos por placa: R, x, y (não identificáveis com boa condição no ensaio proposto).
-- Incerteza: matriz de covariância via jacobiano no ótimo → IC 95% para cada parâmetro.
+- Incerteza marginal: matriz de covariância via jacobiano no ótimo → IC 95%
+  para cada parâmetro, preservados em `confidence_95`.
+- Incerteza conjunta: os quatro parâmetros formam uma família de ICs
+  simultâneos de 95% por Bonferroni: meia-largura
+  `t.ppf(1 - 0.05/(2*4), 2*N - 6) * sqrt(diag(covariance))`.
+  Os dois estados iniciais auxiliares entram nos graus de liberdade, mas não
+  na família de quatro parâmetros. A cobertura é aproximada, sob as mesmas
+  hipóteses de linearização local e resíduos independentes/homocedásticos
+  usadas pela covariância; Bonferroni não corrige violações dessas hipóteses.
+  A correção controla o erro da família sem exigir independência entre os
+  parâmetros ([NIST](https://itl.nist.gov/div898/handbook/prc/section4/prc473.htm)).
 - Critério de aceitação do twin: cada parâmetro identificado deve cair dentro de ±10 % do valor de placa; caso contrário, alerta e não entra em serviço.
 
 # 8. Detecção de falhas
