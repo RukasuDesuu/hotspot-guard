@@ -145,8 +145,27 @@ seguidos de 6 h de PRBS, conforme a spec §7). O protocolo off-nominal da
 da [issue #80](https://github.com/RukasuDesuu/hotspot-guard/issues/80)
 verifica separadamente o condicionamento para uma resposta lenta do óleo.
 
+Revisão estatística do protocolo 3.7: a recuperação conjunta deve usar os
+ICs simultâneos de 95% por Bonferroni da spec §7, retornados em
+`confidence_simultaneous_95`. Exigir os quatro ICs marginais de 95% na mesma
+run não representa cobertura conjunta de 95%; a medição original obteve
+17/20 e permanece registrada no PR #84. Esta revisão muda a família de
+intervalos avaliada pelo gate e requer revisão em PR docs separado da
+implementação, conforme `CONTRIBUTING.md`.
+
+Permanecem fixos: seeds 0–19, σ = 0,3 K, dt = 1 s, janela completa,
+recuperação dos quatro valores na mesma run em pelo menos 19/20 e
+cond(JᵀJ) < 10⁸ em todas. Reportar separadamente cobertura marginal por
+parâmetro, cobertura conjunta dos marginais e cobertura conjunta simultânea.
+A bateria independente de 40 seeds (1000–1039) da tarefa 3.4 mantém suas
+asserções marginais e verifica também a cobertura conjunta dos ICs simultâneos
+com o mesmo teste binomial unilateral de nível 5% já usado nessa bateria
+(≥36/40). Nenhuma
+dessas amostras finitas demonstra cobertura universal de 95%.
+
 **Gate 3 → 4:**
-- Planta sintética com params conhecidos: recuperação dentro de IC 95 % em ≥ 95 % das runs.
+- Planta sintética com params conhecidos: os quatro valores verdadeiros
+  dentro dos ICs simultâneos de 95% em ≥ 95% das 20 runs (≥19/20).
 - Condicionamento de `J^T J` < 10⁸ (senão o ensaio precisa mais excitação).
 
 ---
