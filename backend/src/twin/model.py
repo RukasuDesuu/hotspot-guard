@@ -17,6 +17,7 @@ two equations and lose the diagonal Jacobian below.
 
 import math
 from dataclasses import dataclass
+from threading import Lock
 from typing import ClassVar
 
 import numpy as np
@@ -31,6 +32,9 @@ FloatArray = npt.NDArray[np.float64]
 # Δθ_h honest near zero load, where a relative tolerance means nothing.
 RTOL = 1e-8
 ATOL = 1e-6
+# ODEPACK's LSODA instance is shared within a process. Requests for
+# independent sessions must not interleave nominal and ensemble solves.
+LSODA_LOCK = Lock()
 
 
 @dataclass(frozen=True)
@@ -159,16 +163,17 @@ def step(
     if dt_s == 0.0:
         return y0.copy()
     jac = jacobian(p)
-    sol = solve_ivp(
-        lambda _t, y: derivative(y, p, k_load, theta_amb_k),
-        (0.0, dt_s),
-        y0,
-        method="LSODA",
-        jac=lambda _t, _y: jac,
-        vectorized=True,
-        rtol=RTOL,
-        atol=ATOL,
-    )
+    with LSODA_LOCK:
+        sol = solve_ivp(
+            lambda _t, y: derivative(y, p, k_load, theta_amb_k),
+            (0.0, dt_s),
+            y0,
+            method="LSODA",
+            jac=lambda _t, _y: jac,
+            vectorized=True,
+            rtol=RTOL,
+            atol=ATOL,
+        )
     out: FloatArray = sol.y[:, -1] if sol.y.size else np.full(2, np.nan)
     # `success` alone is not enough: with finite inputs an overflow inside the
     # integration still comes back as a successful solve with a non-finite

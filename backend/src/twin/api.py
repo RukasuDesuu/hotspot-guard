@@ -1,6 +1,6 @@
 import json
 import math
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from enum import StrEnum
 from typing import Annotated, Any, Literal
@@ -12,7 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from twin import identification_trial, identify, life, model
+from twin import identification_trial, identify, life, model, uncertainty
 from twin.identification_trial import IdentifyError
 from twin.instrumentation import configure_logging, install_instrumentation
 from twin.storage import (
@@ -37,6 +37,7 @@ store = twin_store_from_env()
 plant_link: identification_trial.PlantLink | None = identification_trial.plant_link_from_env()
 identify_settings = identification_trial.settings_from_env()
 fit_runner: identification_trial.FitRunner = identification_trial.fit_in_process
+observation_sigmas = uncertainty.observation_sigmas_from_env()
 
 ZERO_CELSIUS_K = 273.15
 
@@ -69,7 +70,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # 0.8.0 adds POST /twin/identify.
 # 0.9.0 qualifies and activates fitted parameters, exposing detection eligibility.
 # 0.10.0 adds simultaneous intervals alongside identify's marginal intervals.
-app = FastAPI(title="Twin Trafo Backend", version="0.10.0", lifespan=_lifespan)
+# 0.11.0 exposes the predictive uncertainty of the residuals.
+app = FastAPI(title="Twin Trafo Backend", version="0.11.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -174,7 +176,15 @@ class StepRequest(BaseModel):
     )
 
 
-class StepResponse(BaseModel):
+PositiveSigma = Annotated[float, Field(gt=0.0, allow_inf_nan=False)]
+
+
+class ResidualUncertainty(BaseModel):
+    sigma_residual_oil_k: PositiveSigma | None
+    sigma_residual_hs_k: PositiveSigma | None
+
+
+class StepResponse(ResidualUncertainty):
     """Twin prediction, residual, CUSUM state, alarm and consumed life (spec §6)."""
 
     theta_oil_pred: float
@@ -215,6 +225,32 @@ PROFILE_STEP_S = 60.0
 MAX_SUBSTEPS = 60
 
 
+def _intervals(last: Sample, sample: Sample) -> Iterator[uncertainty.Interval]:
+    # The plant resamples K every simulated second and the load profile is
+    # linear between its PROFILE_STEP_S points, so between two consecutive
+    # samples K moves linearly from one value to the other. Holding the
+    # midpoint integrates that ramp to ~1e-3 K; holding the last K lags the
+    # hot-spot by half an interval, ~0.08 K on the daily profile, which is
+    # most of Gate 2 -> 3's 0.1 K budget. Ambient gets the same treatment.
+    #
+    # A longer interval means samples were lost (sample_ring overflow in a
+    # long outage). One midpoint step over the whole gap errs by ~0.9 K for
+    # a 60 min gap; substeps of at most PROFILE_STEP_S along the straight
+    # line between the two samples cut that to ~0.08 K. Past that the
+    # profile is not a line between the gap's ends, and only the detector
+    # knowing about the gap would help (issue #67).
+    dt = sample.t - last.t
+    end_load = sample.I_load if sample.I_load_before is None else sample.I_load_before
+    n = min(max(1, math.ceil(dt / PROFILE_STEP_S)), MAX_SUBSTEPS)
+    for i in range(n):
+        f = (i + 0.5) / n
+        yield (
+            last.I_load + f * (end_load - last.I_load),
+            last.theta_amb + f * (sample.theta_amb - last.theta_amb),
+            dt / n,
+        )
+
+
 def _advance(
     prev: tuple[Sample, TwinState] | None, sample: Sample, params: model.TwinParams = model.NOMINAL
 ) -> TwinState:
@@ -225,22 +261,6 @@ def _advance(
         life_s = 0.0
     else:
         last, state = prev
-        # The plant resamples K every simulated second and the load profile is
-        # linear between its PROFILE_STEP_S points, so between two consecutive
-        # samples K moves linearly from one value to the other. Holding the
-        # midpoint integrates that ramp to ~1e-3 K; holding the last K lags the
-        # hot-spot by half an interval, ~0.08 K on the daily profile, which is
-        # most of Gate 2 -> 3's 0.1 K budget. Ambient gets the same treatment.
-        #
-        # A longer interval means samples were lost (sample_ring overflow in a
-        # long outage). One midpoint step over the whole gap errs by ~0.9 K for
-        # a 60 min gap; substeps of at most PROFILE_STEP_S along the straight
-        # line between the two samples cut that to ~0.08 K. Past that the
-        # profile is not a line between the gap's ends, and only the detector
-        # knowing about the gap would help (issue #67).
-        dt = sample.t - state.t
-        end_load = sample.I_load if sample.I_load_before is None else sample.I_load_before
-        n = min(max(1, math.ceil(dt / PROFILE_STEP_S)), MAX_SUBSTEPS)
         y = np.array([state.theta_oil, state.delta_theta_hs])
         # Aging integrates over the same substeps (tarefa 2.4), not over the
         # interval's two ends: V doubles every 6 K, so a gap where the hot-spot
@@ -249,27 +269,56 @@ def _advance(
         # interval has elapsed — and a session resumed from SQLite picks the
         # integral up from the life its last committed state carries.
         life_s = state.life_consumed_s
-        for i in range(n):
-            f = (i + 0.5) / n
-            y_next = model.step(
-                y,
-                params,
-                # A discontinuity at t must not act on the preceding interval.
-                # Missing samples retain the existing gap approximation.
-                last.I_load + f * (end_load - last.I_load),
-                last.theta_amb + f * (sample.theta_amb - last.theta_amb),
-                dt / n,
-            )
-            life_s += life.life_increment_s(
-                float(y[0] + y[1]), float(y_next[0] + y_next[1]), dt / n
-            )
+        for load, ambient, dt in _intervals(last, sample):
+            y_next = model.step(y, params, load, ambient, dt)
+            life_s += life.life_increment_s(float(y[0] + y[1]), float(y_next[0] + y_next[1]), dt)
             y = y_next
     return TwinState(
         t=sample.t, theta_oil=float(y[0]), delta_theta_hs=float(y[1]), life_consumed_s=life_s
     )
 
 
-def _respond(sample: Sample, state: TwinState, detection_eligible: bool = False) -> StepResponse:
+def _advance_uncertainty(
+    session: str, session_model: SessionModel, prev: tuple[Sample, TwinState] | None, sample: Sample
+) -> tuple[bytes, uncertainty.Sigmas | None] | None:
+    covariance = session_model.covariance
+    if not session_model.detection_eligible or covariance is None:
+        return None
+
+    params = session_model.params
+    cached = (
+        None if prev is None else store.load_ensemble(session, session_model.revision, prev[0].t)
+    )
+    if cached == b"":
+        return b"", None
+    if cached is None:
+        initial = None if prev is None else (prev[1].theta_oil, prev[1].delta_theta_hs)
+        ensemble = uncertainty.Ensemble.start(
+            params,
+            np.asarray(covariance, dtype=np.float64),
+            session_model.uncertainty_seed,
+            sample.I_load,
+            sample.theta_amb,
+            initial,
+        )
+        if ensemble is None:
+            # Remember sampling exhaustion for this revision across workers.
+            return b"", None
+    else:
+        ensemble = uncertainty.Ensemble.from_bytes(cached)
+
+    if prev is not None:
+        ensemble = ensemble.advance(params, _intervals(prev[0], sample))
+    return ensemble.to_bytes(), ensemble.sigmas(observation_sigmas)
+
+
+def _respond(
+    sample: Sample,
+    state: TwinState,
+    detection_eligible: bool,
+    sigmas: uncertainty.Sigmas | None,
+) -> StepResponse:
+    oil_sigma, hs_sigma = sigmas if sigmas is not None else (None, None)
     theta_hs = state.theta_oil + state.delta_theta_hs
     return StepResponse(
         theta_oil_pred=state.theta_oil - ZERO_CELSIUS_K,
@@ -285,6 +334,8 @@ def _respond(sample: Sample, state: TwinState, detection_eligible: bool = False)
         fault_hypothesis=None,
         life_consumed_h=state.life_consumed_s / life.SECONDS_PER_HOUR,
         detection_eligible=detection_eligible,
+        sigma_residual_oil_k=oil_sigma,
+        sigma_residual_hs_k=hs_sigma,
     )
 
 
@@ -295,9 +346,10 @@ def twin_step(request: StepRequest) -> StepResponse:
         sample_log.append(**request.model_dump(exclude={"session_id"}))
     session = request.session_id
     sample = _to_si(request)
-    session_model = store.load_model(session)
-
-    logged = store.load_step(session, sample.t)
+    with store.read_snapshot():
+        session_model = store.load_model(session)
+        logged = store.load_step(session, sample.t)
+        replay_sigmas = None if logged is None else store.load_sigmas(session, sample.t)
     if logged is None:
         state = store.load(session)
         if state is None or sample.t > state.t:
@@ -309,6 +361,7 @@ def twin_step(request: StepRequest) -> StepResponse:
                 # state and silently zero the consumed life with it.
                 raise RuntimeError(f"session {session!r} has a state at t={state.t} but no step")
             new = _advance(prev, sample, session_model.params)
+            band = _advance_uncertainty(session, session_model, prev, sample)
             try:
                 store.commit(
                     session,
@@ -316,16 +369,22 @@ def twin_step(request: StepRequest) -> StepResponse:
                     new,
                     None if state is None else state.t,
                     expected_revision=session_model.revision,
+                    uncertainty=band,
                 )
                 # Fase 4 must advance its detector only behind this gate. No
                 # CUSUM exists yet; eligibility is distinct from alarm=none.
-                return _respond(sample, new, session_model.detection_eligible)
+                sigmas = None if band is None else band[1]
+                return _respond(sample, new, session_model.detection_eligible, sigmas)
             except StaleState:
                 # Another request moved the session after the load. A copy of
                 # this sample (a retry overlapping the original) is replayed
                 # below; anything else is transient, and a 503 makes
                 # twin_client retry from wherever the session is now.
-                logged = store.load_step(session, sample.t)
+                with store.read_snapshot():
+                    logged = store.load_step(session, sample.t)
+                    if logged is not None:
+                        session_model = store.load_model(session)
+                        replay_sigmas = store.load_sigmas(session, sample.t)
                 if logged is None:
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -338,7 +397,7 @@ def twin_step(request: StepRequest) -> StepResponse:
     if logged is not None and logged[0] == sample:
         # Predictions/life replay the committed sample. Eligibility describes
         # the current model, and may change when an identification starts.
-        return _respond(*logged, store.load_model(session).detection_eligible)
+        return _respond(*logged, session_model.detection_eligible, replay_sigmas)
     # Behind the session's last sample, or a different reading at a logged t:
     # most likely a plant that rebooted under the same session. Retrying cannot
     # fix it, hence a 409 (not retried by twin_client) instead of a 5xx.
@@ -398,7 +457,7 @@ def _qualification(session_model: SessionModel) -> QualificationResponse:
     )
 
 
-class StateResponse(BaseModel):
+class StateResponse(ResidualUncertainty):
     """Current twin parameters, their intervals and accumulated life (spec §6).
 
     A session with no samples answers 200 with t=null and zero life. Params
@@ -429,8 +488,14 @@ def twin_state(
         str, Query(min_length=1, max_length=SESSION_ID_MAX_LEN)
     ] = DEFAULT_SESSION,
 ) -> StateResponse:
-    state = store.load(session_id)
-    session_model = store.load_model(session_id)
+    with store.read_snapshot():
+        state = store.load(session_id)
+        session_model = store.load_model(session_id)
+        sigmas = (
+            store.load_sigmas(session_id, state.t, session_model.revision)
+            if state is not None and session_model.detection_eligible
+            else None
+        )
     candidate = session_model.candidate
     candidate_response = None
     if candidate is not None and candidate.status == "succeeded":
@@ -438,7 +503,10 @@ def twin_state(
         candidate_response = CandidateResponse(
             trial_id=candidate.trial_id, params=params, confidence_95=_confidence(params, half)
         )
+    oil_sigma, hs_sigma = sigmas if sigmas is not None else (None, None)
     return StateResponse(
+        sigma_residual_oil_k=oil_sigma,
+        sigma_residual_hs_k=hs_sigma,
         session_id=session_id,
         t=None if state is None else state.t,
         params=session_model.params,

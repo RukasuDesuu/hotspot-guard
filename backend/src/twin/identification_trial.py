@@ -49,9 +49,11 @@ from twin.storage import (
     StaleState,
     StoreBusy,
     TrialConflict,
+    TrialValue,
     TwinState,
     TwinStore,
 )
+from twin.uncertainty import checked_covariance
 
 log = logging.getLogger("twin.identify")
 
@@ -736,6 +738,10 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
                 await run.heartbeat()
                 run.check_deadline("the fit ran")
         result = task.result()
+        try:
+            covariance = checked_covariance(result.covariance)
+        except ValueError as e:
+            raise InvalidFit(str(e)) from e
         if (
             any(
                 half.shape != (4,) or not np.isfinite(half).all() or np.any(half < 0)
@@ -761,7 +767,7 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
     finally:
         task.cancel()
 
-    record = {
+    record: dict[str, TrialValue] = {
         "tau_o_s": result.params.tau_o_s,
         "tau_w_s": result.params.tau_w_s,
         "dtheta_or_k": result.params.dtheta_or_k,
@@ -772,6 +778,7 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
         "ci95_dtheta_hr_k": float(result.ci95_half_width[3]),
         "rms_k": result.rms_k,
         "condition_jtj": result.condition_number,
+        "covariance_json": json.dumps(covariance.tolist(), allow_nan=False),
     }
     model_revision = None
     try:

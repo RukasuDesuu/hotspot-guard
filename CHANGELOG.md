@@ -11,6 +11,14 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **API 0.11.0 — banda preditiva dos resíduos (#23).** `/twin/step` e
+  `/twin/state` expõem `sigma_residual_oil_k` e `sigma_residual_hs_k`.
+  O SQLite guarda a covariância do ajuste e o ensemble corrente de 500
+  membros por sessão. Cada passo guarda seus próprios σ para replays.
+  Um novo ensaio invalida a banda, e ajustes antigos sem covariância
+  exibem σ nulos até a próxima identificação qualificada.
+  O backend usa SciPy <1.17 até uma versão corrigir a retenção de memória
+  do LSODA ([SciPy #26373](https://github.com/scipy/scipy/issues/26373)).
 - **API 0.10.0 — ICs simultâneos de identificação (#22).**
   `POST /twin/identify` acrescenta `confidence_simultaneous_95`, com quatro
   intervalos de cobertura conjunta aproximada de 95% por Bonferroni,

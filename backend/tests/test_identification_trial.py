@@ -242,6 +242,17 @@ def test_one_call_runs_the_trial_and_returns_the_fit(
     assert record.status == "succeeded"
     assert record.tau_o_s == body["params"]["tau_o_s"]
     assert record.n_samples == body["n_samples"]
+    active = fresh_twin_store.load_model("default")
+    assert active.covariance is not None and active.uncertainty_seed == 44257
+    assert active == fresh_twin_store.load_model("default")
+    covariance = np.asarray(active.covariance)
+    assert covariance.shape == (4, 4)
+    assert np.any(np.triu(covariance, k=1) != 0.0)
+    diagonal = [
+        ((high - low) / (2.0 * 1.9632827251228897)) ** 2
+        for low, high in body["confidence_95"].values()
+    ]
+    np.testing.assert_allclose(np.diag(covariance), diagonal, rtol=1e-8)
     # The trial was started once; the plant never got a cancel.
     assert [c for c in plant.calls if c[0] != "status"] == [("start", body["trial_id"])]
 
