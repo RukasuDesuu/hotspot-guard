@@ -68,7 +68,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # 0.7.0 accepts pre-boundary load metadata for the identification trial.
 # 0.8.0 adds POST /twin/identify.
 # 0.9.0 qualifies and activates fitted parameters, exposing detection eligibility.
-app = FastAPI(title="Twin Trafo Backend", version="0.9.0", lifespan=_lifespan)
+# 0.10.0 adds simultaneous intervals alongside identify's marginal intervals.
+app = FastAPI(title="Twin Trafo Backend", version="0.10.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -348,7 +349,7 @@ def twin_step(request: StepRequest) -> StepResponse:
 
 
 class Confidence95(BaseModel):
-    """95 % interval [low, high] of each parameter Fase 3 identifies (spec §7).
+    """Intervals [low, high] of the parameters Fase 3 identifies (spec §7).
 
     R, x and y are fixed by nameplate, so they never get one. Null until the
     identification runs: the keys exist from now on so that filling them in
@@ -482,7 +483,11 @@ class IdentifyResponse(BaseModel):
     t_end_s: float = Field(description="Plant time of the trial's last sample [s]")
     n_samples: int
     params: model.TwinParams
-    confidence_95: Confidence95
+    confidence_95: Confidence95 = Field(description="Marginal 95% intervals, also stored in SQLite")
+    confidence_simultaneous_95: Confidence95 = Field(
+        description="Approximate joint 95% intervals for the four thermal parameters, "
+        "Bonferroni corrected; returned here only, not persisted"
+    )
     rms_k: float = Field(description="RMS of the oil and hot-spot residuals together [K]")
     condition_jtj: float = Field(description="cond(J^T J) over the six fitted columns, in SI")
     qualification: QualificationResponse
@@ -558,7 +563,7 @@ async def twin_identify(request: IdentifyRequest) -> IdentifyResponse:
     except IdentifyError as e:
         raise HTTPException(status_code=e.status_code, detail=e.as_detail()) from None
     fit = outcome.result
-    p, half = fit.params, [float(h) for h in fit.ci95_half_width]
+    p = fit.params
     decision = identify.qualify(p)
     return IdentifyResponse(
         session_id=outcome.session_id,
@@ -568,11 +573,9 @@ async def twin_identify(request: IdentifyRequest) -> IdentifyResponse:
         t_end_s=outcome.t_end_s,
         n_samples=outcome.n_samples,
         params=p,
-        confidence_95=Confidence95(
-            tau_o_s=_interval(p.tau_o_s, half[0]),
-            tau_w_s=_interval(p.tau_w_s, half[1]),
-            dtheta_or_k=_interval(p.dtheta_or_k, half[2]),
-            dtheta_hr_k=_interval(p.dtheta_hr_k, half[3]),
+        confidence_95=_confidence(p, tuple(float(h) for h in fit.ci95_half_width)),
+        confidence_simultaneous_95=_confidence(
+            p, tuple(float(h) for h in fit.simultaneous_ci95_half_width)
         ),
         rms_k=fit.rms_k,
         condition_jtj=fit.condition_number,

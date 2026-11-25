@@ -17,20 +17,26 @@
 // Uso:
 //     c++ -std=gnu++17 -O2 -I ../src -I ../test/native_stubs \
 //         plant_trajectory.cpp ../src/plant.cpp ../src/load_profile.cpp \
-//         ../src/trial_signal.cpp -o plant_trajectory
+//         ../src/trial_signal.cpp ../src/sensors.cpp -o plant_trajectory
 //     ./plant_trajectory <ambiente_K> <duração_s>
 //     ./plant_trajectory <ambiente_K> --trial <tau_o_s>
+//     ./plant_trajectory <ambiente_K> --trial <tau_o_s> <tau_w_s> <dtheta_or_K> <dtheta_hr_K>
+//     <seed>
+// A forma longa acrescenta oil_meas,hs_meas,I_load_before,theta_amb ao CSV,
+// usando os sensores reais; a seed do PRBS permanece kDefaultSeed (não zero).
 //
 // Saída: uma linha CSV por amostra, `t_s,k_load,theta_oil_k,theta_hs_k`, em SI.
 // Temperaturas em kelvin: a conversão para °C é do consumidor, como no resto
 // do projeto.
 
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 #include "plant.h"
+#include "sensors.h"
 #include "trial_signal.h"
 
 namespace {
@@ -40,21 +46,35 @@ namespace {
 trial_signal::Profile g_profile;
 double LoadAt(double t_sim_s) { return g_profile.KAt(t_sim_s); }
 
-void PrintSample() {
+void PrintSample(sensors::SensorArray* readings, double theta_amb_k) {
   const PlantState& s = plant_state();
   // %.17g: a trajetória é lida por um teste que compara contra o integrador do
   // backend com tolerância de milikelvin, então o texto não pode ser o que
   // introduz erro. 17 dígitos significativos é o round-trip exato de um double.
-  std::printf("%.17g,%.17g,%.17g,%.17g\n", s.t_sim_s, LoadAt(s.t_sim_s), s.theta_oil_k,
+  std::printf("%.17g,%.17g,%.17g,%.17g", s.t_sim_s, LoadAt(s.t_sim_s), s.theta_oil_k,
               plant_theta_hotspot_k(s));
+  if (readings != nullptr) {
+    double before = 0.0;
+    if (!g_profile.interval_end_load(s.t_sim_s, before)) std::abort();
+    const float oil = readings->read(sensors::kOil, static_cast<float>(s.theta_oil_k));
+    const float hs =
+        readings->read(sensors::kHotspot, static_cast<float>(plant_theta_hotspot_k(s)));
+    std::printf(",%.17g,%.17g,%.17g,%.17g", static_cast<double>(oil), static_cast<double>(hs),
+                before, theta_amb_k);
+  }
+  std::putchar('\n');
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
   const bool trial = argc >= 3 && std::strcmp(argv[2], "--trial") == 0;
-  if (argc != (trial ? 4 : 3)) {
-    std::fprintf(stderr, "uso: %s <ambiente_K> <duracao_s | --trial tau_o_s>\n", argv[0]);
+  const bool measured = trial && argc == 8;
+  if (argc != (trial ? 4 : 3) && !measured) {
+    std::fprintf(stderr,
+                 "uso: %s <ambiente_K> <duracao_s | --trial tau_o_s "
+                 "[tau_w_s dtheta_or_K dtheta_hr_K seed]>\n",
+                 argv[0]);
     return 2;
   }
   const double theta_amb_k = std::atof(argv[1]);
@@ -65,18 +85,33 @@ int main(int argc, char** argv) {
   }
 
   PlantParams params = kPlantNominal;
+  sensors::SensorArray readings;
   if (trial) {
-    char* end = nullptr;
-    params.tau_o_s = std::strtod(argv[3], &end);
-    if (*end != '\0' || !std::isfinite(params.tau_o_s) || params.tau_o_s <= 0.0) {
-      std::fprintf(stderr, "tau_o_s deve ser positivo e finito\n");
-      return 2;
+    double* thermal[] = {&params.tau_o_s, &params.tau_w_s, &params.dtheta_or_k,
+                         &params.dtheta_hr_k};
+    for (int i = 0; i < (measured ? 4 : 1); ++i) {
+      char* end = nullptr;
+      *thermal[i] = std::strtod(argv[3 + i], &end);
+      if (end == argv[3 + i] || *end != '\0' || !std::isfinite(*thermal[i]) || *thermal[i] <= 0.0) {
+        std::fprintf(stderr, "parametros termicos devem ser positivos e finitos\n");
+        return 2;
+      }
+    }
+    if (measured) {
+      char* end = nullptr;
+      errno = 0;
+      const auto seed = std::strtoull(argv[7], &end, 10);
+      if (end == argv[7] || *end != '\0' || argv[7][0] == '-' || errno == ERANGE) {
+        std::fprintf(stderr, "seed deve ser um inteiro uint64\n");
+        return 2;
+      }
+      readings.reseed(seed);
     }
     if (!g_profile.start(0.0)) return 2;
   }
   const PlantInput initial = {LoadAt(0.0), theta_amb_k};
   plant_reset(params, initial);
-  PrintSample();
+  PrintSample(measured ? &readings : nullptr, theta_amb_k);
 
   const double sample_period_s = kPlantDtS * kPlantTimeCompression;
   const long samples = static_cast<long>(duration_s / sample_period_s);
@@ -85,7 +120,7 @@ int main(int argc, char** argv) {
       const PlantInput u = {LoadAt(plant_state().t_sim_s), theta_amb_k};
       plant_step(params, u, kPlantDtS);
     }
-    PrintSample();
+    PrintSample(measured ? &readings : nullptr, theta_amb_k);
   }
   return 0;
 }

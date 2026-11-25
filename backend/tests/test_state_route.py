@@ -204,10 +204,10 @@ def test_rejected_candidate_and_active_model_remain_distinct_after_restart(
 
 def test_openapi_exposes_qualification_and_eligibility() -> None:
     schema = twin.api.app.openapi()
-    assert schema["info"]["version"] == "0.9.0"
+    assert schema["info"]["version"] == "0.10.0"
     for name, required in {
         "StepResponse": {"detection_eligible"},
-        "IdentifyResponse": {"qualification", "activated"},
+        "IdentifyResponse": {"qualification", "activated", "confidence_simultaneous_95"},
         "QualificationResponse": {"status", "revision", "trial_id", "rejected_parameters"},
     }.items():
         assert required <= set(schema["components"]["schemas"][name]["required"])

@@ -737,9 +737,10 @@ async def _orchestrate(run: _Run, fit_runner: FitRunner) -> IdentificationOutcom
                 run.check_deadline("the fit ran")
         result = task.result()
         if (
-            result.ci95_half_width.shape != (4,)
-            or not np.isfinite(result.ci95_half_width).all()
-            or np.any(result.ci95_half_width < 0)
+            any(
+                half.shape != (4,) or not np.isfinite(half).all() or np.any(half < 0)
+                for half in (result.ci95_half_width, result.simultaneous_ci95_half_width)
+            )
             or any(not math.isfinite(getattr(result.params, n)) for n in THERMAL_PARAMETER_NAMES)
             or any(
                 getattr(result.params, n) != getattr(NOMINAL, n)

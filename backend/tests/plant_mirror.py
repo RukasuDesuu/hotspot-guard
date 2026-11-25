@@ -108,6 +108,7 @@ def _plant_binary() -> Path:
             str(_FIRMWARE / "src" / "plant.cpp"),
             str(_FIRMWARE / "src" / "load_profile.cpp"),
             str(_FIRMWARE / "src" / "trial_signal.cpp"),
+            str(_FIRMWARE / "src" / "sensors.cpp"),
             "-o",
             str(out),
         ],

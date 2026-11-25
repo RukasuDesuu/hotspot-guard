@@ -11,6 +11,19 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **API 0.10.0 — ICs simultâneos de identificação (#22).**
+  `POST /twin/identify` acrescenta `confidence_simultaneous_95`, com quatro
+  intervalos de cobertura conjunta aproximada de 95% por Bonferroni,
+  derivados da covariância e de `2*N-6` graus de liberdade. Os campos
+  `confidence_95`, os dados antigos no SQLite e `GET /twin/state` mantêm seus
+  ICs marginais; não há migração nem alteração da qualificação ±10%.
+  A definição estatística é revisada separadamente no PR #85.
+- **Teste do Gate 3 → 4 (#22):** bateria de 20 seeds fixas com planta,
+  sensores e sinal de ensaio C++ reais, quatro parâmetros off-nominal,
+  janela completa e ajuste/IC/qualificação do backend. Exige recuperação
+  conjunta em ≥19/20 e cond(JᵀJ) < 10⁸ em todas as runs; preserva JSON por
+  seed como artefato CI, inclusive em falha. O relatório conserva também
+  a cobertura marginal e a cobertura conjunta dos marginais originais.
 - **API 0.9.0 — qualificação e ativação por sessão (#21).** Os quatro
   parâmetros térmicos são aceitos dentro de ±10% da placa (limites inclusivos).
   Parâmetros/IC aceitos são promovidos junto com `qualified` em uma transação;
