@@ -183,12 +183,14 @@ A predição, os resíduos, os σ e a vida seguem os valores gravados no passo.
   sob um `k` diferente parte de acumuladores zerados.
 - O CUSUM inicia na primeira amostra com os dois σ positivos e finitos
   gravada a partir de `5 × max(τ_o, τ_w)` segundos simulados após a primeira
-  amostra da revisão qualificada. Após uma lacuna superior a 120 s, os
-  acumuladores são zerados e a carência recomeça na primeira amostra
-  recebida, para que o erro da previsão com entradas interpoladas decaia.
-  Uma fila de amostras recebidas de uma vez na cadência nominal preserva
-  a continuidade. Durante ensaio, carência ou indisponibilidade da banda,
-  o passo fica inelegível com escores zerados. Um escore fora da faixa
+  amostra da revisão qualificada. Uma lacuna acima de duas cadências (120 s
+  simulados) zera os acumuladores antes da próxima amostra. Acima de 30 min
+  simulados, a próxima amostra também reinicia a carência para deixar decair
+  o erro da previsão com entradas interpoladas. Esse limite de 30 min foi
+  verificado com o perfil diário nominal e os padrões do detector.
+  Uma fila de amostras recebidas de uma vez na cadência nominal preserva a
+  continuidade. Durante ensaio, carência ou indisponibilidade da banda,
+  o passo fica inelegível com escores zerados. Um acumulador fora da faixa
   numérica representável também zera a evidência e deixa o passo inelegível.
 - Classificação heurística da hipótese de falha pelo padrão do resíduo:
   - Bias constante no óleo → deriva de sensor

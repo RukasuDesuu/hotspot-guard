@@ -28,6 +28,8 @@ docs/        Especificação e plano de execução
 ## Setup local
 
 Pré-requisitos: Python 3.11+, [`uv`](https://docs.astral.sh/uv/), [PlatformIO Core](https://platformio.org/install/cli), Docker (opcional, para InfluxDB/Grafana).
+O backend usa [SQLite 3.25 ou superior](https://sqlite.org/releaselog/3_25_0.html)
+para recuperar a carência a partir da telemetria em bancos antigos.
 
 ### Backend
 
@@ -156,9 +158,10 @@ pelo σ do seu canal. Configure `TWIN_CUSUM_K` (padrão `0.5`) e `TWIN_CUSUM_H`
 `detection_eligible` em `/twin/step` e `/twin/state` indica que a revisão
 qualificada tem os dois σ e uma amostra gravada após a carência de
 `5 × max(τ_o, τ_w)` em tempo simulado. A contagem começa na primeira amostra
-gravada da revisão e recomeça na primeira amostra após qualquer lacuna acima
-de 120 s. Durante a carência, os escores ficam zerados enquanto o estado
-térmico se acomoda. Com os parâmetros nominais, são 12 h 30 min simulados.
+gravada da revisão. Uma lacuna acima de 120 s zera os acumuladores. Acima de
+30 min, a primeira amostra após a lacuna também reinicia a carência para dar
+tempo ao estado térmico de se recuperar. Durante a carência, os escores
+ficam zerados. Com os parâmetros nominais, são 12 h 30 min simulados.
 Alterar `k` reinicia os acumuladores e preserva a contagem da carência.
 Replays devolvem a predição, os resíduos e a vida do passo original. Os
 escores gravados exigem a revisão ativa e o mesmo valor de `k`.

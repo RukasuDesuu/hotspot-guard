@@ -8,7 +8,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True, slots=True)
 class CusumConfig:
     k: float = 0.5
-    h: float = 5.0
+    h: float = 5.0  # The alarm state machine in #25 will consume this threshold.
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.k) or self.k < 0.0:
@@ -43,6 +43,12 @@ class CusumState:
     @property
     def negative(self) -> float:
         return max(self.oil_neg, self.hs_neg)
+
+    @property
+    def is_finite(self) -> bool:
+        return all(
+            math.isfinite(score) for score in (self.oil_pos, self.oil_neg, self.hs_pos, self.hs_neg)
+        )
 
     def advance(self, oil_z: float, hs_z: float, k: float) -> "CusumState":
         return CusumState(

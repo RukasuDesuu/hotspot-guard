@@ -229,7 +229,10 @@ PROFILE_STEP_S = 60.0
 MAX_SUBSTEPS = 60
 # Thermal error left by activation or a gap decays during continuous telemetry.
 CUSUM_SETTLING_CONSTANTS = 5
-CUSUM_MAX_GAP_S = 120.0
+# Allow one missed reading at the nominal cadence before clearing evidence.
+CUSUM_RESET_GAP_S = 2 * PROFILE_STEP_S
+# Interpolation across 30 minutes stays inside the default deadband on the nominal profile.
+CUSUM_SETTLING_GAP_S = 30 * 60.0
 
 
 def _intervals(last: Sample, sample: Sample) -> Iterator[uncertainty.Interval]:
@@ -398,18 +401,20 @@ def twin_step(request: StepRequest) -> StepResponse:
         settling_since, previous_scores = None, None
         if session_model.detection_eligible:
             revision = session_model.revision
-            if prev_t is None or sample.t - prev_t > CUSUM_MAX_GAP_S:
+            gap_s = 0.0 if prev_t is None else sample.t - prev_t
+            if prev_t is None or gap_s > CUSUM_SETTLING_GAP_S:
                 settling_since = sample.t
             else:
                 saved = store.load_cusum(session, prev_t, revision)
                 if saved is not None and saved.k is not None:
                     settling_since = saved.settling_since
-                    previous_scores = saved.scores_for(cusum_config.k)
+                    if gap_s <= CUSUM_RESET_GAP_S:
+                        previous_scores = saved.scores_for(cusum_config.k)
                 else:
                     legacy_origin = store.legacy_cusum_origin(
                         session,
                         revision,
-                        CUSUM_MAX_GAP_S,
+                        CUSUM_SETTLING_GAP_S,
                         None if saved is None else saved.settling_since,
                     )
                     settling_since = sample.t if legacy_origin is None else legacy_origin
@@ -427,7 +432,7 @@ def twin_step(request: StepRequest) -> StepResponse:
             scores = (previous_scores or CusumState()).advance(
                 oil / sigmas[0], hs / sigmas[1], cusum_config.k
             )
-            if not (math.isfinite(scores.positive) and math.isfinite(scores.negative)):
+            if not scores.is_finite:
                 # An unrepresentable score would poison every subsequent step.
                 scores = None
         cusum = CusumStep(settling_since, cusum_config.k, scores)

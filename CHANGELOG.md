@@ -16,8 +16,10 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   Os escores, a prontidão e o `k` são gravados junto com a amostra.
   `TWIN_CUSUM_K` e `TWIN_CUSUM_H` configuram os padrões `0.5` e `5.0` na
   inicialização. Mudar `k` reinicia os acumuladores. `detection_eligible`
-  exige uma revisão qualificada, banda disponível e carência de
-  `5 × max(τ_o, τ_w)` após ativação ou lacuna acima de 120 s simulados.
+  indicava a qualificação da revisão e agora informa se o CUSUM pontuou a
+  amostra da resposta. Consulte `qualification` para o estado da revisão.
+  A carência é de `5 × max(τ_o, τ_w)` após ativação ou lacuna acima de 30 min
+  simulados. Lacunas acima de 120 s zeram a evidência acumulada.
 - **API 0.11.0 — banda preditiva dos resíduos (#23).** `/twin/step` e
   `/twin/state` expõem `sigma_residual_oil_k` e `sigma_residual_hs_k`.
   O SQLite guarda a covariância do ajuste e o ensemble corrente de 500

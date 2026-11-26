@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 import twin.api
 from twin import life, model
-from twin.detect import CusumConfig
+from twin.detect import CusumConfig, CusumState
 from twin.storage import TwinStore
 
 client = TestClient(twin.api.app)
@@ -491,7 +491,7 @@ def test_cusum_restart_retry_gap_and_inactive_revision(
         assert client.post("/twin/step", json=_nominal_sample(READY_T)).status_code == 409
         assert _counts(_post_sample(READY_T + 120, biased=True)) == pytest.approx((3.0, 3.0))
         after_gap = _post_sample(READY_T + 241, biased=True)
-        assert not after_gap["detection_eligible"] and _counts(after_gap) == (0.0, 0.0)
+        assert after_gap["detection_eligible"] and _counts(after_gap) == pytest.approx((1.5, 1.5))
         trial, _ = store.begin_trial("default", 17, 1000, 100)
         assert not _state().json()["detection_eligible"]
         assert _post_sample(READY_T, biased=True) == {
@@ -506,6 +506,19 @@ def test_cusum_restart_retry_gap_and_inactive_revision(
         complete_fit(store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
         new_revision = _post_sample(READY_T + 361, biased=True)
         assert not new_revision["detection_eligible"] and _counts(new_revision) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(("gap_s", "eligible"), [(1800, True), (1801, False)])
+def test_only_gaps_over_thirty_minutes_restart_settling(
+    fresh_twin_store: TwinStore, gap_s: int, eligible: bool
+) -> None:
+    complete_fit(fresh_twin_store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
+    _post_contiguous(SAMPLE["t"], READY_T)
+    assert _counts(_post_sample(READY_T, biased=True)) == pytest.approx((1.5, 1.5))
+    resumed = _post_sample(READY_T + gap_s, biased=True)
+    assert resumed["detection_eligible"] is eligible
+    assert _state().json()["detection_eligible"] is eligible
+    assert _counts(resumed) == pytest.approx((1.5, 1.5) if eligible else (0.0, 0.0))
 
 
 def test_overlapping_retry_advances_cusum_once(
@@ -550,11 +563,12 @@ def test_old_band_rows_supply_warmup_origin_and_replay_with_zero_scores(
         assert ready["detection_eligible"] and _counts(ready) == pytest.approx((1.5, 1.5))
 
 
-def test_old_cusum_rows_without_k_recover_the_last_gap_from_telemetry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("gap_s", "eligible"), [(180, True), (1801, False)])
+def test_old_cusum_rows_without_k_recover_the_last_long_gap_from_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gap_s: int, eligible: bool
 ) -> None:
     path = tmp_path / "untagged-cusum.db"
-    gap_end = READY_T + 180
+    gap_end = READY_T + gap_s
     with TwinStore(path) as store:
         monkeypatch.setattr(twin.api, "store", store)
         complete_fit(store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
@@ -571,9 +585,30 @@ def test_old_cusum_rows_without_k_recover_the_last_gap_from_telemetry(
     with TwinStore(path) as store:
         monkeypatch.setattr(twin.api, "store", store)
         assert not _state().json()["detection_eligible"]
-        assert _post_sample(gap_end, biased=True) == after_gap
+        assert _post_sample(gap_end, biased=True) == {
+            **after_gap,
+            "detection_eligible": False,
+            "cusum_pos": 0.0,
+            "cusum_neg": 0.0,
+        }
         continued = _post_sample(gap_end + 60, biased=True)
-        assert not continued["detection_eligible"] and _counts(continued) == (0.0, 0.0)
+        assert continued["detection_eligible"] is eligible
+        assert _counts(continued) == pytest.approx((1.5, 1.5) if eligible else (0.0, 0.0))
+
+
+def test_nonfinite_hotspot_score_cannot_hide_behind_finite_oil_score(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    complete_fit(fresh_twin_store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
+    _post_contiguous(SAMPLE["t"], READY_T)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            CusumState, "advance", lambda *_: CusumState(oil_pos=1.0, hs_pos=float("nan"))
+        )
+        rejected = _post_sample(READY_T, biased=True)
+    assert not rejected["detection_eligible"] and _counts(rejected) == (0.0, 0.0)
+    assert _post_sample(READY_T, biased=True) == rejected
+    assert _counts(_post_sample(READY_T + 60, biased=True)) == pytest.approx((1.5, 1.5))
 
 
 def test_cusum_overflow_keeps_the_thermal_step_and_clears_evidence(
