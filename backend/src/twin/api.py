@@ -13,9 +13,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from twin import identification_trial, identify, life, model, uncertainty
+from twin.detect import CusumState, cusum_config_from_env
 from twin.identification_trial import IdentifyError
 from twin.instrumentation import configure_logging, install_instrumentation
 from twin.storage import (
+    CusumStep,
     Sample,
     SampleLog,
     SessionModel,
@@ -38,6 +40,7 @@ plant_link: identification_trial.PlantLink | None = identification_trial.plant_l
 identify_settings = identification_trial.settings_from_env()
 fit_runner: identification_trial.FitRunner = identification_trial.fit_in_process
 observation_sigmas = uncertainty.observation_sigmas_from_env()
+cusum_config = cusum_config_from_env()
 
 ZERO_CELSIUS_K = 273.15
 
@@ -71,7 +74,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # 0.9.0 qualifies and activates fitted parameters, exposing detection eligibility.
 # 0.10.0 adds simultaneous intervals alongside identify's marginal intervals.
 # 0.11.0 exposes the predictive uncertainty of the residuals.
-app = FastAPI(title="Twin Trafo Backend", version="0.11.0", lifespan=_lifespan)
+# 0.12.0 reports persisted CUSUM scores and gates detection on readiness.
+app = FastAPI(title="Twin Trafo Backend", version="0.12.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -223,6 +227,9 @@ PROFILE_STEP_S = 60.0
 # 12 h gap give the same 6.35 K as 60. Uncapped, a 55 h gap (a ~1 h outage of
 # wall clock) took 3300 solve_ivp calls and 584 ms, past twin_client's 500 ms.
 MAX_SUBSTEPS = 60
+# Five time constants let the preserved thermal state settle after activation.
+CUSUM_SETTLING_CONSTANTS = 5
+CUSUM_MAX_GAP_S = 120.0
 
 
 def _intervals(last: Sample, sample: Sample) -> Iterator[uncertainty.Interval]:
@@ -312,99 +319,132 @@ def _advance_uncertainty(
     return ensemble.to_bytes(), ensemble.sigmas(observation_sigmas)
 
 
+def _residuals(sample: Sample, state: TwinState) -> tuple[float, float]:
+    # Measured minus predicted keeps a hotter plant positive (spec §8).
+    return (
+        sample.theta_oil_meas - state.theta_oil,
+        sample.theta_hs_meas - (state.theta_oil + state.delta_theta_hs),
+    )
+
+
 def _respond(
     sample: Sample,
     state: TwinState,
-    detection_eligible: bool,
     sigmas: uncertainty.Sigmas | None,
+    scores: CusumState | None,
 ) -> StepResponse:
     oil_sigma, hs_sigma = sigmas if sigmas is not None else (None, None)
-    theta_hs = state.theta_oil + state.delta_theta_hs
+    residual_oil, residual_hs = _residuals(sample, state)
     return StepResponse(
         theta_oil_pred=state.theta_oil - ZERO_CELSIUS_K,
-        theta_hs_pred=theta_hs - ZERO_CELSIUS_K,
-        # Measured minus predicted: the sign spec §8's classification table
-        # assumes ("rampa positiva no hotspot" = cooling loss). A difference,
-        # so K and °C agree.
-        residual_oil=sample.theta_oil_meas - state.theta_oil,
-        residual_hs=sample.theta_hs_meas - theta_hs,
-        cusum_pos=0.0,
-        cusum_neg=0.0,
+        theta_hs_pred=state.theta_oil + state.delta_theta_hs - ZERO_CELSIUS_K,
+        residual_oil=residual_oil,
+        residual_hs=residual_hs,
+        cusum_pos=0.0 if scores is None else scores.positive,
+        cusum_neg=0.0 if scores is None else scores.negative,
         alarm=Alarm.none,
         fault_hypothesis=None,
         life_consumed_h=state.life_consumed_s / life.SECONDS_PER_HOUR,
-        detection_eligible=detection_eligible,
+        detection_eligible=scores is not None,
         sigma_residual_oil_k=oil_sigma,
         sigma_residual_hs_k=hs_sigma,
     )
 
 
+def _step_conflict(session: str, t: float) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=f"t={t} does not follow session {session!r}; start a new session_id",
+    )
+
+
+def _replay_step(session: str, sample: Sample, logged: tuple[Sample, TwinState]) -> StepResponse:
+    if logged[0] != sample:
+        raise _step_conflict(session, sample.t)
+    session_model = store.load_model(session)
+    saved = (
+        store.load_cusum(session, sample.t, session_model.revision)
+        if session_model.detection_eligible
+        else None
+    )
+    return _respond(
+        *logged, store.load_sigmas(session, sample.t), None if saved is None else saved[1]
+    )
+
+
 @app.post("/twin/step", response_model=StepResponse)
 def twin_step(request: StepRequest) -> StepResponse:
-    # CUSUM, alarm and fault hypothesis stay quiet until Fase 4.
     if sample_log is not None:
         sample_log.append(**request.model_dump(exclude={"session_id"}))
     session = request.session_id
     sample = _to_si(request)
     with store.read_snapshot():
-        session_model = store.load_model(session)
         logged = store.load_step(session, sample.t)
-        replay_sigmas = None if logged is None else store.load_sigmas(session, sample.t)
-    if logged is None:
+        if logged is not None:
+            return _replay_step(session, sample, logged)
+        session_model = store.load_model(session)
         state = store.load(session)
-        if state is None or sample.t > state.t:
-            prev = None if state is None else store.load_step(session, state.t)
-            if state is not None and prev is None:
-                # commit writes state and step together and reset deletes
-                # both, so this is corruption. Falling through to the
-                # first-sample branch would restart the session at steady
-                # state and silently zero the consumed life with it.
-                raise RuntimeError(f"session {session!r} has a state at t={state.t} but no step")
-            new = _advance(prev, sample, session_model.params)
-            band = _advance_uncertainty(session, session_model, prev, sample)
-            try:
-                store.commit(
-                    session,
-                    sample,
-                    new,
-                    None if state is None else state.t,
-                    expected_revision=session_model.revision,
-                    uncertainty=band,
-                )
-                # Fase 4 must advance its detector only behind this gate. No
-                # CUSUM exists yet; eligibility is distinct from alarm=none.
-                sigmas = None if band is None else band[1]
-                return _respond(sample, new, session_model.detection_eligible, sigmas)
-            except StaleState:
-                # Another request moved the session after the load. A copy of
-                # this sample (a retry overlapping the original) is replayed
-                # below; anything else is transient, and a 503 makes
-                # twin_client retry from wherever the session is now.
-                with store.read_snapshot():
-                    logged = store.load_step(session, sample.t)
-                    if logged is not None:
-                        session_model = store.load_model(session)
-                        replay_sigmas = store.load_sigmas(session, sample.t)
-                if logged is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail=f"session {session!r} moved or was locked while t={request.t}"
-                        " was integrated; retry",
-                    ) from None
+        prev_t = None if state is None else state.t
+        prev = None
+        if prev_t is not None:
+            if sample.t <= prev_t:
+                raise _step_conflict(session, sample.t)
+            prev = store.load_step(session, prev_t)
+            if prev is None:
+                # Restarting from equilibrium here would silently discard consumed life.
+                raise RuntimeError(f"session {session!r} has a state at t={prev_t} but no step")
+        first_t, previous_scores = None, None
+        if session_model.detection_eligible:
+            revision = session_model.revision
+            saved = None if prev_t is None else store.load_cusum(session, prev_t, revision)
+            if saved is None:
+                legacy_first_t = store.first_sigma_t(session, revision)
+                first_t = sample.t if legacy_first_t is None else legacy_first_t
+            else:
+                first_t, previous_scores = saved
 
-    # A firmware retry whose response got lost: answer as the first time rather
-    # than integrate the same interval twice.
-    if logged is not None and logged[0] == sample:
-        # Predictions/life replay the committed sample. Eligibility describes
-        # the current model, and may change when an identification starts.
-        return _respond(*logged, session_model.detection_eligible, replay_sigmas)
-    # Behind the session's last sample, or a different reading at a logged t:
-    # most likely a plant that rebooted under the same session. Retrying cannot
-    # fix it, hence a 409 (not retried by twin_client) instead of a 5xx.
-    raise HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail=f"t={request.t} does not follow session {session!r}; start a new session_id",
-    )
+    new = _advance(prev, sample, session_model.params)
+    band = _advance_uncertainty(session, session_model, prev, sample)
+    sigmas = None if band is None else band[1]
+    scores = None
+    cusum: CusumStep | None = None
+    if first_t is not None:
+        params = session_model.params
+        settling_s = CUSUM_SETTLING_CONSTANTS * max(params.tau_o_s, params.tau_w_s)
+        if sigmas is not None and sample.t - first_t >= settling_s:
+            if prev_t is not None and sample.t - prev_t > CUSUM_MAX_GAP_S:
+                previous_scores = None
+            oil, hs = _residuals(sample, new)
+            scores = (previous_scores or CusumState()).advance(
+                oil / sigmas[0], hs / sigmas[1], cusum_config.k
+            )
+            if not (math.isfinite(scores.positive) and math.isfinite(scores.negative)):
+                # An unrepresentable score would poison every subsequent step.
+                scores = None
+        cusum = (first_t, scores)
+    try:
+        store.commit(
+            session,
+            sample,
+            new,
+            prev_t,
+            expected_revision=session_model.revision,
+            uncertainty=band,
+            cusum=cusum,
+        )
+    except StaleState:
+        # A concurrent retry can use the committed output. A different step
+        # must be integrated again from the new time or model revision.
+        with store.read_snapshot():
+            logged = store.load_step(session, sample.t)
+            if logged is not None:
+                return _replay_step(session, sample, logged)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"session {session!r} moved or was locked while t={request.t}"
+            " was integrated; retry",
+        ) from None
+    return _respond(sample, new, sigmas, scores)
 
 
 class Confidence95(BaseModel):
@@ -491,11 +531,10 @@ def twin_state(
     with store.read_snapshot():
         state = store.load(session_id)
         session_model = store.load_model(session_id)
-        sigmas = (
-            store.load_sigmas(session_id, state.t, session_model.revision)
-            if state is not None and session_model.detection_eligible
-            else None
-        )
+        sigmas, cusum = None, None
+        if state is not None and session_model.detection_eligible:
+            sigmas = store.load_sigmas(session_id, state.t, session_model.revision)
+            cusum = store.load_cusum(session_id, state.t, session_model.revision)
     candidate = session_model.candidate
     candidate_response = None
     if candidate is not None and candidate.status == "succeeded":
@@ -514,7 +553,7 @@ def twin_state(
         life_consumed_h=0.0 if state is None else state.life_consumed_s / 3600.0,
         qualification=_qualification(session_model),
         candidate=candidate_response,
-        detection_eligible=session_model.detection_eligible,
+        detection_eligible=cusum is not None and cusum[1] is not None,
     )
 
 

@@ -2,9 +2,11 @@
 
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 from typing import Any
 
 import numpy as np
@@ -13,6 +15,7 @@ from fastapi.testclient import TestClient
 
 import twin.api
 from twin import life, model
+from twin.detect import CusumConfig
 from twin.storage import TwinStore
 
 client = TestClient(twin.api.app)
@@ -166,7 +169,7 @@ def test_steps_use_the_active_fit_and_preserve_life(fresh_twin_store: TwinStore)
     nominal = model.step(y0, model.NOMINAL, 1.0, 298.15, 60.0)
     assert abs(y[0] - nominal[0]) > 0.001
     assert response["theta_oil_pred"] == pytest.approx(y[0] - 273.15, abs=1e-8)
-    assert response["detection_eligible"]
+    assert not response["detection_eligible"]
     assert _state().json()["params"]["tau_o_s"] == 9500.0
     after = fresh_twin_store.load("default")
     increment = life.life_increment_s(float(y0.sum()), float(y.sum()), 60.0)
@@ -189,7 +192,8 @@ def test_activation_racing_a_step_is_refused_and_retry_uses_the_fit(
     assert client.post("/twin/step", json={**SAMPLE, "t": 120.0}).status_code == 503
     assert fresh_twin_store.step_count("default") == 1
     monkeypatch.setattr(twin.api, "_advance", advance)
-    assert client.post("/twin/step", json={**SAMPLE, "t": 120.0}).json()["detection_eligible"]
+    retried = client.post("/twin/step", json={**SAMPLE, "t": 120.0})
+    assert retried.status_code == 200 and not retried.json()["detection_eligible"]
 
 
 def test_rejected_candidate_and_active_model_remain_distinct_after_restart(
@@ -213,7 +217,7 @@ def test_rejected_candidate_and_active_model_remain_distinct_after_restart(
 
 def test_openapi_exposes_qualification_and_eligibility() -> None:
     schema = twin.api.app.openapi()
-    assert schema["info"]["version"] == "0.11.0"
+    assert schema["info"]["version"] == "0.12.0"
     for name, required in {
         "StepResponse": {"detection_eligible", "sigma_residual_oil_k", "sigma_residual_hs_k"},
         "IdentifyResponse": {"qualification", "activated", "confidence_simultaneous_95"},
@@ -292,7 +296,7 @@ def test_legacy_database_keeps_the_qualified_model_without_assuming_covariance(
     with TwinStore(path) as store:
         monkeypatch.setattr(twin.api, "store", store)
         response = client.post("/twin/step", json=SAMPLE).json()
-        assert response["detection_eligible"]
+        assert not response["detection_eligible"]
         assert _sigmas(response) == (None, None)
         assert _state().json()["params"]["tau_o_s"] == 9500.0
 
@@ -305,6 +309,7 @@ def test_exhausted_draw_budget_remains_unavailable_for_the_revision(
         response = client.post("/twin/step", json={**SAMPLE, "t": t})
         assert response.status_code == 200
         assert _sigmas(response.json()) == (None, None)
+        assert not response.json()["detection_eligible"]
     assert _sigmas(_state().json()) == (None, None)
 
 
@@ -315,7 +320,8 @@ def test_state_has_one_revision_even_if_a_trial_starts_mid_read(
     with TwinStore(path) as store, TwinStore(path) as other:
         monkeypatch.setattr(twin.api, "store", store)
         complete_fit(store, 9500.0, covariance=json.dumps(np.eye(4).tolist()))
-        before = client.post("/twin/step", json=SAMPLE).json()
+        client.post("/twin/step", json=SAMPLE)
+        before = client.post("/twin/step", json={**SAMPLE, "t": 48_000.0}).json()
         load_model = store.load_model
 
         def start_trial_after_model_read(session_id: str) -> twin.api.SessionModel:
@@ -329,3 +335,141 @@ def test_state_has_one_revision_even_if_a_trial_starts_mid_read(
         assert snapshot["detection_eligible"]
         assert _sigmas(snapshot) == _sigmas(before)
         assert not _state().json()["detection_eligible"]
+
+
+READY_T = SAMPLE["t"] + 5 * model.NOMINAL.tau_o_s
+ZERO_COVARIANCE = json.dumps(np.zeros((4, 4)).tolist())
+
+
+def _nominal_sample(t: float, *, biased: bool = False) -> dict[str, float]:
+    oil, gradient = model.steady_state(model.NOMINAL, SAMPLE["I_load"], 298.15)
+    return {
+        **SAMPLE,
+        "t": t,
+        "theta_oil_meas": float(oil) - 273.15 + (0.6 if biased else 0.0),
+        "theta_hs_meas": float(oil + gradient) - 273.15 - (0.6 if biased else 0.0),
+    }
+
+
+def _post_sample(t: float, *, biased: bool = False) -> dict[str, Any]:
+    response = client.post("/twin/step", json=_nominal_sample(t, biased=biased))
+    assert response.status_code == 200
+    return response.json()
+
+
+def _counts(body: dict[str, Any]) -> tuple[float, float]:
+    return body["cusum_pos"], body["cusum_neg"]
+
+
+def test_cusum_admits_the_first_sample_at_five_time_constants(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(twin.api, "observation_sigmas", (0.3, 0.6))
+    complete_fit(fresh_twin_store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
+    assert not _state().json()["detection_eligible"]
+    for t in range(int(SAMPLE["t"]), int(READY_T), 60):
+        held = _post_sample(t, biased=t == READY_T - 60)
+        assert not held["detection_eligible"] and _counts(held) == (0.0, 0.0)
+    assert not _state().json()["detection_eligible"]
+    eligible = _post_sample(READY_T)
+    assert eligible["detection_eligible"] and _counts(eligible) == (0.0, 0.0)
+    assert _state().json()["detection_eligible"]
+    first = _post_sample(READY_T + 60, biased=True)
+    assert _counts(first) == pytest.approx((1.5, 0.5))
+    assert first["alarm"] == "none" and first["fault_hypothesis"] is None
+    # Catching up at simulated cadence keeps the two accumulators advancing.
+    assert _counts(_post_sample(READY_T + 120, biased=True)) == pytest.approx((3.0, 1.0))
+    held_replay = _post_sample(READY_T - 60, biased=True)
+    assert held_replay == held
+
+
+def test_cusum_restart_retry_gap_and_inactive_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "cusum.db"
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        complete_fit(store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
+        _post_sample(SAMPLE["t"])
+        first = _post_sample(READY_T, biased=True)
+        assert _counts(first) == pytest.approx((1.5, 1.5))
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        assert _state().json()["detection_eligible"]
+        assert _post_sample(READY_T, biased=True) == first
+        assert client.post("/twin/step", json=_nominal_sample(READY_T)).status_code == 409
+        assert _counts(_post_sample(READY_T + 120, biased=True)) == pytest.approx((3.0, 3.0))
+        after_gap = _post_sample(READY_T + 241, biased=True)
+        assert after_gap["detection_eligible"] and _counts(after_gap) == pytest.approx((1.5, 1.5))
+        trial, _ = store.begin_trial("default", 17, 1000, 100)
+        assert not _state().json()["detection_eligible"]
+        assert _post_sample(READY_T, biased=True) == {
+            **first,
+            "detection_eligible": False,
+            "cusum_pos": 0.0,
+            "cusum_neg": 0.0,
+        }
+        held = _post_sample(READY_T + 301, biased=True)
+        assert not held["detection_eligible"] and _counts(held) == (0.0, 0.0)
+        store.update_trial(trial, status="failed")
+        complete_fit(store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
+        new_revision = _post_sample(READY_T + 361, biased=True)
+        assert not new_revision["detection_eligible"] and _counts(new_revision) == (0.0, 0.0)
+
+
+def test_overlapping_retry_advances_cusum_once(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    complete_fit(fresh_twin_store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
+    _post_sample(SAMPLE["t"])
+    barrier = Barrier(2, timeout=10)
+    advance = twin.api._advance
+
+    def overlap(*args: Any, **kwargs: Any) -> Any:
+        barrier.wait()
+        return advance(*args, **kwargs)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(2) as pool:
+        patch.setattr(twin.api, "_advance", overlap)
+        original = pool.submit(_post_sample, READY_T, biased=True)
+        retry = pool.submit(_post_sample, READY_T, biased=True)
+        assert original.result() == retry.result()
+        assert _counts(original.result()) == pytest.approx((1.5, 1.5))
+    assert fresh_twin_store.step_count("default") == 2
+    assert _counts(_post_sample(READY_T + 60, biased=True)) == pytest.approx((3.0, 3.0))
+
+
+def test_old_band_rows_supply_warmup_origin_and_replay_with_zero_scores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "legacy-band.db"
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        complete_fit(store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
+        first = _post_sample(SAMPLE["t"], biased=True)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP TABLE IF EXISTS step_cusum")
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        assert _post_sample(SAMPLE["t"], biased=True) == first
+        assert not _state().json()["detection_eligible"]
+        ready = _post_sample(READY_T, biased=True)
+        assert ready["detection_eligible"] and _counts(ready) == pytest.approx((1.5, 1.5))
+
+
+def test_cusum_overflow_keeps_the_thermal_step_and_clears_evidence(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(twin.api, "cusum_config", CusumConfig(k=1.0, h=1.0))
+    complete_fit(fresh_twin_store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
+    _post_sample(SAMPLE["t"])
+    assert _counts(_post_sample(READY_T, biased=True)) == pytest.approx((1.0, 1.0))
+    extreme = {**_nominal_sample(READY_T + 60), "theta_oil_meas": 1e308}
+    response = client.post("/twin/step", json=extreme)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["residual_oil"] == 1e308
+    assert not body["detection_eligible"] and _counts(body) == (0.0, 0.0)
+    assert not _state().json()["detection_eligible"]
+    assert client.post("/twin/step", json=extreme).json() == body
+    assert _counts(_post_sample(READY_T + 120, biased=True)) == pytest.approx((1.0, 1.0))

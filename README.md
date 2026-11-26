@@ -145,17 +145,23 @@ a qualificação atual em `qualification`. Esses dados sobrevivem ao reinício.
 Uma sessão nova ou uma identificação iniciada fica `unidentified`: falha ou
 interrupção do ensaio não significa reprovação dos parâmetros.
 
-`detection_eligible`, no state e em cada resposta de `/twin/step`, só é true
-com uma qualificação válida e sem novo ensaio/invalidação. O CUSUM permanece
-placeholder até a Fase 4, que deverá consumir esse bloqueio antes de avançar
-seu estado. `alarm=none` sozinho não significa monitoramento habilitado.
-Replays mantêm predição/vida gravadas e mostram a elegibilidade atual.
-O resíduo logo após a ativação pode incluir um transitório de acomodação do
-estado térmico preservado ao modelo novo; isso não deve ser interpretado
-automaticamente como falha física. A Fase 4 deverá tratar essa estabilização
-antes de alimentar o CUSUM com o resíduo pós-ativação
-([#90](https://github.com/RukasuDesuu/hotspot-guard/issues/90), com a medição
-do degrau: até 5,5 K no óleo e 7,8 K no ponto quente).
+A medição do transitório após ativar um novo modelo chegou a 5,5 K no óleo
+e 7,8 K no ponto quente. [Issue #90](https://github.com/RukasuDesuu/hotspot-guard/issues/90)
+
+O CUSUM bilateral acumula os resíduos do óleo e do hotspot, cada um dividido
+pelo σ do seu canal. Configure `TWIN_CUSUM_K` (padrão `0.5`) e `TWIN_CUSUM_H`
+(padrão `5.0`) antes de iniciar o backend. A tarefa #25 aplica o limiar `h`
+à decisão de alarme.
+
+`detection_eligible` em `/twin/step` e `/twin/state` indica que a revisão
+qualificada tem os dois σ e uma amostra gravada após a carência de
+`5 × max(τ_o, τ_w)`, contada em tempo simulado desde a primeira amostra
+gravada da revisão. Com os parâmetros nominais, são 12 h 30 min simulados.
+A carência dá tempo para o estado térmico se acomodar após a ativação.
+Uma lacuna acima de 120 s simulados limpa a evidência acumulada. Se o
+detector estiver pronto, a primeira amostra após a lacuna já é usada.
+Replays devolvem a predição, os resíduos e a vida do passo original. Os
+escores gravados só são elegíveis enquanto a revisão do passo estiver ativa.
 
 Se o banco continuar ocupado ao gravar o ajuste final, o resultado ainda é
 devolvido e registrado no log: `activated=false`, revisão null. A sessão

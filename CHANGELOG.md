@@ -11,6 +11,12 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **API 0.12.0 — CUSUM bilateral de Page (#24).** `/twin/step` expõe os
+  escores por sentido após normalizar o resíduo de cada canal pelo σ local.
+  Os escores e a prontidão são gravados junto com a amostra. `TWIN_CUSUM_K`
+  e `TWIN_CUSUM_H` configuram os padrões `0.5` e `5.0` na inicialização.
+  `detection_eligible` passa a exigir banda disponível e carência de
+  `5 × max(τ_o, τ_w)` em tempo simulado, além da qualificação da revisão.
 - **API 0.11.0 — banda preditiva dos resíduos (#23).** `/twin/step` e
   `/twin/state` expõem `sigma_residual_oil_k` e `sigma_residual_hs_k`.
   O SQLite guarda a covariância do ajuste e o ensemble corrente de 500
