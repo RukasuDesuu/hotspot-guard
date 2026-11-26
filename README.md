@@ -7,7 +7,7 @@ rodando em paralelo a uma planta térmica simulada num ESP32 (Wokwi), com
 detecção de falhas incipientes via CUSUM sobre o resíduo térmico e estimativa
 de perda de vida útil da isolação (IEC 60076-7).
 
-**Status:** Fase 3 — Identificação com incerteza (em andamento). Fases 0, 1 e 2 concluídas; último gate medido: Gate 2 → 3.
+**Status:** Fase 4 — Detecção e diagnóstico (em andamento). Fases 0, 1, 2 e 3 concluídas; último gate medido: Gate 3 → 4 (recuperação conjunta dos quatro parâmetros nos IC simultâneos de 95% em 20/20 seeds, cond(JᵀJ) < 10⁸ — evidência em [`docs/validation/gate-3-4.md`](docs/validation/gate-3-4.md)).
 
 Documentação completa:
 - [`docs/spec-twin-transformador.md`](docs/spec-twin-transformador.md) — especificação do sistema.
@@ -153,7 +153,9 @@ Replays mantêm predição/vida gravadas e mostram a elegibilidade atual.
 O resíduo logo após a ativação pode incluir um transitório de acomodação do
 estado térmico preservado ao modelo novo; isso não deve ser interpretado
 automaticamente como falha física. A Fase 4 deverá tratar essa estabilização
-antes de alimentar o CUSUM com o resíduo pós-ativação.
+antes de alimentar o CUSUM com o resíduo pós-ativação
+([#90](https://github.com/RukasuDesuu/hotspot-guard/issues/90), com a medição
+do degrau: até 5,5 K no óleo e 7,8 K no ponto quente).
 
 Se o banco continuar ocupado ao gravar o ajuste final, o resultado ainda é
 devolvido e registrado no log: `activated=false`, revisão null. A sessão

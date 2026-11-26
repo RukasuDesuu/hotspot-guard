@@ -4,11 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project state
 
-**Fases 0, 1 and 2 are complete.** The latest gate met is **Gate 2 → 3**, measured in PR #70 (`51c6ce0`): with identical parameters on both sides the noiseless residual peaks at 7.34e-4 K, the worst |μ| over 200 series is 0.0293 K, KS rejections are 11/200 at α = 0.05 (the test's own limit is 22/200), the p-values are uniform (p = 0.13) and the pooled σ is 0.2993 K against the 0.3 K injected. The thermal plant, the HTTP link with offline buffering, the nominal twin, the residual, the life estimator and the embedded panel all exist and are exercised by tests.
+**Fases 0, 1, 2 and 3 are complete.** The latest gate met is **Gate 3 → 4**, measured in PR #84 (`0ef064a`): over the 20 fixed seeds of the gate battery, driven by the real C++ plant, sensors and test signal with four off-nominal parameters, the four thermal parameters are recovered *together* inside the 95 % simultaneous CIs in 20/20 runs, cond(JᵀJ) stays between 3.79e6 and 4.38e6 against the 10⁸ ceiling, convergence and the ±10 % qualification are 20/20, and the RMS of 0.29558–0.30500 K matches the 0.3 K injected. The identification by least squares, the physical bounds, the intervals from JᵀJ, `POST /twin/identify`, the per-session qualification/activation and the Monte Carlo band on the residual all exist and are exercised by tests. `docs/validation/gate-3-4.md` keeps the evidence, including the earlier run that failed under marginal CIs and was deliberately not erased; the statistical contract (simultaneous vs marginal coverage) is §7 of the spec.
 
-**Fase 3 — Identificação com incerteza is the phase currently open.** Before starting work, read `docs/plano-twin-transformador.md` §3, section "Fase 3": tasks 3.1–3.7 and the **Gate 3 → 4** criteria (a synthetic plant with known parameters recovered inside the 95 % CI in ≥ 95 % of 20 seeded runs, and cond(JᵀJ) < 10⁸ — a worse condition number means the test signal needs more excitation). Tasks 3.1 (test signal) and 3.2 (the least-squares fit) are merged; 3.3 onwards are open. Which task a given commit closed is in the CHANGELOG and in `git log`, not here — a pointer that names open PRs is stale the day they merge. Ignore §10 ("Próximo passo imediato") — it describes the Fase 0 bootstrap, which is already done; following it would recreate a structure that is already in place.
+**Fase 4 — Detecção e diagnóstico is the phase currently open.** Before starting work, read `docs/plano-twin-transformador.md` §3, section "Fase 4": tasks 4.1–4.6 and the **Gate 4 → 5** criteria (inject F-001, the burnt fan, by hand and observe `warning` inside 30 min, `critical` inside 45 min, and the hypothesis classified correctly). Task 4.1 (the Monte Carlo band on the residual) is merged; 4.2 onwards are open. Which task a given commit closed is in the CHANGELOG and in `git log`, not here — a pointer that names open PRs is stale the day they merge. Ignore §10 ("Próximo passo imediato") — it describes the Fase 0 bootstrap, which is already done; following it would recreate a structure that is already in place.
 
-Two known gaps are tracked as issues rather than fixed inline, so do not re-solve them inside a WBS task: **#67** (a sample gap is invisible to the detector because `dt` is in neither the response nor the log) and **#71** (the plant has no per-boot run identity: it restarts at `t = 0` with a fixed sensor seed, so a reboot under the same `session_id` replays the previous run's samples and gets their stored responses back with 200. What stalls is the twin's own history in SQLite: it does not advance until plant time passes the old session's last `t`, and anything at or below that which is not a byte-identical replay gets 409 — a `t` the first run never recorded as much as a different reading at one it did. The Parquet sample log is written before that check, so it keeps every POST, replays and refusals included, but carries no `session_id` to tell the runs apart; **#68** reports the same defect).
+**Fase 4 inherits one decision before the CUSUM consumes any post-activation residual: #90.** Activation preserves the instantaneous thermal state while swapping the parameters, so the residual takes a step of up to 5.5 K in oil and 7.8 K in the hotspot and decays with τ̂_o ≈ 9,000 s (~12 h to settle). With the locked defaults (k = 0.5, h = 5.0) and σ ≈ 0.3 K that trips the detector at the exact moment the twin got *better*. Decide it in task 4.2 or 4.3, not inline.
+
+Other known gaps are tracked as issues rather than fixed inline, so do not re-solve them inside a WBS task: **#67** (a sample gap is invisible to the detector because `dt` is in neither the response nor the log), **#71** (the plant has no per-boot run identity: it restarts at `t = 0` with a fixed sensor seed, so a reboot under the same `session_id` replays the previous run's samples and gets their stored responses back with 200. What stalls is the twin's own history in SQLite: it does not advance until plant time passes the old session's last `t`, and anything at or below that which is not a byte-identical replay gets 409 — a `t` the first run never recorded as much as a different reading at one it did. The Parquet sample log is written before that check, so it keeps every POST, replays and refusals included, but carries no `session_id` to tell the runs apart; **#68** reports the same defect), **#76** (the OpenAPI of `POST /twin/step` declares neither 409 nor 503) and three left over from closing Fase 3: **#79** (the gate's bar is the literal `>= 19` in `backend/tests/test_gate_3_4.py` while the 3.4 battery computes its own with `stats.binom.ppf`, so the repo holds two rules for one question; the probability of a correct estimator failing a 20-seed battery against 19/20 measures ~8.8 %), **#88** (`test_under_excited_window_is_refused` no longer asserts *why* an under-excited window was refused) and **#89** (the gate battery runs unmarked in both matrix legs, so the backend CI job went from ~6 min to 12–16 min per push).
 
 The two files under `docs/` remain the authoritative source of truth for what to build and how:
 
@@ -57,18 +59,22 @@ firmware/    PlatformIO project (Arduino-ESP32). Thermal plant ODE + RK4 (`plant
              embedded HTML panel (`dashboard.cpp`, `dashboard_view.cpp`). Unit tests live in `test/`
              and run on the `native` env against the Arduino stubs in `test/native_stubs/`; `tools/`
              holds host-side helpers (profile generation, the plant trajectory used by the backend
-             tests, link and panel harnesses). The test signal of task 3.1 (step + PRBS) is
+             tests, link and panel harnesses). The identification test signal (step + PRBS) is
              `trial_signal.cpp`, built in with `-DTWIN_IDENTIFICATION_TRIAL=1`;
-             `POST /fault/inject` arrives in Fase 4.
-backend/     FastAPI. `src/twin/api.py` serves `/health`, `POST /twin/step` (prediction, residual and
-             consumed life) and `GET /twin/state`; `model.py` is the IEC ODE on LSODA, `life.py` the
+             `POST /fault/inject` arrives in Fase 4 (task 4.5), and the CUSUM/band/hypothesis
+             overlay on the panel in task 4.6.
+backend/     FastAPI. `src/twin/api.py` serves `/health`, `POST /twin/step` (prediction, residual,
+             consumed life and the residual σ), `GET /twin/state` and `POST /twin/identify`;
+             `model.py` is the IEC ODE on LSODA, `life.py` the
              Arrhenius integration, `storage.py` the SQLite state plus the Parquet dump,
              `link_report.py` the Gate 1 → 2 report and `instrumentation.py` the JSON log + `/metrics`.
-             `identify.py` fits the four thermal parameters by least squares (task 3.2); the physical
-             bounds, the 95 % intervals from JᵀJ, the `POST /twin/identify` route, the acceptance
-             criterion and the 20-seed recovery test that closes the gate are the rest of Fase 3
-             (tasks 3.3-3.7), and `detect.py` plus the
-             alarm/diagnosis modules arrive in Fase 4.
+             `identify.py` fits the four thermal parameters by least squares inside physical bounds
+             and derives the marginal and simultaneous 95 % intervals from JᵀJ, with the ±10 %
+             qualification against the nameplate; `identification_trial.py` is the trial window
+             orchestrated by `POST /twin/identify`, and `uncertainty.py` the Monte Carlo (N = 500)
+             band on the residual (task 4.1). `detect.py` (the CUSUM) plus the alarm and diagnosis
+             modules are the rest of Fase 4 (tasks 4.2-4.4). The 20-seed battery that closed
+             Gate 3 → 4 is `tests/test_gate_3_4.py`, marked `slow`.
 wokwi/       diagram.json (ESP32 devkit + SSD1306 OLED + 4 LEDs), wokwi.toml, run_gate_1_2.sh
 suite/       system test suite: README + empty scenarios/;
              F-001..F-005, N-001 and run_suite.py arrive in Fase 5, report_gen.py in Fase 6.
@@ -102,11 +108,11 @@ docs/        the spec and the plan
 
 ## API contract (backend)
 
-The planned surface, from §6 of the spec. Only `GET /health`, `POST /twin/step` and `GET /twin/state` are served today (plus `GET /metrics`, registered by `instrumentation.py` and out of the contract); the phase that adds each of the others is marked, so a route listed here is not a route to call yet.
+The planned surface, from §6 of the spec. `GET /health`, `POST /twin/step`, `GET /twin/state` and `POST /twin/identify` are served today (plus `GET /metrics`, registered by `instrumentation.py` and out of the contract); the phase that adds each of the others is marked, so a route listed here is not a route to call yet. The served version is 0.11.0, in `FastAPI(version=...)` and in the CHANGELOG.
 
 - `POST /twin/step` — plant posts a sample, twin returns prediction + residual + CUSUM state + alarm + life consumed (the CUSUM, alarm and hypothesis fields stay quiet until Fase 4). See §6 of the spec for the exact JSON shape — treat it as the canonical contract; bump a version and add a CHANGELOG entry on any change.
-- `POST /twin/identify` *(Fase 3, task 3.5)* — runs least-squares identification over a test-signal window (step + PRBS), returns fitted params with 95% CI.
-- `GET /twin/state` — current twin params, confidence intervals, accumulated life. The interval keys exist and are null until the identification of Fase 3 fills them in.
+- `POST /twin/identify` — runs least-squares identification over a test-signal window (step + PRBS) and returns the fitted params with both the marginal `confidence_95` and the simultaneous `confidence_simultaneous_95` (Bonferroni over the four parameters), plus `qualification` and `activated`.
+- `GET /twin/state` — the active twin params with their marginal intervals, the latest `candidate`, `qualification`, `detection_eligible`, the residual σ of the uncertainty band and the accumulated life.
 - `POST /tests/run` *(Fase 5)* — triggers the fault-injection test suite against the simulated plant.
 - `GET /report/latest` *(Fase 6)* — latest run's PDF/HTML report.
 
