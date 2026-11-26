@@ -473,3 +473,44 @@ def test_api_08_migration_keeps_completed_fit_unqualified_and_preserves_history(
             assert store.load("plant-a") == state
             assert store.load_trial(trial) == record
             assert store.step_count("plant-a") == 1
+
+
+def test_uncertainty_is_committed_and_invalidated_across_connections(tmp_path: Path) -> None:
+    path = tmp_path / "shared.db"
+    session = "plant-a"
+    with TwinStore(path) as a, TwinStore(path) as b:
+        _fitted_trial(a, session)
+        revision = b.load_model(session).revision
+        a.commit(
+            session,
+            *_step(1),
+            None,
+            expected_revision=revision,
+            uncertainty=(b"current", (0.5, 0.7)),
+        )
+        with pytest.raises(StaleState):
+            b.commit(
+                session,
+                *_step(2),
+                None,
+                expected_revision=revision,
+                uncertainty=(b"stale", (1.0, 1.0)),
+            )
+        assert b.load_ensemble(session, revision, 60.0) == b"current"
+        assert b.load_sigmas(session, 120.0) is None
+        assert b.load_sigmas(session, 60.0, revision) == (0.5, 0.7)
+
+        b.begin_trial(session, 9, time.time_ns(), LEASE_NS)
+        with pytest.raises(StaleState):
+            a.commit(
+                session,
+                *_step(2),
+                60.0,
+                expected_revision=revision,
+                uncertainty=(b"stale", (1.0, 1.0)),
+            )
+        assert a.load_ensemble(session, revision, 60.0) is None
+        assert a.load_sigmas(session, 60.0, revision) is None
+        assert a.load_sigmas(session, 60.0) == (0.5, 0.7)
+        a.reset(session)
+        assert b.load_sigmas(session, 60.0) is None

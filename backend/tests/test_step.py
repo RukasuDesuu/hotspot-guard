@@ -26,6 +26,8 @@ RESPONSE_KEYS = {
     "fault_hypothesis",
     "life_consumed_h",
     "detection_eligible",
+    "sigma_residual_oil_k",
+    "sigma_residual_hs_k",
 }
 
 
@@ -34,6 +36,8 @@ def test_step_valid_request_returns_full_contract() -> None:
     assert response.status_code == 200
     body = response.json()
     assert set(body) == RESPONSE_KEYS
+    assert body["sigma_residual_oil_k"] is None
+    assert body["sigma_residual_hs_k"] is None
 
 
 def test_step_default_alarm_state_is_none_with_no_fault_hypothesis() -> None:

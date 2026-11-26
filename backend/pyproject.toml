@@ -13,7 +13,8 @@ dependencies = [
     "prometheus-client>=0.21",
     "pyarrow>=17",
     "pydantic>=2",
-    "scipy>=1.13",
+    # shortcut: LSODA leaks on SciPy >=1.17; lift after scipy/scipy#26375 ships.
+    "scipy>=1.13,<1.17",
     "uvicorn[standard]>=0.52.4",
 ]
 

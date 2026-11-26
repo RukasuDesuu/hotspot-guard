@@ -98,6 +98,7 @@ $$V = 2^{(\theta_h - 98)/6}, \qquad L(t) = \int_0^t V(\tau)\, d\tau$$
 // response
 { "theta_oil_pred": 67.9, "theta_hs_pred": 83.7,
   "residual_oil": 0.5, "residual_hs": 0.5,
+  "sigma_residual_oil_k": 0.32, "sigma_residual_hs_k": 0.36,
   "cusum_pos": 2.1, "cusum_neg": 0.0,
   "alarm": "none",                    // none | warning | critical
   "fault_hypothesis": null,           // cooling_loss | sensor_bias | aging | overload
@@ -119,6 +120,15 @@ aproximada de pelo menos 95%, pelo método de Bonferroni descrito na §7.
 `GET /twin/state` e os registros existentes não mudam. Os intervalos
 simultâneos são derivados do ajuste e retornados nessa resposta, sem nova
 persistência nem mudança na qualificação por ±10% da placa.
+
+A API 0.11.0 acrescenta `sigma_residual_oil_k` e `sigma_residual_hs_k` a
+`POST /twin/step` e `GET /twin/state`. Cada campo é positivo ou `null` e
+descreve o instante `t` da amostra da resposta. O state mostra a banda
+somente para a revisão qualificada atual, depois do primeiro passo gravado.
+Uma repetição de passo devolve os σ gravados para aquele instante e a
+elegibilidade da revisão atual. Em passos novos os campos ficam nulos durante um ensaio,
+após uma recusa ou falha, quando falta covariância (inclusive em bancos
+anteriores à 0.11.0) ou quando os sorteios atingem o limite de tentativas.
 
 # 7. Identificação paramétrica
 
@@ -144,7 +154,18 @@ persistência nem mudança na qualificação por ±10% da placa.
 
 # 8. Detecção de falhas
 
-- Resíduo normalizado: r̃(t) = r(t) / σ_r, onde σ_r vem da banda de incerteza propagada (Monte Carlo 500 amostras, cache).
+- Resíduo normalizado por canal: r̃(t) = r(t) / σ_r(t). Cada revisão
+  qualificada usa 500 vetores correlacionados pela covariância do ajuste,
+  restritos aos limites físicos da identificação. Os mesmos membros
+  acompanham a trajetória térmica da sessão. O hotspot de cada membro
+  é a soma do óleo e do gradiente hotspot–óleo.
+- Banda preditiva aproximada do resíduo: ±1,96 σ_r centrada em zero, com
+  σ_r = max(10⁻⁶ K, √(s²_ensemble + σ²_sensor)). A fórmula assume
+  independência entre a incerteza paramétrica e a observação. O backend
+  usa σ_sensor = 0,3 K por canal por padrão, como o firmware, e aceita
+  valores finitos não negativos em `TWIN_SENSOR_SIGMA_OIL_K` e
+  `TWIN_SENSOR_SIGMA_HS_K`. Configure os valores antes de iniciar o backend
+  quando o ruído da planta for diferente.
 - CUSUM bilateral com k = 0.5, h = 5.0 (defaults; ajustáveis por config).
 - Classificação heurística da hipótese de falha pelo padrão do resíduo:
   - Bias constante no óleo → deriva de sensor

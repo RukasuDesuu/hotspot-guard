@@ -1,5 +1,8 @@
 """GET /twin/state (tarefa 2.5)."""
 
+import json
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -40,6 +43,8 @@ def test_state_reports_nameplate_params_and_placeholder_intervals() -> None:
         "qualification",
         "candidate",
         "detection_eligible",
+        "sigma_residual_oil_k",
+        "sigma_residual_hs_k",
     }
     assert body["qualification"] == {
         "status": "unidentified",
@@ -111,6 +116,8 @@ def test_openapi_marks_every_key_required() -> None:
         "qualification",
         "candidate",
         "detection_eligible",
+        "sigma_residual_oil_k",
+        "sigma_residual_hs_k",
     }
     assert set(schemas["TwinParams"]["required"]) == {
         "tau_o_s",
@@ -129,7 +136,7 @@ def test_bad_session_id_is_rejected(bad: str) -> None:
     assert _state(session_id=bad).status_code == 422
 
 
-def complete_fit(store: TwinStore, tau_o_s: float) -> int:
+def complete_fit(store: TwinStore, tau_o_s: float, *, covariance: str | None = None) -> int:
     trial, _ = store.begin_trial("default", 7, 1000, 100)
     values: dict[str, float | str] = {
         "status": "succeeded",
@@ -139,6 +146,8 @@ def complete_fit(store: TwinStore, tau_o_s: float) -> int:
     for name in ("tau_o_s", "tau_w_s", "dtheta_or_k", "dtheta_hr_k"):
         values[name] = tau_o_s if name == "tau_o_s" else getattr(model.NOMINAL, name)
         values[f"ci95_{name}"] = 1.0
+    if covariance is not None:
+        values["covariance_json"] = covariance
     store.update_trial(trial, **values)
     return trial
 
@@ -204,10 +213,119 @@ def test_rejected_candidate_and_active_model_remain_distinct_after_restart(
 
 def test_openapi_exposes_qualification_and_eligibility() -> None:
     schema = twin.api.app.openapi()
-    assert schema["info"]["version"] == "0.10.0"
+    assert schema["info"]["version"] == "0.11.0"
     for name, required in {
-        "StepResponse": {"detection_eligible"},
+        "StepResponse": {"detection_eligible", "sigma_residual_oil_k", "sigma_residual_hs_k"},
         "IdentifyResponse": {"qualification", "activated", "confidence_simultaneous_95"},
         "QualificationResponse": {"status", "revision", "trial_id", "rejected_parameters"},
     }.items():
         assert required <= set(schema["components"]["schemas"][name]["required"])
+
+
+SIGMAS = ("sigma_residual_oil_k", "sigma_residual_hs_k")
+
+
+def _sigmas(body: dict[str, Any]) -> tuple[float | None, ...]:
+    return tuple(body[key] for key in SIGMAS)
+
+
+def test_uncertainty_survives_restart_and_replays_its_original_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "state.db"
+    covariance = json.dumps(np.diag([200.0**2, 20.0**2, 1.0, 2.0]).tolist())
+    sample = {**SAMPLE, "I_load": 1.0}
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        complete_fit(store, 9500.0, covariance=covariance)
+        assert _sigmas(_state().json()) == (None, None)
+        first = client.post("/twin/step", json=sample)
+        assert first.status_code == 200
+        # twin_client reserves one byte of its 512-byte buffer for the terminator.
+        assert len(first.content) < 512
+        oil, hs = _sigmas(first.json())
+        assert oil is not None and hs is not None and 0.3 < oil < hs
+        assert _sigmas(_state().json()) == (oil, hs)
+        other = client.post("/twin/step", json={**sample, "session_id": "other"})
+        assert _sigmas(other.json()) == (None, None)
+    with TwinStore(path) as reopened:
+        monkeypatch.setattr(twin.api, "store", reopened)
+        second = client.post("/twin/step", json={**sample, "t": 120.0, "I_load": 0.4})
+        assert second.status_code == 200
+        oil_next, hs_next = _sigmas(second.json())
+        assert oil_next is not None and hs_next is not None
+        assert 0.9 * oil < oil_next < oil
+        assert 0.9 * hs < hs_next < hs
+        assert _sigmas(_state().json()) == _sigmas(second.json())
+        assert client.post("/twin/step", json=sample).json() == first.json()
+
+        trial, _ = reopened.begin_trial("default", 9, 1000, 100)
+        assert _sigmas(_state().json()) == (None, None)
+        held = client.post("/twin/step", json={**sample, "t": 150.0, "I_load": 0.4})
+        assert _sigmas(held.json()) == (None, None)
+        reopened.update_trial(trial, status="failed")
+        complete_fit(reopened, 11000.0, covariance=covariance)
+        assert _sigmas(_state().json()) == (None, None)
+        replay = client.post("/twin/step", json=sample).json()
+        assert _sigmas(replay) == (oil, hs) and not replay["detection_eligible"]
+
+        complete_fit(reopened, 9200.0, covariance=covariance)
+        assert _sigmas(_state().json()) == (None, None)
+        # The new ensemble starts from the common activation state. Holding
+        # the old input before the jump produces only one interval of spread.
+        third = client.post(
+            "/twin/step", json={**sample, "t": 180.0, "I_load": 1.5, "I_load_before": 0.4}
+        )
+        oil_new, hs_new = _sigmas(third.json())
+        assert oil_new is not None and hs_new is not None
+        assert 0.3 < oil_new < 0.5 and 0.3 < hs_new < 0.6
+
+
+def test_legacy_database_keeps_the_qualified_model_without_assuming_covariance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "legacy.db"
+    with TwinStore(path) as store:
+        complete_fit(store, 9500.0)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("ALTER TABLE trials DROP COLUMN covariance_json")
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        response = client.post("/twin/step", json=SAMPLE).json()
+        assert response["detection_eligible"]
+        assert _sigmas(response) == (None, None)
+        assert _state().json()["params"]["tau_o_s"] == 9500.0
+
+
+def test_exhausted_draw_budget_remains_unavailable_for_the_revision(
+    fresh_twin_store: TwinStore,
+) -> None:
+    complete_fit(fresh_twin_store, 9500.0, covariance=json.dumps((np.eye(4) * 1e20).tolist()))
+    for t in (60.0, 120.0):
+        response = client.post("/twin/step", json={**SAMPLE, "t": t})
+        assert response.status_code == 200
+        assert _sigmas(response.json()) == (None, None)
+    assert _sigmas(_state().json()) == (None, None)
+
+
+def test_state_has_one_revision_even_if_a_trial_starts_mid_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "snapshot.db"
+    with TwinStore(path) as store, TwinStore(path) as other:
+        monkeypatch.setattr(twin.api, "store", store)
+        complete_fit(store, 9500.0, covariance=json.dumps(np.eye(4).tolist()))
+        before = client.post("/twin/step", json=SAMPLE).json()
+        load_model = store.load_model
+
+        def start_trial_after_model_read(session_id: str) -> twin.api.SessionModel:
+            result = load_model(session_id)
+            other.begin_trial(session_id, 17, 1000, 100)
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "load_model", start_trial_after_model_read)
+            snapshot = _state().json()
+        assert snapshot["detection_eligible"]
+        assert _sigmas(snapshot) == _sigmas(before)
+        assert not _state().json()["detection_eligible"]

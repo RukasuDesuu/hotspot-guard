@@ -15,23 +15,27 @@ atomic rename means a crash never leaves a half-written file.
 the integration and the consumed life instead of starting a session over.
 """
 
+import json
 import logging
 import math
 import os
 import sqlite3
 import threading
 import time
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import asdict, astuple, dataclass, fields
 from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from twin.identify import THERMAL_PARAMETER_NAMES, qualify
 from twin.model import NOMINAL, TwinParams
+from twin.uncertainty import Sigmas, checked_covariance
 
 log = logging.getLogger("twin.qualification")
 
@@ -213,7 +217,8 @@ CREATE TABLE IF NOT EXISTS trials (
     rms_k REAL,
     condition_jtj REAL,
     created_ns INTEGER NOT NULL,
-    heartbeat_ns INTEGER NOT NULL
+    heartbeat_ns INTEGER NOT NULL,
+    covariance_json TEXT
 );
 -- The exclusion has to hold across processes sharing the file, which no
 -- in-process lock can see: this index is what refuses a second active trial.
@@ -233,6 +238,20 @@ CREATE TABLE IF NOT EXISTS twin_model (
     status TEXT NOT NULL,
     active_trial_id INTEGER,
     candidate_trial_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS twin_ensemble (
+    session_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    t REAL NOT NULL,
+    members BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS step_sigmas (
+    session_id TEXT NOT NULL,
+    t REAL NOT NULL,
+    revision INTEGER NOT NULL,
+    oil_k REAL NOT NULL,
+    hs_k REAL NOT NULL,
+    PRIMARY KEY (session_id, t)
 );
 """
 
@@ -266,6 +285,7 @@ class TrialRecord:
     condition_jtj: float | None
     created_ns: int
     heartbeat_ns: int
+    covariance_json: str | None = None
 
 
 def trial_parameters(trial: TrialRecord) -> tuple[TwinParams, tuple[float, ...]]:
@@ -288,6 +308,8 @@ class SessionModel:
     params: TwinParams = NOMINAL
     confidence_95: tuple[float, ...] | None = None
     candidate: TrialRecord | None = None
+    covariance: tuple[tuple[float, ...], ...] | None = None
+    uncertainty_seed: int = 0
 
     @property
     def detection_eligible(self) -> bool:
@@ -338,7 +360,7 @@ class TwinStore:
         # One connection shared by FastAPI's threadpool, serialized by the lock;
         # at 1 sample/s per plant there is nothing to gain from a pool.
         self._conn = sqlite3.connect(path, check_same_thread=False, timeout=WRITE_LOCK_TIMEOUT_S)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         # WAL lets a reader on its own connection (a notebook, dump_parquet)
         # read a live run without blocking the backend's writes.
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -347,6 +369,9 @@ class TwinStore:
         # profile. Serialize migrations across processes, preserving all rows.
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
+            trial_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(trials)")}
+            if "covariance_json" not in trial_columns:
+                self._conn.execute("ALTER TABLE trials ADD COLUMN covariance_json TEXT")
             columns = {row[1]: row for row in self._conn.execute("PRAGMA table_info(steps)")}
             if "I_load_before" not in columns:
                 self._conn.execute("ALTER TABLE steps ADD COLUMN I_load_before REAL")
@@ -381,6 +406,13 @@ class TwinStore:
         with self._lock:
             self._conn.close()
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Keep related reads on one SQLite snapshot across worker processes."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN")
+            yield
+
     def load(self, session_id: str) -> TwinState | None:
         with self._lock:
             row = self._conn.execute(
@@ -401,6 +433,26 @@ class TwinStore:
             return None
         return Sample(*row[:n]), TwinState(row[0], *row[n:])
 
+    def load_ensemble(self, session_id: str, revision: int, t: float) -> bytes | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT members FROM twin_ensemble WHERE session_id = ? AND revision = ? AND t = ?",
+                (session_id, revision, t),
+            ).fetchone()
+        return None if row is None else bytes(row[0])
+
+    def load_sigmas(self, session_id: str, t: float, revision: int | None = None) -> Sigmas | None:
+        """An exact replay, or the result at t restricted to the current model revision."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT s.oil_k, s.hs_k FROM step_sigmas s"
+                " JOIN twin_model m ON s.session_id = m.session_id"
+                " WHERE s.session_id = ? AND s.t = ?"
+                " AND (? IS NULL OR (s.revision = ? AND m.revision = ?))",
+                (session_id, t, revision, revision, revision),
+            ).fetchone()
+        return None if row is None else (float(row[0]), float(row[1]))
+
     def commit(
         self,
         session_id: str,
@@ -409,6 +461,7 @@ class TwinStore:
         prev_t: float | None,
         *,
         expected_revision: int | None = None,
+        uncertainty: tuple[bytes, Sigmas | None] | None = None,
     ) -> None:
         """Log ``sample`` and make ``state`` the session's current state.
 
@@ -419,6 +472,12 @@ class TwinStore:
         drop the other commit's interval, or log one computed from the wrong
         starting state, life consumed included.
         """
+        if uncertainty is not None:
+            if expected_revision is None:
+                raise ValueError("uncertainty requires an expected model revision")
+            sigmas = uncertainty[1]
+            if sigmas is not None and any(not math.isfinite(s) or s <= 0.0 for s in sigmas):
+                raise ValueError("residual sigmas must be finite and positive")
         if sample.t != state.t:
             raise ValueError(f"sample t={sample.t} != state t={state.t}")
         if prev_t is not None and sample.t <= prev_t:
@@ -454,6 +513,19 @@ class TwinStore:
                 f" VALUES (?{', ?' * (len(_STEP_COLUMNS) - 1)})",
                 (session_id, *astuple(sample), *astuple(state)[1:]),
             )
+            if uncertainty is not None:
+                members, sigmas = uncertainty
+                self._conn.execute(
+                    "INSERT INTO twin_ensemble VALUES (?, ?, ?, ?)"
+                    " ON CONFLICT (session_id) DO UPDATE SET"
+                    " revision = excluded.revision, t = excluded.t, members = excluded.members",
+                    (session_id, expected_revision, state.t, members),
+                )
+                if sigmas is not None:
+                    self._conn.execute(
+                        "INSERT INTO step_sigmas VALUES (?, ?, ?, ?, ?)",
+                        (session_id, state.t, expected_revision, *sigmas),
+                    )
 
     def reset(self, session_id: str) -> None:
         """Forget the session: its state and its step log.
@@ -469,6 +541,8 @@ class TwinStore:
             self._begin_immediate(session_id)
             self._conn.execute("DELETE FROM twin_state WHERE session_id = ?", (session_id,))
             self._conn.execute("DELETE FROM steps WHERE session_id = ?", (session_id,))
+            self._conn.execute("DELETE FROM step_sigmas WHERE session_id = ?", (session_id,))
+            self._conn.execute("DELETE FROM twin_ensemble WHERE session_id = ?", (session_id,))
             self._conn.execute(
                 "UPDATE twin_model SET revision = revision + 1, status = 'unidentified',"
                 " active_trial_id = NULL, candidate_trial_id = NULL WHERE session_id = ?",
@@ -535,6 +609,7 @@ class TwinStore:
                 (max(int(last) + 1, now_ns // 1_000_000_000), session_id, seed, now_ns, now_ns),
             )
             trial_id = cur.lastrowid
+            self._conn.execute("DELETE FROM twin_ensemble WHERE session_id = ?", (session_id,))
             self._conn.execute(
                 "INSERT INTO twin_model (session_id, revision, status, candidate_trial_id)"
                 " VALUES (?, 1, 'unidentified', ?) ON CONFLICT(session_id) DO UPDATE SET"
@@ -555,6 +630,12 @@ class TwinStore:
             raise ValueError(f"unknown trial status {values['status']!r}")
         if not values:
             return None
+        covariance_json = values.get("covariance_json")
+        if covariance_json is not None:
+            if not isinstance(covariance_json, str):
+                raise ValueError("covariance must be encoded as JSON")
+            covariance = checked_covariance(np.asarray(json.loads(covariance_json), dtype=float))
+            values["covariance_json"] = json.dumps(covariance.tolist(), allow_nan=False)
         assignments = ", ".join(f"{name} = ?" for name in values)
         revision = None
         with self._lock, self._conn:
@@ -624,7 +705,20 @@ class TwinStore:
         active = None if row[2] is None else TrialRecord(*row[2 : 2 + n])
         candidate = None if row[2 + n] is None else TrialRecord(*row[2 + n :])
         params, confidence = (NOMINAL, None) if active is None else trial_parameters(active)
-        return SessionModel(row[0], row[1], params, confidence, candidate)
+        covariance: tuple[tuple[float, ...], ...] | None = (
+            None
+            if active is None or active.covariance_json is None
+            else tuple(tuple(row) for row in json.loads(active.covariance_json))
+        )
+        return SessionModel(
+            row[0],
+            row[1],
+            params,
+            confidence,
+            candidate,
+            covariance,
+            0 if active is None else active.seed,
+        )
 
     def load_trial(self, trial_id: int) -> TrialRecord | None:
         with self._lock:
