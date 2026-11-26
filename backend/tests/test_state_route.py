@@ -320,7 +320,7 @@ def test_state_has_one_revision_even_if_a_trial_starts_mid_read(
     with TwinStore(path) as store, TwinStore(path) as other:
         monkeypatch.setattr(twin.api, "store", store)
         complete_fit(store, 9500.0, covariance=json.dumps(np.eye(4).tolist()))
-        client.post("/twin/step", json=SAMPLE)
+        _post_contiguous(SAMPLE["t"], 48_000.0, SAMPLE)
         before = client.post("/twin/step", json={**SAMPLE, "t": 48_000.0}).json()
         load_model = store.load_model
 
@@ -361,6 +361,97 @@ def _counts(body: dict[str, Any]) -> tuple[float, float]:
     return body["cusum_pos"], body["cusum_neg"]
 
 
+def _post_contiguous(start: float, stop: float, sample: dict[str, float] | None = None) -> None:
+    payload = _nominal_sample(start) if sample is None else sample
+    for t in range(int(start), int(stop), 120):
+        twin.api.twin_step(twin.api.StepRequest(**{**payload, "t": t}))
+
+
+def test_hidden_load_peak_suspends_cusum_until_the_twin_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "gap.db"
+    gap_end = READY_T + 7 * 3600
+    recovered_t = gap_end + 5 * model.NOMINAL.tau_o_s
+    params = model.NOMINAL
+    ambient = 298.15
+    load = SAMPLE["I_load"]
+    initial = model.steady_state(params, load, ambient)
+    peak = model.step(initial, params, 1.2, ambient, 6 * 3600)
+    after_peak = model.step(peak, params, load, ambient, 3600)
+
+    def post(t: float, temperatures: model.FloatArray) -> dict[str, Any]:
+        response = client.post(
+            "/twin/step",
+            json={
+                **SAMPLE,
+                "t": t,
+                "theta_oil_meas": float(temperatures[0]) - 273.15,
+                "theta_hs_meas": float(temperatures.sum()) - 273.15,
+            },
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        complete_fit(store, params.tau_o_s, covariance=ZERO_COVARIANCE)
+        _post_contiguous(SAMPLE["t"], READY_T)
+        before = _post_sample(READY_T)
+        assert before["detection_eligible"] and _counts(before) == (0.0, 0.0)
+
+        missed_peak = post(gap_end, after_peak)
+        assert missed_peak["residual_oil"] > 5.0
+        assert missed_peak["life_consumed_h"] > before["life_consumed_h"]
+        assert (missed_peak["detection_eligible"], _counts(missed_peak)) == (False, (0.0, 0.0))
+
+    with TwinStore(path) as reopened:
+        monkeypatch.setattr(twin.api, "store", reopened)
+        assert not _state().json()["detection_eligible"]
+        plant = after_peak
+        prev_t = gap_end
+        for t in (*range(int(gap_end + 120), int(recovered_t), 120), recovered_t - 60):
+            plant = model.step(plant, params, load, ambient, t - prev_t)
+            held = post(t, plant)
+            assert (held["detection_eligible"], _counts(held)) == (False, (0.0, 0.0))
+            prev_t = t
+
+        recovered = post(recovered_t, model.step(plant, params, load, ambient, 60))
+        assert abs(recovered["residual_oil"]) < 0.15
+        assert recovered["detection_eligible"] and _counts(recovered) == (0.0, 0.0)
+        assert _state().json()["detection_eligible"]
+        assert post(gap_end, after_peak) == missed_peak
+
+
+def test_changing_k_on_restart_discards_persisted_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "changed-k.db"
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        monkeypatch.setattr(twin.api, "cusum_config", CusumConfig(k=0.5))
+        complete_fit(store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
+        _post_contiguous(SAMPLE["t"], READY_T)
+        _post_sample(READY_T, biased=True)
+        old = _post_sample(READY_T + 60, biased=True)
+        assert _counts(old) == pytest.approx((3.0, 3.0))
+
+    with TwinStore(path) as reopened:
+        monkeypatch.setattr(twin.api, "store", reopened)
+        monkeypatch.setattr(twin.api, "cusum_config", CusumConfig(k=2.5))
+        assert not _state().json()["detection_eligible"]
+        current = _post_sample(READY_T + 120, biased=True)
+        assert current["detection_eligible"] and _counts(current) == (0.0, 0.0)
+        assert current["life_consumed_h"] > old["life_consumed_h"]
+        assert _state().json()["detection_eligible"]
+        assert _post_sample(READY_T + 60, biased=True) == {
+            **old,
+            "detection_eligible": False,
+            "cusum_pos": 0.0,
+            "cusum_neg": 0.0,
+        }
+
+
 def test_cusum_admits_the_first_sample_at_five_time_constants(
     fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -390,7 +481,7 @@ def test_cusum_restart_retry_gap_and_inactive_revision(
     with TwinStore(path) as store:
         monkeypatch.setattr(twin.api, "store", store)
         complete_fit(store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
-        _post_sample(SAMPLE["t"])
+        _post_contiguous(SAMPLE["t"], READY_T)
         first = _post_sample(READY_T, biased=True)
         assert _counts(first) == pytest.approx((1.5, 1.5))
     with TwinStore(path) as store:
@@ -400,7 +491,7 @@ def test_cusum_restart_retry_gap_and_inactive_revision(
         assert client.post("/twin/step", json=_nominal_sample(READY_T)).status_code == 409
         assert _counts(_post_sample(READY_T + 120, biased=True)) == pytest.approx((3.0, 3.0))
         after_gap = _post_sample(READY_T + 241, biased=True)
-        assert after_gap["detection_eligible"] and _counts(after_gap) == pytest.approx((1.5, 1.5))
+        assert not after_gap["detection_eligible"] and _counts(after_gap) == (0.0, 0.0)
         trial, _ = store.begin_trial("default", 17, 1000, 100)
         assert not _state().json()["detection_eligible"]
         assert _post_sample(READY_T, biased=True) == {
@@ -421,7 +512,8 @@ def test_overlapping_retry_advances_cusum_once(
     fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     complete_fit(fresh_twin_store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
-    _post_sample(SAMPLE["t"])
+    _post_contiguous(SAMPLE["t"], READY_T)
+    before = fresh_twin_store.step_count("default")
     barrier = Barrier(2, timeout=10)
     advance = twin.api._advance
 
@@ -435,7 +527,7 @@ def test_overlapping_retry_advances_cusum_once(
         retry = pool.submit(_post_sample, READY_T, biased=True)
         assert original.result() == retry.result()
         assert _counts(original.result()) == pytest.approx((1.5, 1.5))
-    assert fresh_twin_store.step_count("default") == 2
+    assert fresh_twin_store.step_count("default") == before + 1
     assert _counts(_post_sample(READY_T + 60, biased=True)) == pytest.approx((3.0, 3.0))
 
 
@@ -447,6 +539,7 @@ def test_old_band_rows_supply_warmup_origin_and_replay_with_zero_scores(
         monkeypatch.setattr(twin.api, "store", store)
         complete_fit(store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
         first = _post_sample(SAMPLE["t"], biased=True)
+        _post_contiguous(SAMPLE["t"] + 120, READY_T)
     with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("DROP TABLE IF EXISTS step_cusum")
     with TwinStore(path) as store:
@@ -457,12 +550,38 @@ def test_old_band_rows_supply_warmup_origin_and_replay_with_zero_scores(
         assert ready["detection_eligible"] and _counts(ready) == pytest.approx((1.5, 1.5))
 
 
+def test_old_cusum_rows_without_k_recover_the_last_gap_from_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "untagged-cusum.db"
+    gap_end = READY_T + 180
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        complete_fit(store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
+        _post_contiguous(SAMPLE["t"], READY_T)
+        _post_sample(READY_T, biased=True)
+        after_gap = _post_sample(gap_end, biased=True)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("ALTER TABLE step_cusum DROP COLUMN k")
+        conn.execute(
+            "UPDATE step_cusum SET first_t = ?, oil_pos = 4, oil_neg = 0, hs_pos = 0, hs_neg = 4"
+            " WHERE t = ?",
+            (SAMPLE["t"], gap_end),
+        )
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        assert not _state().json()["detection_eligible"]
+        assert _post_sample(gap_end, biased=True) == after_gap
+        continued = _post_sample(gap_end + 60, biased=True)
+        assert not continued["detection_eligible"] and _counts(continued) == (0.0, 0.0)
+
+
 def test_cusum_overflow_keeps_the_thermal_step_and_clears_evidence(
     fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(twin.api, "cusum_config", CusumConfig(k=1.0, h=1.0))
     complete_fit(fresh_twin_store, model.NOMINAL.tau_o_s, covariance=ZERO_COVARIANCE)
-    _post_sample(SAMPLE["t"])
+    _post_contiguous(SAMPLE["t"], READY_T)
     assert _counts(_post_sample(READY_T, biased=True)) == pytest.approx((1.0, 1.0))
     extreme = {**_nominal_sample(READY_T + 60), "theta_oil_meas": 1e308}
     response = client.post("/twin/step", json=extreme)

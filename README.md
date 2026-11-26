@@ -155,13 +155,13 @@ pelo σ do seu canal. Configure `TWIN_CUSUM_K` (padrão `0.5`) e `TWIN_CUSUM_H`
 
 `detection_eligible` em `/twin/step` e `/twin/state` indica que a revisão
 qualificada tem os dois σ e uma amostra gravada após a carência de
-`5 × max(τ_o, τ_w)`, contada em tempo simulado desde a primeira amostra
-gravada da revisão. Com os parâmetros nominais, são 12 h 30 min simulados.
-A carência dá tempo para o estado térmico se acomodar após a ativação.
-Uma lacuna acima de 120 s simulados limpa a evidência acumulada. Se o
-detector estiver pronto, a primeira amostra após a lacuna já é usada.
+`5 × max(τ_o, τ_w)` em tempo simulado. A contagem começa na primeira amostra
+gravada da revisão e recomeça na primeira amostra após qualquer lacuna acima
+de 120 s. Durante a carência, os escores ficam zerados enquanto o estado
+térmico se acomoda. Com os parâmetros nominais, são 12 h 30 min simulados.
+Alterar `k` reinicia os acumuladores e preserva a contagem da carência.
 Replays devolvem a predição, os resíduos e a vida do passo original. Os
-escores gravados só são elegíveis enquanto a revisão do passo estiver ativa.
+escores gravados exigem a revisão ativa e o mesmo valor de `k`.
 
 Se o banco continuar ocupado ao gravar o ajuste final, o resultado ainda é
 devolvido e registrado no log: `activated=false`, revisão null. A sessão

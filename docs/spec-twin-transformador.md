@@ -132,13 +132,13 @@ anteriores à 0.11.0) ou quando os sorteios atingem o limite de tentativas.
 
 A API 0.12.0 preenche `cusum_pos` e `cusum_neg` com os máximos entre os dois
 canais em cada sentido. Ambos são magnitudes não negativas. O backend
-persiste os quatro acumuladores e a prontidão junto com a amostra e o estado
-térmico. `/twin/state` expõe a prontidão da última amostra gravada da revisão
-qualificada atual. Um replay devolve os escores originais se o passo estava
-pronto e sua revisão ainda está qualificada e ativa. Nos demais casos,
-incluindo passos anteriores à 0.12.0, devolve ambos os escores em zero e
-`detection_eligible=false`. A predição, os resíduos, os σ e a vida seguem os
-valores gravados no passo.
+persiste os quatro acumuladores, a prontidão e o `k` usado junto com a amostra
+e o estado térmico. `/twin/state` expõe a prontidão da última amostra da
+revisão qualificada sob o `k` atual. Um replay devolve os escores originais se
+o passo estava pronto, sua revisão ainda está qualificada e ativa e o `k`
+gravado coincide com o atual. Nos demais casos, incluindo passos anteriores
+à 0.12.0, devolve os escores em zero e `detection_eligible=false`.
+A predição, os resíduos, os σ e a vida seguem os valores gravados no passo.
 
 # 7. Identificação paramétrica
 
@@ -179,15 +179,17 @@ valores gravados no passo.
 - CUSUM bilateral de Page por canal. Para z = r̃(t), o acumulador positivo
   avança por P ← max(0, P + z − k) e o negativo por N ← max(0, N − z − k).
   `TWIN_CUSUM_K` (padrão `0.5`, k ≥ 0) e `TWIN_CUSUM_H` (padrão `5.0`, h > 0)
-  aceitam valores finitos e são lidos ao iniciar o backend.
+  aceitam valores finitos e são lidos ao iniciar o backend. O primeiro passo
+  sob um `k` diferente parte de acumuladores zerados.
 - O CUSUM inicia na primeira amostra com os dois σ positivos e finitos
   gravada a partir de `5 × max(τ_o, τ_w)` segundos simulados após a primeira
-  amostra da revisão qualificada. Durante ensaio, carência ou indisponibilidade
-  da banda, os escores são zerados. Um escore fora da faixa numérica
-  representável também zera a evidência e deixa o passo inelegível. Uma
-  lacuna superior a 120 s simulados zera a evidência antes de processar a nova
-  amostra. Uma fila de amostras recebidas de uma vez na cadência nominal
-  preserva a continuidade.
+  amostra da revisão qualificada. Após uma lacuna superior a 120 s, os
+  acumuladores são zerados e a carência recomeça na primeira amostra
+  recebida, para que o erro da previsão com entradas interpoladas decaia.
+  Uma fila de amostras recebidas de uma vez na cadência nominal preserva
+  a continuidade. Durante ensaio, carência ou indisponibilidade da banda,
+  o passo fica inelegível com escores zerados. Um escore fora da faixa
+  numérica representável também zera a evidência e deixa o passo inelegível.
 - Classificação heurística da hipótese de falha pelo padrão do resíduo:
   - Bias constante no óleo → deriva de sensor
   - Rampa positiva no hotspot com carga estável → perda parcial de refrigeração

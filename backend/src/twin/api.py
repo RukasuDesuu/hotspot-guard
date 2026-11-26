@@ -227,7 +227,7 @@ PROFILE_STEP_S = 60.0
 # 12 h gap give the same 6.35 K as 60. Uncapped, a 55 h gap (a ~1 h outage of
 # wall clock) took 3300 solve_ivp calls and 584 ms, past twin_client's 500 ms.
 MAX_SUBSTEPS = 60
-# Five time constants let the preserved thermal state settle after activation.
+# Thermal error left by activation or a gap decays during continuous telemetry.
 CUSUM_SETTLING_CONSTANTS = 5
 CUSUM_MAX_GAP_S = 120.0
 
@@ -368,7 +368,9 @@ def _replay_step(session: str, sample: Sample, logged: tuple[Sample, TwinState])
         else None
     )
     return _respond(
-        *logged, store.load_sigmas(session, sample.t), None if saved is None else saved[1]
+        *logged,
+        store.load_sigmas(session, sample.t),
+        None if saved is None else saved.scores_for(cusum_config.k),
     )
 
 
@@ -393,27 +395,34 @@ def twin_step(request: StepRequest) -> StepResponse:
             if prev is None:
                 # Restarting from equilibrium here would silently discard consumed life.
                 raise RuntimeError(f"session {session!r} has a state at t={prev_t} but no step")
-        first_t, previous_scores = None, None
+        settling_since, previous_scores = None, None
         if session_model.detection_eligible:
             revision = session_model.revision
-            saved = None if prev_t is None else store.load_cusum(session, prev_t, revision)
-            if saved is None:
-                legacy_first_t = store.first_sigma_t(session, revision)
-                first_t = sample.t if legacy_first_t is None else legacy_first_t
+            if prev_t is None or sample.t - prev_t > CUSUM_MAX_GAP_S:
+                settling_since = sample.t
             else:
-                first_t, previous_scores = saved
+                saved = store.load_cusum(session, prev_t, revision)
+                if saved is not None and saved.k is not None:
+                    settling_since = saved.settling_since
+                    previous_scores = saved.scores_for(cusum_config.k)
+                else:
+                    legacy_origin = store.legacy_cusum_origin(
+                        session,
+                        revision,
+                        CUSUM_MAX_GAP_S,
+                        None if saved is None else saved.settling_since,
+                    )
+                    settling_since = sample.t if legacy_origin is None else legacy_origin
 
     new = _advance(prev, sample, session_model.params)
     band = _advance_uncertainty(session, session_model, prev, sample)
     sigmas = None if band is None else band[1]
     scores = None
     cusum: CusumStep | None = None
-    if first_t is not None:
+    if settling_since is not None:
         params = session_model.params
         settling_s = CUSUM_SETTLING_CONSTANTS * max(params.tau_o_s, params.tau_w_s)
-        if sigmas is not None and sample.t - first_t >= settling_s:
-            if prev_t is not None and sample.t - prev_t > CUSUM_MAX_GAP_S:
-                previous_scores = None
+        if sigmas is not None and sample.t - settling_since >= settling_s:
             oil, hs = _residuals(sample, new)
             scores = (previous_scores or CusumState()).advance(
                 oil / sigmas[0], hs / sigmas[1], cusum_config.k
@@ -421,7 +430,7 @@ def twin_step(request: StepRequest) -> StepResponse:
             if not (math.isfinite(scores.positive) and math.isfinite(scores.negative)):
                 # An unrepresentable score would poison every subsequent step.
                 scores = None
-        cusum = (first_t, scores)
+        cusum = CusumStep(settling_since, cusum_config.k, scores)
     try:
         store.commit(
             session,
@@ -553,7 +562,7 @@ def twin_state(
         life_consumed_h=0.0 if state is None else state.life_consumed_s / 3600.0,
         qualification=_qualification(session_model),
         candidate=candidate_response,
-        detection_eligible=cusum is not None and cusum[1] is not None,
+        detection_eligible=cusum is not None and cusum.scores_for(cusum_config.k) is not None,
     )
 
 

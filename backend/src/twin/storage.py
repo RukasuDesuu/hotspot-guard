@@ -260,6 +260,7 @@ CREATE TABLE IF NOT EXISTS step_cusum (
     revision INTEGER NOT NULL,
     first_t REAL NOT NULL,
     oil_pos REAL, oil_neg REAL, hs_pos REAL, hs_neg REAL,
+    k REAL,
     PRIMARY KEY (session_id, t)
 );
 """
@@ -329,8 +330,18 @@ _TRIAL_COLUMNS = [f.name for f in fields(TrialRecord)]
 # What update_trial may write: the identity columns and created_ns never change.
 _TRIAL_UPDATABLE = frozenset(_TRIAL_COLUMNS) - {"trial_id", "session_id", "seed", "created_ns"}
 TrialValue = str | int | float | None
-# NULL scores preserve the warmup origin across ineligible steps.
-CusumStep = tuple[float, CusumState | None]
+
+
+@dataclass(frozen=True, slots=True)
+class CusumStep:
+    """Settling origin and scores for one step. Legacy rows have no recorded k."""
+
+    settling_since: float
+    k: float | None
+    scores: CusumState | None
+
+    def scores_for(self, k: float) -> CusumState | None:
+        return self.scores if self.k == k else None
 
 
 class TrialConflict(Exception):
@@ -383,6 +394,9 @@ class TwinStore:
             trial_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(trials)")}
             if "covariance_json" not in trial_columns:
                 self._conn.execute("ALTER TABLE trials ADD COLUMN covariance_json TEXT")
+            cusum_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(step_cusum)")}
+            if "k" not in cusum_columns:
+                self._conn.execute("ALTER TABLE step_cusum ADD COLUMN k REAL")
             columns = {row[1]: row for row in self._conn.execute("PRAGMA table_info(steps)")}
             if "I_load_before" not in columns:
                 self._conn.execute("ALTER TABLE steps ADD COLUMN I_load_before REAL")
@@ -467,20 +481,27 @@ class TwinStore:
     def load_cusum(self, session_id: str, t: float, revision: int) -> CusumStep | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT first_t, oil_pos, oil_neg, hs_pos, hs_neg FROM step_cusum"
+                "SELECT first_t, k, oil_pos, oil_neg, hs_pos, hs_neg FROM step_cusum"
                 " WHERE session_id = ? AND t = ? AND revision = ?",
                 (session_id, t, revision),
             ).fetchone()
         if row is None:
             return None
-        return float(row[0]), None if row[1] is None else CusumState(*row[1:])
+        return CusumStep(row[0], row[1], None if row[2] is None else CusumState(*row[2:]))
 
-    def first_sigma_t(self, session_id: str, revision: int) -> float | None:
-        """Recover the warmup origin of a qualified revision from an API 0.11 database."""
+    def legacy_cusum_origin(
+        self, session_id: str, revision: int, max_gap_s: float, first_t: float | None
+    ) -> float | None:
+        """Recover settling time from committed telemetry written before gap tracking."""
         with self._lock:
             (t,) = self._conn.execute(
-                "SELECT min(t) FROM step_sigmas WHERE session_id = ? AND revision = ?",
-                (session_id, revision),
+                "SELECT max(t) FROM ("
+                " SELECT t, lag(t) OVER (ORDER BY t) AS prev_t FROM steps"
+                " WHERE session_id = ? AND t >= coalesce(?, ("
+                " SELECT min(t) FROM step_sigmas WHERE session_id = ? AND revision = ?"
+                " ))"
+                ") WHERE prev_t IS NULL OR t - prev_t > ?",
+                (session_id, first_t, session_id, revision, max_gap_s),
             ).fetchone()
         return None if t is None else float(t)
 
@@ -559,11 +580,19 @@ class TwinStore:
                         (session_id, state.t, expected_revision, *sigmas),
                     )
             if cusum is not None:
-                first_t, scores = cusum
-                values = (None, None, None, None) if scores is None else astuple(scores)
+                values = (None,) * 4 if cusum.scores is None else astuple(cusum.scores)
                 self._conn.execute(
-                    "INSERT INTO step_cusum VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (session_id, state.t, expected_revision, first_t, *values),
+                    "INSERT INTO step_cusum"
+                    " (session_id, t, revision, first_t, oil_pos, oil_neg, hs_pos, hs_neg, k)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        session_id,
+                        state.t,
+                        expected_revision,
+                        cusum.settling_since,
+                        *values,
+                        cusum.k,
+                    ),
                 )
 
     def reset(self, session_id: str) -> None:

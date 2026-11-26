@@ -13,6 +13,7 @@ from twin.detect import CusumState
 from twin.model import NOMINAL
 from twin.storage import (
     STEP_SCHEMA,
+    CusumStep,
     Sample,
     StaleState,
     StoreBusy,
@@ -479,7 +480,7 @@ def test_api_08_migration_keeps_completed_fit_unqualified_and_preserves_history(
 def test_detection_data_is_committed_and_invalidated_across_connections(tmp_path: Path) -> None:
     path = tmp_path / "shared.db"
     session = "plant-a"
-    cusum = (60.0, CusumState(oil_pos=1.5, hs_neg=0.5))
+    cusum = CusumStep(60.0, 0.5, CusumState(oil_pos=1.5, hs_neg=0.5))
     with TwinStore(path) as a, TwinStore(path) as b:
         _fitted_trial(a, session)
         revision = b.load_model(session).revision
