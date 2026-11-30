@@ -263,7 +263,7 @@ def test_identify_activates_only_a_qualified_fit(plant: FakePlant) -> None:
     assert state["params"] == fitted["params"]
     assert state["confidence_95"] == fitted["confidence_95"]
     assert state["qualification"]["status"] == fitted["qualification"]["status"] == "qualified"
-    assert fitted["activated"] and state["detection_eligible"]
+    assert fitted["activated"] and not state["detection_eligible"]
     assert state["candidate"]["trial_id"] == fitted["trial_id"]
 
 

@@ -103,7 +103,7 @@ $$V = 2^{(\theta_h - 98)/6}, \qquad L(t) = \int_0^t V(\tau)\, d\tau$$
   "alarm": "none",                    // none | warning | critical
   "fault_hypothesis": null,           // cooling_loss | sensor_bias | aging | overload
   "life_consumed_h": 0.0142,
-  "detection_eligible": true }        // qualified, sem ensaio ativo/invalidação
+  "detection_eligible": true }        // CUSUM pronto para a amostra
 ```
 
 Na API 0.9.0, `/twin/identify` informa `qualification` e `activated`.
@@ -129,6 +129,16 @@ Uma repetição de passo devolve os σ gravados para aquele instante e a
 elegibilidade da revisão atual. Em passos novos os campos ficam nulos durante um ensaio,
 após uma recusa ou falha, quando falta covariância (inclusive em bancos
 anteriores à 0.11.0) ou quando os sorteios atingem o limite de tentativas.
+
+A API 0.12.0 preenche `cusum_pos` e `cusum_neg` com os máximos entre os dois
+canais em cada sentido. Ambos são magnitudes não negativas. O backend
+persiste os quatro acumuladores, a prontidão e o `k` usado junto com a amostra
+e o estado térmico. `/twin/state` expõe a prontidão da última amostra da
+revisão qualificada sob o `k` atual. Um replay devolve os escores originais se
+o passo estava pronto, sua revisão ainda está qualificada e ativa e o `k`
+gravado coincide com o atual. Nos demais casos, incluindo passos anteriores
+à 0.12.0, devolve os escores em zero e `detection_eligible=false`.
+A predição, os resíduos, os σ e a vida seguem os valores gravados no passo.
 
 # 7. Identificação paramétrica
 
@@ -166,13 +176,28 @@ anteriores à 0.11.0) ou quando os sorteios atingem o limite de tentativas.
   valores finitos não negativos em `TWIN_SENSOR_SIGMA_OIL_K` e
   `TWIN_SENSOR_SIGMA_HS_K`. Configure os valores antes de iniciar o backend
   quando o ruído da planta for diferente.
-- CUSUM bilateral com k = 0.5, h = 5.0 (defaults; ajustáveis por config).
+- CUSUM bilateral de Page por canal. Para z = r̃(t), o acumulador positivo
+  avança por P ← max(0, P + z − k) e o negativo por N ← max(0, N − z − k).
+  `TWIN_CUSUM_K` (padrão `0.5`, k ≥ 0) e `TWIN_CUSUM_H` (padrão `5.0`, h > 0)
+  aceitam valores finitos e são lidos ao iniciar o backend. O primeiro passo
+  sob um `k` diferente parte de acumuladores zerados.
+- O CUSUM inicia na primeira amostra com os dois σ positivos e finitos
+  gravada a partir de `5 × max(τ_o, τ_w)` segundos simulados após a primeira
+  amostra da revisão qualificada. Uma lacuna acima de duas cadências (120 s
+  simulados) zera os acumuladores antes da próxima amostra. Acima de 30 min
+  simulados, a próxima amostra também reinicia a carência para deixar decair
+  o erro da previsão com entradas interpoladas. Esse limite de 30 min foi
+  verificado com o perfil diário nominal e os padrões do detector.
+  Uma fila de amostras recebidas de uma vez na cadência nominal preserva a
+  continuidade. Durante ensaio, carência ou indisponibilidade da banda,
+  o passo fica inelegível com escores zerados. Um acumulador fora da faixa
+  numérica representável também zera a evidência e deixa o passo inelegível.
 - Classificação heurística da hipótese de falha pelo padrão do resíduo:
   - Bias constante no óleo → deriva de sensor
   - Rampa positiva no hotspot com carga estável → perda parcial de refrigeração
   - Aumento de σ_r sem bias → folga mecânica / cavitação (menos aplicável a trafo, mais a bomba forçada)
   - Deriva lenta do ganho estático → envelhecimento do óleo
-- Estados de alarme: `none` (CUSUM < h), `warning` (h ≤ CUSUM < 2h), `critical` (CUSUM ≥ 2h).
+- Estados de alarme (WBS 4.3): `none` (CUSUM < h), `warning` (h ≤ CUSUM < 2h), `critical` (CUSUM ≥ 2h).
 
 # 9. Suíte de testes (falhas injetáveis)
 
