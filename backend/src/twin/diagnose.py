@@ -5,9 +5,11 @@ of 4.3 says *how far*; this module says *what it looks like*. Spec §8 names
 four patterns, and each one is a branch here:
 
 * a bias on one measured channel while the other stays quiet → `sensor_bias`;
+  measured both normalized and in kelvin, because two channels with different
+  bands turn one symmetric rise into two different numbers of sigma;
 * oil and hotspot drifting together → a thermal fault of the plant, which is
   `cooling_loss` when it arrived with this alarm episode and `aging` when the
-  same bias was already in the previous day's residual;
+  same bias was already in the residual of the day *before* the episode;
 * the load itself above nameplate → `overload`.
 
 The spec's fourth pattern, a rise of σ_r with no bias, has no member in the
@@ -28,46 +30,62 @@ import math
 from dataclasses import dataclass
 from enum import StrEnum
 
-# Window spans, in simulated seconds. The short window is the alarm episode's
-# own evidence (it starts where the CUSUM last had nothing), which is what
-# separates a sensor step from thermal drift; the long one is a full day, the
-# period of the load profile, which is what separates a fault that just
-# arrived from a drift that was already there.
+# Ceiling on the rise window, in simulated seconds. The window itself is
+# bounded by the CUSUM's own history (see `window_bounds`); this only keeps a
+# bias the detector never recovers from — F-004's 2 K is 6.7 sigma, so its
+# score rises for the whole session — from turning one classification into a
+# scan of every step ever logged. Three hours is 180 samples, and a permanent
+# step reads the same over them as over a week.
 SHORT_SPAN_S = 3.0 * 3600.0
-# Floor under the short window. The CUSUM can cross h in one sample under a
-# 2 K sensor bias (6.7 sigma), and the mean of a single sample puts a whole
-# sigma of noise on the quiet channel, which is what decided `sensor_bias`
-# wrongly in 3 of 20 seeds. Ten samples cut that noise to 0.32 sigma while
-# a real step, being permanent, reads the same over them.
-SHORT_MIN_SPAN_S = 600.0
 LONG_SPAN_S = 24.0 * 3600.0
 # The load peak the overload branch reads. An hour holds a cyclic peak long
 # enough for the panel to keep showing it between two peaks of the profile.
 LOAD_SPAN_S = 3600.0
 
 
-def window_bounds(t: float, evidence_origin: float | None) -> tuple[float, float, float]:
-    """Exclusive lower bounds of the three windows ending at `t`.
+@dataclass(frozen=True, slots=True)
+class WindowBounds:
+    """Where each window of the diagnosis starts and ends, in plant time.
 
-    Returns `(short_after, long_after, load_after)`. The short window is the
-    current alarm episode — everything after the last step that carried no
-    evidence — widened to `SHORT_MIN_SPAN_S` when the episode started inside
-    it, and never reaching further back than `SHORT_SPAN_S`. `evidence_origin`
-    is None when no such step is in range, which means the episode is at least
-    that long already.
-
-    The bounds are in plant time rather than in samples so that a gap narrows
-    the windows instead of letting them reach past the span they were
+    Bounds are exclusive below and inclusive above, which is how the store
+    queries them. They are in plant time rather than in samples so that a gap
+    narrows the windows instead of letting them reach past the span they were
     calibrated over; the sample counts the classifier checks then come back
     smaller, which is what makes it abstain.
     """
-    floor_t = t - SHORT_SPAN_S
-    short_after = (
-        floor_t
-        if evidence_origin is None
-        else max(floor_t, min(evidence_origin, t - SHORT_MIN_SPAN_S))
+
+    # The unbroken run of evidence building up now: everything after the last
+    # step whose CUSUM score fell or sat at zero, floored by SHORT_SPAN_S.
+    # Equal to the step's own `t` when that step is the one that broke the run,
+    # which leaves the window empty — a step that pushed the score down is not
+    # part of a sustained one-sided deviation.
+    rise_after: float
+    # The day *before* the alarm episode, or None when there is no recorded
+    # step outside the episode to end it at. It ends where the episode begins,
+    # so that the evidence for a drift being old cannot be the current fault's
+    # own residual — which is what classified 25.7 % of F-001's alarmed
+    # samples as `aging` (found in review of #96).
+    prior_after: float
+    prior_until: float | None
+    load_after: float
+
+
+def window_bounds(t: float, rise_since: float, episode_since: float | None) -> WindowBounds:
+    """The bounds for the step at `t`, given the two origins the detector carries.
+
+    `rise_since` is the `t` of the last step whose score fell or was zero, `t`
+    itself when this step is that one. `episode_since` is the `t` of the last
+    step whose alarm was `none`, or None when no such step is on record for
+    this session and revision — the episode then has no dated beginning and
+    the aging branch has nothing to stand on.
+    """
+    prior_until = episode_since
+    return WindowBounds(
+        rise_after=max(rise_since, t - SHORT_SPAN_S),
+        prior_after=(t if prior_until is None else prior_until) - LONG_SPAN_S,
+        prior_until=prior_until,
+        load_after=t - LOAD_SPAN_S,
     )
-    return short_after, t - LONG_SPAN_S, t - LOAD_SPAN_S
 
 
 class FaultHypothesis(StrEnum):
@@ -81,64 +99,118 @@ class FaultHypothesis(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ResidualWindow:
-    """Normalized residuals of one window, as sums so a caller can extend it.
+    """Residuals of one window, as sums so a caller can extend it.
+
+    Normalized (`_z`) and in kelvin (`_k`), because the two are not the same
+    comparison: with different bands per channel — 0.3 K on the oil and 1.0 K
+    on the hotspot, say — the *same* rise of 1.5 K on both reads as 5 sigma and
+    1.5 sigma, an asymmetry introduced by the normalization and not by the
+    plant. The sigma scale says whether a deviation is significant; the kelvin
+    scale says whether it is asymmetric.
 
     The sums are over committed steps that have a band; the step being answered
     is not committed yet, so `with_sample` folds it in before the means are read.
     """
 
     n: int
-    sum_oil: float
-    sum_hs: float
+    sum_oil_z: float
+    sum_hs_z: float
+    sum_oil_k: float = 0.0
+    sum_hs_k: float = 0.0
 
-    def with_sample(self, oil_z: float, hs_z: float) -> "ResidualWindow":
-        return ResidualWindow(self.n + 1, self.sum_oil + oil_z, self.sum_hs + hs_z)
+    def with_sample(
+        self, oil_z: float, hs_z: float, oil_k: float = 0.0, hs_k: float = 0.0
+    ) -> "ResidualWindow":
+        return ResidualWindow(
+            self.n + 1,
+            self.sum_oil_z + oil_z,
+            self.sum_hs_z + hs_z,
+            self.sum_oil_k + oil_k,
+            self.sum_hs_k + hs_k,
+        )
+
+    def _mean(self, total: float) -> float:
+        return 0.0 if self.n == 0 else total / self.n
 
     @property
     def bias_oil(self) -> float:
-        return 0.0 if self.n == 0 else self.sum_oil / self.n
+        return self._mean(self.sum_oil_z)
 
     @property
     def bias_hs(self) -> float:
-        return 0.0 if self.n == 0 else self.sum_hs / self.n
+        return self._mean(self.sum_hs_z)
 
     @property
     def loud(self) -> float:
-        """The biased channel: the larger of the two mean magnitudes."""
+        """The biased channel in sigma: the larger of the two mean magnitudes."""
         return max(abs(self.bias_oil), abs(self.bias_hs))
 
     @property
     def quiet(self) -> float:
-        """The other channel."""
+        """The other channel, in sigma."""
         return min(abs(self.bias_oil), abs(self.bias_hs))
+
+    @property
+    def loud_k(self) -> float:
+        """The biased channel in kelvin."""
+        return max(abs(self._mean(self.sum_oil_k)), abs(self._mean(self.sum_hs_k)))
+
+    @property
+    def quiet_k(self) -> float:
+        """The other channel, in kelvin."""
+        return min(abs(self._mean(self.sum_oil_k)), abs(self._mean(self.sum_hs_k)))
+
+    def is_one_sided(self, config: "DiagnosisConfig") -> bool:
+        """One channel biased and the other quiet, on both scales.
+
+        Three tests, because a window this short is noisy in three different
+        ways. `sensor_loud` is the level: the deviation has to be worth naming.
+        `sensor_gap` is its significance: the difference between the channels
+        is read against the standard error of that difference, `sqrt(2/n)`, so
+        one sample of a 2 K step does not out-vote a hundred samples of noise
+        — and a single sample, whose own gap carries a whole sigma of noise,
+        cannot pass it at all. `sensor_ratio` is the shape, and it is checked
+        in kelvin as well: a sensor that drifts moves its own channel only, in
+        kelvin, whatever the two bands happen to be, while a thermal fault
+        moves oil and hotspot by nearly the same kelvin (the hotspot gradient
+        is untouched) and so reads a ratio near 1 however large it grows.
+        """
+        gap = self.loud - self.quiet
+        return (
+            self.n > 0
+            and self.loud >= config.sensor_loud
+            and gap * math.sqrt(self.n / 2.0) >= config.sensor_gap
+            and self.loud >= config.sensor_ratio * self.quiet
+            and self.loud_k >= config.sensor_ratio * self.quiet_k
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class DiagnosisConfig:
     """Thresholds of the decision tree. Defaults are the calibrated ones."""
 
-    # A sensor bias worth naming is one channel at 2 sigma of mean residual
-    # with the other at least three times quieter. The ratio, not the quiet
-    # channel's absolute level, is what the test turns on: a thermal fault
-    # moves oil and hotspot by nearly the same amount (the hotspot gradient is
-    # untouched), so it reads a ratio near 1 however large it grows, while the
-    # 2 K bias of F-004 reads 6.7 sigma against 0.3.
+    # A sensor bias worth naming is one channel at 2 sigma of mean residual,
+    # three times louder than the other, and separated from it by 3 standard
+    # errors of the difference. The ratio, not the quiet channel's absolute
+    # level, is what the shape test turns on: a thermal fault moves oil and
+    # hotspot by nearly the same amount (the hotspot gradient is untouched),
+    # so it reads a ratio near 1 however large it grows, while the 2 K bias of
+    # F-004 reads 6.7 sigma against 0.3.
     sensor_loud: float = 2.0
-    sensor_quiet: float = 2.0
+    sensor_gap: float = 3.0
     sensor_ratio: float = 3.0
-    # Aging (F-003, +0.02 K/day on Δθ_or) is a bias that was already in
-    # yesterday's residual. At the first alarm the day-long mean of F-001 and
-    # F-002 reaches 0.084 sigma — they arrived minutes ago — against 0.03 to
-    # 0.34 for F-003; 0.10 sits between the two populations.
+    # Aging (F-003, +0.02 K/day on Δθ_or) is a bias that was already in the
+    # residual of the day before this alarm episode. Measured at the first
+    # alarm over the day before the episode: F-001 reaches 0.079 sigma and
+    # F-004 0.080 — they arrived minutes ago — and the healthy plant sits at
+    # 0.045, its own systematic offset, against 0.03 to 0.32 for F-003. 0.10
+    # sits above both populations that are not aging.
     aging_long_min: float = 0.10
     # Half a day of history before a day-long mean is allowed to decide
-    # anything. Below it the window is mostly absent, not quiet.
+    # anything. Below it the window is mostly absent, not quiet — and it is
+    # what keeps F-002, whose episode starts 6 h into the run, out of `aging`
+    # whatever its short history happens to average.
     aging_min_samples: int = 720
-    # A drift of 0.02 K/day is still under a sigma when the detector finds it,
-    # so a bias of several sigma is a fault of the plant, not aging — this is
-    # what keeps a settled F-002 (12 sigma on both channels) out of `aging`
-    # once its own day-long mean has caught up.
-    aging_short_max: float = 2.0
     # Spec §4's rated load is K = 1.0, and the committed daily profile peaks
     # at 1.007 — just over rated, as a daily peak does — so the margin has to
     # clear that and not the nameplate. 5 % clears it with room for the
@@ -149,9 +221,8 @@ class DiagnosisConfig:
     def __post_init__(self) -> None:
         values = (
             self.sensor_loud,
-            self.sensor_quiet,
+            self.sensor_gap,
             self.aging_long_min,
-            self.aging_short_max,
             self.rated_load,
             self.overload_margin,
         )
@@ -171,18 +242,24 @@ DEFAULT_CONFIG = DiagnosisConfig()
 
 
 def classify(
-    short: ResidualWindow,
-    long: ResidualWindow,
+    rise: ResidualWindow,
+    prior: ResidualWindow,
     peak_load: float,
     alarmed: bool,
     config: DiagnosisConfig = DEFAULT_CONFIG,
 ) -> FaultHypothesis | None:
     """The hypothesis for one scored step, or None when no pattern fits.
 
-    `short` and `long` already include the step being answered. `alarmed` is
-    whether the state machine of 4.3 is above `none`, and nothing is named
-    without it: a residual pattern below the alarm threshold is noise with a
-    shape, and the DoD of #26 asks for `null` while the alarm is `none`.
+    `rise` is the run of evidence building up now, including the step being
+    answered. `prior` is the day *before* the alarm episode and must not
+    include it, which is what makes it evidence about the past: both windows
+    are anchored on what the detector itself recorded, not on a fixed span,
+    because a fixed span either dilutes a step that arrived mid-window or
+    reaches into the fault it is supposed to predate (both found in review of
+    #96). `alarmed` is whether the state machine of 4.3 is above `none`, and
+    nothing is named without it: a residual pattern below the alarm threshold
+    is noise with a shape, and the DoD of #26 asks for `null` while the alarm
+    is `none`.
 
     What that costs is written down: F-005 (K peak 1.0 -> 1.3) raises no alarm
     at all under a nominal twin, because plant and twin integrate the same ODE
@@ -200,22 +277,19 @@ def classify(
     # inferred — it comes from the plant's own `I_load`.
     if peak_load >= config.overload_on:
         return FaultHypothesis.overload
-    if (
-        short.loud >= config.sensor_loud
-        and short.quiet <= config.sensor_quiet
-        and short.loud >= config.sensor_ratio * short.quiet
-    ):
+    if rise.is_one_sided(config):
         # One measured channel moved and the other did not, so the plant's
         # physics did not move: a transformer cannot heat its hotspot without
         # its oil, nor its oil without its hotspot.
         return FaultHypothesis.sensor_bias
-    if (
-        long.n >= config.aging_min_samples
-        and long.loud >= config.aging_long_min
-        and short.loud <= config.aging_short_max
-    ):
-        # The same bias was in yesterday's residual, and it is small: a slow
-        # drift of the static gain, which is what oil aging looks like.
+    if prior.n >= config.aging_min_samples and prior.loud >= config.aging_long_min:
+        # The bias was already in the residual of the day before this episode:
+        # a slow drift of the static gain, which is what oil aging looks like.
+        # No ceiling on the episode's own residual sits next to this test. One
+        # was measured and removed: at the first alarmed sample the episode is
+        # a single sample wide, so a ceiling on its mean rejects whichever
+        # seeds happened to alarm on a loud sample and nothing else — it cost
+        # F-003 8 of 20 seeds and separated nothing (review of #96).
         return FaultHypothesis.aging
     # Oil and hotspot drifting together, and only since this episode started.
     return FaultHypothesis.cooling_loss

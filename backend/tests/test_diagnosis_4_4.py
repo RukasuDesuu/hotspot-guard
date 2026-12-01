@@ -75,6 +75,7 @@ class Scenario:
     expected: FaultHypothesis | None
     fault: Fault | None = None
     bias_hs_k: float = 0.0
+    bias_since_s: float = 0.0
     # F-005 raises no alarm at all: plant and twin integrate the same ODE from
     # the same K, so an overload leaves no residual. What the battery measures
     # for it is exactly that — see `test_an_overload_leaves_no_evidence`.
@@ -106,8 +107,19 @@ SCENARIOS: Final = (
         Fault(since_s=0.0, drift_dtheta_or_k_per_day=0.02),
     ),
     # F-004 never reaches the plant's ODE: a drifting sensor reads +2 K on a
-    # transformer that is exactly where the twin says it is.
+    # transformer that is exactly where the twin says it is. Twice: from the
+    # first sample, and starting at 30 h on a session that was healthy until
+    # then — the second one is the case that read `cooling_loss` in 20 of 20
+    # seeds before the review of #96, because the window the diagnosis read
+    # was mostly healthy samples.
     Scenario("F-004", DAY_S, FaultHypothesis.sensor_bias, bias_hs_k=2.0),
+    Scenario(
+        "F-004 @30h",
+        2 * DAY_S,
+        FaultHypothesis.sensor_bias,
+        bias_hs_k=2.0,
+        bias_since_s=30 * 3600.0,
+    ),
     Scenario(
         "F-005",
         DAY_S,
@@ -147,55 +159,91 @@ def _normalized_residuals(run: PlantRun, scenario: Scenario) -> FloatArray:
     pred = _twin_trace(run)
     z = np.empty((2, len(SEEDS), run.t_s.size), dtype=np.float64)
     for s, seed in enumerate(SEEDS):
-        oil, hs = run.measure(seed, bias_hs_k=scenario.bias_hs_k)
+        oil, hs = run.measure(
+            seed, bias_hs_k=scenario.bias_hs_k, bias_since_s=scenario.bias_since_s
+        )
         z[0, s] = (oil - pred[0]) / SENSOR_SIGMA_K
         z[1, s] = (hs - pred[1]) / SENSOR_SIGMA_K
     return z
 
 
-def _first_alarm(z: FloatArray) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
-    """Per seed: the index of the first alarmed sample and its evidence origin.
+def _first_alarm(z: FloatArray) -> tuple[npt.NDArray[np.int64], ...]:
+    """Per seed: the first alarmed sample and the two origins the route carries.
 
     The accumulators and the state machine are the shipped ones, run across the
     seeds at once; `next_alarm` is called per seed because the hysteresis is a
-    branch, not an arithmetic expression.
+    branch, not an arithmetic expression. The origins are kept the same way
+    `twin_step` keeps them: the rise restarts wherever the score stops climbing
+    above zero, and the episode is dated by the last sample whose alarm was
+    `none` (-1 while there is none).
     """
     seeds, length = z.shape[1], z.shape[2]
     scores = np.zeros((4, seeds), dtype=np.float64)
     state = [Alarm.none] * seeds
-    origin = np.zeros(seeds, dtype=np.int64)
+    previous = np.zeros(seeds, dtype=np.float64)
+    rise = np.zeros(seeds, dtype=np.int64)
+    episode = np.full(seeds, -1, dtype=np.int64)
     first = np.full(seeds, -1, dtype=np.int64)
-    first_origin = np.zeros(seeds, dtype=np.int64)
+    first_rise = np.zeros(seeds, dtype=np.int64)
+    first_episode = np.full(seeds, -1, dtype=np.int64)
     for i in range(length):
         scores[0] = np.maximum(0.0, scores[0] + z[0, :, i] - CUSUM.k)
         scores[1] = np.maximum(0.0, scores[1] - z[0, :, i] - CUSUM.k)
         scores[2] = np.maximum(0.0, scores[2] + z[1, :, i] - CUSUM.k)
         scores[3] = np.maximum(0.0, scores[3] - z[1, :, i] - CUSUM.k)
         score = scores.max(axis=0)
-        origin = np.where(score <= 0.0, i, origin)
+        rise = np.where((score > 0.0) & (score >= previous), rise, i)
+        previous = score
         for s in range(seeds):
             state[s] = next_alarm(state[s], float(score[s]), ALARM)
-            if first[s] < 0 and state[s] is not Alarm.none:
-                first[s], first_origin[s] = i, origin[s]
-    return first, first_origin
+            if state[s] is Alarm.none:
+                episode[s] = i
+            elif first[s] < 0:
+                first[s], first_rise[s], first_episode[s] = i, rise[s], episode[s]
+    return first, first_rise, first_episode
 
 
 def _window(z: FloatArray, t_s: FloatArray, after_t: float, until_i: int) -> ResidualWindow:
-    """The residuals of (after_t, t_s[until_i]] as the route's SQL would sum them."""
+    """The residuals of (after_t, t_s[until_i]] as the route's SQL would sum them.
+
+    Kelvin alongside sigma, as `residual_window` returns them; here the band is
+    the sensor sigma on both channels, so the two differ by that one factor.
+    """
     lo = int(np.searchsorted(t_s, after_t, side="right"))
+    if until_i < lo:
+        return ResidualWindow(0, 0.0, 0.0, 0.0, 0.0)
     sliced = z[:, lo : until_i + 1]
-    return ResidualWindow(sliced.shape[1], float(sliced[0].sum()), float(sliced[1].sum()))
-
-
-def _classify_at(z: FloatArray, run: PlantRun, i: int, origin_i: int) -> FaultHypothesis | None:
-    short_after, long_after, load_after = diagnose.window_bounds(
-        float(run.t_s[i]), float(run.t_s[origin_i])
+    sums = (float(sliced[0].sum()), float(sliced[1].sum()))
+    return ResidualWindow(
+        sliced.shape[1], *sums, sums[0] * SENSOR_SIGMA_K, sums[1] * SENSOR_SIGMA_K
     )
-    short = _window(z, run.t_s, short_after, i)
-    long = _window(z, run.t_s, long_after, i)
-    lo = int(np.searchsorted(run.t_s, load_after, side="right"))
+
+
+def _classify_at(
+    z: FloatArray, run: PlantRun, i: int, rise_i: int, episode_i: int
+) -> FaultHypothesis | None:
+    t = float(run.t_s[i])
+    bounds = diagnose.window_bounds(
+        t, float(run.t_s[rise_i]), None if episode_i < 0 else float(run.t_s[episode_i])
+    )
+    rise = _window(z, run.t_s, bounds.rise_after, i)
+    if bounds.prior_until is None:
+        prior = ResidualWindow(0, 0.0, 0.0)
+    else:
+        until = int(np.searchsorted(run.t_s, bounds.prior_until, side="right")) - 1
+        prior = _window(z, run.t_s, bounds.prior_after, until)
+    lo = int(np.searchsorted(run.t_s, bounds.load_after, side="right"))
     peak = float(run.k_load[lo : i + 1].max())
-    return diagnose.classify(short, long, peak, alarmed=True)
+    return diagnose.classify(rise, prior, peak, alarmed=True)
+
+
+def _injected_at(case: Scenario) -> float:
+    """When the fault starts, in plant time. 0.0 for a scenario without one."""
+    if case.bias_since_s:
+        return case.bias_since_s
+    if case.fault is not None:
+        return case.fault.since_s
+    return 0.0
 
 
 @pytest.fixture(scope="module", params=SCENARIOS, ids=lambda s: s.name)
@@ -216,7 +264,7 @@ def test_each_fault_is_classified_above_the_dod_bar(
     if case.unseen_by_the_detector:
         pytest.skip("F-005 is measured by test_an_overload_leaves_no_evidence")
 
-    first, origin = _first_alarm(z)
+    first, rise, episode = _first_alarm(z)
     if case.expected is None:
         # N-001: the control. At h = 12 the false alarm rate is 0.27 per 30
         # simulated days (4.3), so 20 days should be quiet; what this guards is
@@ -225,11 +273,54 @@ def test_each_fault_is_classified_above_the_dod_bar(
         return
 
     assert (first >= 0).all(), f"{case.name} went undetected for some seed"
+    # The alarm has to be the fault's, not a false alarm that happened to come
+    # first: a battery that accepts an alarm from before the injection would
+    # pass with a plant that never degraded (found in review of #96).
+    injected_at = _injected_at(case)
+    alarm_times = run.t_s[first]
+    assert (alarm_times >= injected_at).all(), (
+        f"{case.name}: alarm before the injection at {injected_at} s"
+    )
     hits = sum(
-        _classify_at(z[:, s], run, int(first[s]), int(origin[s])) is case.expected
+        _classify_at(z[:, s], run, int(first[s]), int(rise[s]), int(episode[s])) is case.expected
         for s in range(len(SEEDS))
     )
     assert hits / len(SEEDS) >= MIN_ACCURACY, f"{case.name}: {hits}/{len(SEEDS)}"
+
+
+def test_the_whole_alarm_episode_keeps_the_same_hypothesis(
+    scenario: tuple[Scenario, PlantRun, FloatArray],
+) -> None:
+    """Not only the first alarmed sample: what the panel shows for hours after.
+
+    The hypothesis is read live, so it is read many times per episode, and a
+    diagnosis that is right once and then drifts is what an operator sees
+    change under them. Measured over every alarmed sample of the episode.
+    """
+    case, run, z = scenario
+    if case.expected is None or case.unseen_by_the_detector:
+        pytest.skip("no fault to follow through an episode")
+    hits = total = 0
+    for s in range(len(SEEDS)):
+        state, rise_i, episode_i, previous = Alarm.none, 0, -1, 0.0
+        scores = np.zeros(4)
+        for i in range(run.t_s.size):
+            scores[0] = max(0.0, scores[0] + z[0, s, i] - CUSUM.k)
+            scores[1] = max(0.0, scores[1] - z[0, s, i] - CUSUM.k)
+            scores[2] = max(0.0, scores[2] + z[1, s, i] - CUSUM.k)
+            scores[3] = max(0.0, scores[3] - z[1, s, i] - CUSUM.k)
+            score = float(scores.max())
+            if not (score > 0.0 and score >= previous):
+                rise_i = i
+            previous = score
+            state = next_alarm(state, score, ALARM)
+            if state is Alarm.none:
+                episode_i = i
+                continue
+            total += 1
+            hits += _classify_at(z[:, s], run, i, rise_i, episode_i) is case.expected
+    assert total > 0
+    assert hits / total >= MIN_ACCURACY, f"{case.name}: {hits}/{total} alarmed samples"
 
 
 def test_an_overload_leaves_no_evidence(
@@ -248,7 +339,7 @@ def test_an_overload_leaves_no_evidence(
     if not case.unseen_by_the_detector:
         pytest.skip("only F-005 is driven above nameplate load")
     assert run.k_load.max() > diagnose.DEFAULT_CONFIG.overload_on
-    first, _ = _first_alarm(z)
+    first, _, _ = _first_alarm(z)
     # One seed of the twenty alarms, at the same sample the N-001 control
     # alarms on: that is the healthy plant's own false alarm rate at h = 12
     # (0.27 per 30 simulated days), not the overload being detected. What
@@ -277,7 +368,12 @@ def test_the_fault_is_what_moved_the_plant(
         # F-004 is injected in the sensor, so the plant must be untouched and
         # the hotspot residual must carry the whole bias.
         assert np.array_equal(run.theta_oil_k, quiet.theta_oil_k)
-        assert z[1].mean() == pytest.approx(case.bias_hs_k / SENSOR_SIGMA_K, rel=0.05)
+        # Only over the samples that carry it: the @30h variant is healthy
+        # until then, which is the whole point of that scenario.
+        biased = run.t_s >= case.bias_since_s
+        assert z[1][:, biased].mean() == pytest.approx(case.bias_hs_k / SENSOR_SIGMA_K, rel=0.05)
+        if case.bias_since_s:
+            assert abs(float(z[1][:, ~biased].mean())) < 0.1
         return
     if case.unseen_by_the_detector:
         assert run.k_load.max() > quiet.k_load.max() * 1.25

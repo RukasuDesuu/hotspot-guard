@@ -237,12 +237,14 @@ muda.
      twin recebem o mesmo K e integram a mesma EDO, então o resíduo de uma
      sobrecarga é zero e o CUSUM não a vê; o alarme crítico que a §9 pede para
      ela precisa de uma regra de limite de carga, que não é do detector.
-  2. um canal com |viés| ≥ 2 σ na janela do episódio e o outro ao menos 3×
-     mais quieto → `sensor_bias`. Nenhuma falha térmica move um canal sem o
-     outro, porque o hotspot é o óleo mais um gradiente.
-  3. |viés| ≥ 0,10 σ na janela de 24 h, com ≥ 720 amostras nela e |viés| ≤ 2 σ
-     na do episódio → `aging`: a mesma deriva já estava no resíduo de ontem, e
-     é pequena.
+  2. na janela de subida (as amostras desde a última queda do score do
+     CUSUM), um canal com |viés| ≥ 2 σ, ao menos 3× o outro em σ e em kelvin,
+     e separado dele por ≥ 3 erros-padrão → `sensor_bias`. Nenhuma falha
+     térmica move um canal sem o outro, porque o hotspot é o óleo mais um
+     gradiente.
+  3. |viés| ≥ 0,10 σ nas 24 h que terminam no começo do episódio de alarme,
+     com ≥ 720 amostras nelas → `aging`: a mesma deriva já estava no resíduo
+     antes de o detector a aceitar.
   4. caso contrário → `cooling_loss`.
   O terceiro padrão da lista acima não é um ramo: não tem membro no enum do
   contrato e descreve bomba de óleo forçado, que a unidade ONAN não tem. Um

@@ -193,14 +193,14 @@ instante que a spec §9 prescreve para a suíte, o mesmo detector leva 48 e
 **Hipótese de falha (API 0.14.0, #26):** `fault_hypothesis` em `/twin/step`
 nomeia o padrão do desvio quando há alarme — `cooling_loss`, `sensor_bias`,
 `aging` ou `overload` — e é `null` enquanto o alarme for `none`. A árvore, na
-ordem em que decide: pico de `I_load` da última hora ≥ 1,05 → `overload`; um
-canal com viés ≥ 2 σ e o outro ao menos 3× mais quieto → `sensor_bias` (nenhuma
-falha térmica move um canal sem o outro, porque o hotspot é o óleo mais um
-gradiente); viés ≥ 0,10 σ na média das últimas 24 h, com a janela do episódio
-ainda pequena → `aging`, a mesma deriva já estava no resíduo de ontem; o resto
-→ `cooling_loss`. A hipótese é gravada junto da amostra, então um replay
+ordem em que decide: pico de `I_load` da última hora ≥ 1,05 → `overload`; nas
+amostras desde a última queda do score do CUSUM, um canal com viés ≥ 2 σ e ao
+menos 3× o outro → `sensor_bias` (nenhuma falha térmica move um canal sem o
+outro, porque o hotspot é o óleo mais um gradiente); viés ≥ 0,10 σ nas 24 h
+antes do episódio de alarme → `aging`, a deriva já estava lá antes de o
+detector a aceitar; o resto → `cooling_loss`. A hipótese é gravada junto da amostra, então um replay
 devolve a mesma, e aparece na linha `alarm_transition` do log. Os limiares
-saíram de medição contra os cenários da spec §9, 20 sementes cada (78/80 de
+saíram de medição contra os cenários da spec §9, 20 sementes cada (97/100 de
 acerto na primeira amostra alarmada); a F-005 não chega a alarmar, porque
 planta e twin recebem o mesmo `K`. Números e limitações em
 [`docs/validation/diagnosis-4-4.md`](docs/validation/diagnosis-4-4.md).

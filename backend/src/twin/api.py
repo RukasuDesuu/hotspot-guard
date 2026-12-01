@@ -350,25 +350,41 @@ def _respond(
 
 
 def _diagnose(
-    session: str, revision: int, sample: Sample, oil_z: float, hs_z: float, alarmed: bool
+    session: str,
+    revision: int,
+    sample: Sample,
+    residuals: tuple[float, float],
+    normalized: tuple[float, float],
+    alarmed: bool,
+    rise_since: float,
+    episode_since: float | None,
 ) -> FaultHypothesis | None:
     """The hypothesis of 4.4 for the step being answered (spec §8).
 
     Only called for a step the detector scored: without a band there is no
     normalized residual to read a pattern from, and `detection_eligible` is
-    already how the contract says so. The windows are in plant time, not in
-    samples, so a gap narrows them instead of reaching further back than the
-    span they are calibrated over — and the sample counts the classifier
-    checks come back smaller, which is what makes it abstain.
+    already how the contract says so. The two origins come from the detector's
+    own carried state, not from a search over the log — see `CusumStep`.
     """
     t = sample.t
-    origin = store.evidence_origin(session, revision, cusum_config.k, t - diagnose.SHORT_SPAN_S, t)
-    short_after, long_after, load_after = diagnose.window_bounds(t, origin)
-    short = store.residual_window(session, revision, short_after, t).with_sample(oil_z, hs_z)
-    long = store.residual_window(session, revision, long_after, t).with_sample(oil_z, hs_z)
-    committed_peak = store.peak_load(session, load_after, t)
+    bounds = diagnose.window_bounds(t, rise_since, episode_since)
+    rise = store.residual_window(session, revision, bounds.rise_after, t)
+    if bounds.rise_after < t:
+        # This step continues the run, so it belongs to it. When it is the step
+        # that broke the run, `rise_after` is its own `t` and the window stays
+        # empty: a sample that pushed the score down is not evidence of a
+        # sustained one-sided deviation.
+        rise = rise.with_sample(*normalized, *residuals)
+    # No `with_sample` on the prior window either way: the step being answered
+    # is part of the episode, not of the day before it.
+    prior = (
+        diagnose.ResidualWindow(0, 0.0, 0.0)
+        if bounds.prior_until is None
+        else store.residual_window(session, revision, bounds.prior_after, bounds.prior_until)
+    )
+    committed_peak = store.peak_load(session, bounds.load_after, t)
     peak = sample.I_load if committed_peak is None else max(committed_peak, sample.I_load)
-    return diagnose.classify(short, long, peak, alarmed)
+    return diagnose.classify(rise, prior, peak, alarmed)
 
 
 def _step_conflict(session: str, t: float) -> HTTPException:
@@ -387,6 +403,14 @@ def _replay_step(session: str, sample: Sample, logged: tuple[Sample, TwinState])
         if session_model.detection_eligible
         else None
     )
+    # One rule for the three fields the detector owns, so a replay cannot
+    # answer with a combination that never happened (found in review of #96):
+    # an alarm is only reported with the evidence that justified it, and a
+    # hypothesis only with the alarm it explains. `scores_for` drops scores
+    # recorded under another `k`, which takes the alarm with it, and
+    # `_replayed_alarm` re-derives an alarm recorded under other thresholds; a
+    # replay that ends at `none` drops the hypothesis, and one that does not
+    # repeats the hypothesis recorded, which no threshold went into.
     scores = None if saved is None else saved.scores_for(cusum_config.k, observation_sigmas)
     alarm = _replayed_alarm(saved, scores)
     hypothesis = None if saved is None or alarm is Alarm.none else saved.hypothesis
@@ -448,6 +472,8 @@ def twin_step(request: StepRequest) -> StepResponse:
             # a trial or an activation just dropped to `none` still has to be
             # closed in the log, and its row belongs to the revision before.
             reported_alarm = store.reported_alarm(session, prev_t) or Alarm.none
+        previous_rise: float | None = None
+        previous_episode: float | None = None
         if session_model.detection_eligible:
             revision = session_model.revision
             gap_s = 0.0 if prev_t is None else sample.t - prev_t
@@ -465,6 +491,11 @@ def twin_step(request: StepRequest) -> StepResponse:
                     # `warning` that no score of its own supports.
                     if previous_scores is not None:
                         previous_alarm = saved.alarm_for(alarm_config) or Alarm.none
+                        # The windows of 4.4 are dated by the same evidence:
+                        # a gap that throws the accumulators away throws away
+                        # the run of samples they were accumulated over.
+                        previous_rise = saved.rise_since
+                        previous_episode = saved.episode_since
             else:
                 legacy_origin = store.legacy_cusum_origin(
                     session,
@@ -484,18 +515,40 @@ def twin_step(request: StepRequest) -> StepResponse:
     if settling_since is not None:
         params = session_model.params
         settling_s = CUSUM_SETTLING_CONSTANTS * max(params.tau_o_s, params.tau_w_s)
-        normalized = None
+        normalized = residuals = None
         if sigmas is not None and sample.t - settling_since >= settling_s:
-            oil, hs = _residuals(sample, new)
+            residuals = _residuals(sample, new)
+            oil, hs = residuals
             normalized = (oil / sigmas[0], hs / sigmas[1])
             scores = (previous_scores or CusumState()).advance(*normalized, cusum_config.k)
             if not scores.is_finite:
                 # An unrepresentable score would poison every subsequent step.
                 scores = None
         alarm = next_alarm(previous_alarm, None if scores is None else scores.score, alarm_config)
-        if scores is not None and normalized is not None:
+        # The run of evidence continues only while the score keeps climbing
+        # above zero from a step that is comparable to this one; anything else
+        # starts a new run here.
+        rise_since = sample.t
+        if (
+            scores is not None
+            and previous_scores is not None
+            and previous_rise is not None
+            and scores.score > 0.0
+            and scores.score >= previous_scores.score
+        ):
+            rise_since = previous_rise
+        # The episode is dated by the last step that was not in it.
+        episode_since = sample.t if alarm is Alarm.none else previous_episode
+        if scores is not None and normalized is not None and residuals is not None:
             hypothesis = _diagnose(
-                session, session_model.revision, sample, *normalized, alarm is not Alarm.none
+                session,
+                session_model.revision,
+                sample,
+                residuals,
+                normalized,
+                alarm is not Alarm.none,
+                rise_since,
+                episode_since,
             )
         cusum = CusumStep(
             settling_since,
@@ -506,6 +559,8 @@ def twin_step(request: StepRequest) -> StepResponse:
             alarm_config.release,
             observation_sigmas,
             hypothesis,
+            rise_since,
+            episode_since,
         )
     try:
         store.commit(

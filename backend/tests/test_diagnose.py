@@ -19,7 +19,6 @@ from twin import model
 from twin.diagnose import (
     DEFAULT_CONFIG,
     LONG_SPAN_S,
-    SHORT_MIN_SPAN_S,
     SHORT_SPAN_S,
     DiagnosisConfig,
     FaultHypothesis,
@@ -59,6 +58,35 @@ def test_an_empty_window_reads_as_zero_not_as_a_division() -> None:
     empty = ResidualWindow(0, 0.0, 0.0)
     assert (empty.bias_oil, empty.bias_hs, empty.loud) == (0.0, 0.0, 0.0)
     assert empty.with_sample(3.0, -3.0).bias_oil == pytest.approx(3.0)
+
+
+def test_the_asymmetry_is_weighed_against_the_noise_of_the_window() -> None:
+    # The mean of one sample carries a whole sigma of noise on each channel,
+    # so the gap between them is read against its own standard error,
+    # sqrt(2/n): one sample needs 4.2 sigma of gap to pass, ten need 1.3.
+    assert classify(_window(1, 0.0, 2.5), QUIET, 0.5, alarmed=True) is (
+        FaultHypothesis.cooling_loss
+    )
+    assert classify(_window(10, 0.0, 2.5), QUIET, 0.5, alarmed=True) is (
+        FaultHypothesis.sensor_bias
+    )
+    # A gap that large does pass on its own, which is F-004's 6.7 sigma: a
+    # step the detector crosses h on in two samples is still named.
+    assert classify(_window(1, 0.0, 6.7), QUIET, 0.5, alarmed=True) is (FaultHypothesis.sensor_bias)
+
+
+def test_a_symmetric_rise_is_not_a_sensor_however_the_bands_differ() -> None:
+    """The asymmetry is read in kelvin, not only in sigma (review of #96).
+
+    With sigma = 0.3 K on the oil and 1.0 K on the hotspot, the *same* +1.5 K
+    on both channels normalizes to 5 sigma and 1.5 sigma — a ratio of 3.3,
+    which the sigma test alone would call a drifting sensor. In kelvin the two
+    are equal, which is what the plant actually did.
+    """
+    n = 60
+    both = ResidualWindow(n, n * 5.0, n * 1.5, n * 1.5, n * 1.5)
+    assert both.loud / both.quiet > DEFAULT_CONFIG.sensor_ratio
+    assert classify(both, QUIET, 0.5, alarmed=True) is FaultHypothesis.cooling_loss
 
 
 def test_a_quiet_step_without_an_alarm_has_no_hypothesis() -> None:
@@ -118,12 +146,26 @@ def test_aging_needs_half_a_day_of_history_to_be_claimed() -> None:
     )
 
 
-def test_a_large_bias_is_a_fault_even_once_its_day_mean_caught_up() -> None:
-    # F-002 left running for a day: the day-long mean is as large as the
-    # short one. A drift of 0.02 K/day cannot be several sigma by the time the
-    # detector finds it, so this is the plant, not the oil's age.
+def test_a_bias_already_in_the_day_before_reads_as_aging_at_any_size() -> None:
+    """The size of the old bias is deliberately not a second test.
+
+    A ceiling on the current episode's residual used to sit next to the aging
+    branch, so that a settled F-002 (12 sigma on both channels) could not be
+    blamed on the oil's age. It was measured and removed in the review of #96:
+    at the first alarmed sample the episode is one sample wide, so the ceiling
+    rejected whichever seeds alarmed on a loud sample and separated nothing —
+    it cost F-003 8 of its 20 seeds.
+
+    What keeps a settled fault out of `aging` is the window instead: the prior
+    window ends where the alarm episode begins, so a fault that arrived with
+    the episode is not in it. The one case this does not cover — an episode
+    that has been alarmed for more than a day, which is where the prior window
+    does hold the fault — is the limitation written down in
+    `docs/validation/diagnosis-4-4.md`, not something this branch can read its
+    way out of.
+    """
     settled = _window(1440, 12.0, 11.0)
-    assert classify(settled, settled, 0.5, alarmed=True) is FaultHypothesis.cooling_loss
+    assert classify(settled, settled, 0.5, alarmed=True) is FaultHypothesis.aging
 
 
 def test_load_above_nameplate_is_an_overload_whatever_the_residual() -> None:
@@ -152,7 +194,7 @@ def test_overload_outranks_the_residual_branches() -> None:
     "bad",
     [
         {"sensor_loud": float("nan")},
-        {"sensor_quiet": -1.0},
+        {"sensor_gap": -1.0},
         {"sensor_ratio": 0.5},
         {"aging_long_min": float("inf")},
         {"aging_min_samples": 0},
@@ -164,20 +206,28 @@ def test_unusable_thresholds_are_refused(bad: dict[str, float]) -> None:
         DiagnosisConfig(**bad)  # type: ignore[arg-type]
 
 
-def test_window_bounds_span_the_episode_and_the_day() -> None:
+def test_window_bounds_follow_the_two_origins_the_detector_carries() -> None:
     t = 100_000.0
-    # No origin in range: the episode is at least the whole short span.
-    short, long, load = window_bounds(t, None)
-    assert short == pytest.approx(t - SHORT_SPAN_S)
-    assert long == pytest.approx(t - LONG_SPAN_S)
-    assert load < t
-    # An origin inside the span anchors the short window to it.
-    assert window_bounds(t, t - 4000.0)[0] == pytest.approx(t - 4000.0)
-    # An episode that started seconds ago is widened to the minimum span: the
-    # mean of one sample is a sigma of noise, not a bias.
-    assert window_bounds(t, t - 60.0)[0] == pytest.approx(t - SHORT_MIN_SPAN_S)
-    # An origin older than the span cannot widen it past what was calibrated.
-    assert window_bounds(t, t - 10 * SHORT_SPAN_S)[0] == pytest.approx(t - SHORT_SPAN_S)
+    rise_since = t - 4000.0
+    episode_since = t - 10_000.0
+    bounds = window_bounds(t, rise_since, episode_since)
+    assert bounds.rise_after == pytest.approx(rise_since)
+    # The prior window is the day *before* the episode, and ends where it begins.
+    assert bounds.prior_until == pytest.approx(episode_since)
+    assert bounds.prior_after == pytest.approx(episode_since - LONG_SPAN_S)
+    assert bounds.load_after < t
+    # A run older than the span cannot widen it past what was calibrated: a
+    # bias the detector never recovers from would otherwise make one
+    # classification a scan of the whole log.
+    assert window_bounds(t, t - 10 * SHORT_SPAN_S, episode_since).rise_after == (
+        pytest.approx(t - SHORT_SPAN_S)
+    )
+    # This step is the one that broke the run: its window is empty, not a
+    # window of itself.
+    assert window_bounds(t, t, episode_since).rise_after == pytest.approx(t)
+    # No step on record outside the episode: the aging branch has no past to
+    # stand on and the window is reported as absent.
+    assert window_bounds(t, rise_since, None).prior_until is None
 
 
 # ---- the route: windows out of SQLite, persistence and replay ---------------
@@ -338,22 +388,54 @@ def test_peak_load_and_residual_window_ignore_the_other_revision(
     assert fresh_twin_store.peak_load("default", ready_t + 120, ready_t + 180) is None
 
 
-def test_the_evidence_origin_is_the_last_step_that_had_nothing(
+def test_the_origins_are_carried_forward_on_every_step(
     fresh_twin_store: TwinStore,
 ) -> None:
+    """The two window origins are kept per step, not searched for after the fact."""
     ready_t = _settle(fresh_twin_store)
-    k = twin.api.cusum_config.k
     revision = _revision(fresh_twin_store)
-    # The settled step scored zero, so it is the origin of whatever follows.
-    assert fresh_twin_store.evidence_origin(
-        "default", revision, k, ready_t - 1, ready_t + 1
-    ) == pytest.approx(ready_t)
-    _post_biased(ready_t + 60, oil_bias_k=OIL_BIAS_K)
-    assert fresh_twin_store.evidence_origin(
-        "default", revision, k, ready_t - 1, ready_t + 60
-    ) == pytest.approx(ready_t)
-    # Scores recorded under another k are not evidence this episode can
-    # continue from, so they read as an origin too.
-    assert fresh_twin_store.evidence_origin(
-        "default", revision, k + 0.1, ready_t - 1, ready_t + 60
-    ) == pytest.approx(ready_t + 60)
+    settled = fresh_twin_store.load_cusum("default", ready_t, revision)
+    # The settled step scored zero and was not alarmed, so it dates both.
+    assert settled is not None
+    assert settled.rise_since == pytest.approx(ready_t)
+    assert settled.episode_since == pytest.approx(ready_t)
+    for i in range(1, BIASED_SAMPLES):
+        last_t = ready_t + 60 * i
+        body = _post_biased(last_t, oil_bias_k=OIL_BIAS_K)
+    assert body["alarm"] != "none"
+    alarmed = fresh_twin_store.load_cusum("default", last_t, revision)
+    assert alarmed is not None
+    # The bias is 6.7 sigma, so the score has climbed on every step since the
+    # settled one: one unbroken run, and an episode dated by the last quiet step.
+    assert alarmed.rise_since == pytest.approx(ready_t)
+    assert alarmed.episode_since is not None
+    assert alarmed.episode_since < last_t
+
+
+def test_a_gap_that_reset_the_detector_also_resets_the_window(
+    fresh_twin_store: TwinStore,
+) -> None:
+    """Residuals the detector threw away must not come back as a diagnosis.
+
+    A gap wider than the reset gap discards the accumulators, so the run of
+    evidence they were accumulated over is over too. Without that, the window
+    reached back across the gap and read a one-sided bias from before it —
+    diagnosing `sensor_bias` out of samples the detector had already
+    discarded (found in review of #96). Here the oil channel is biased before
+    the gap and both channels drift together after it, which is the plant.
+    """
+    ready_t = _settle(fresh_twin_store)
+    for i in range(1, BIASED_SAMPLES):
+        last_t = ready_t + 60 * i
+        body = _post_biased(last_t, oil_bias_k=OIL_BIAS_K)
+    assert body["fault_hypothesis"] == "sensor_bias"
+    # 180 s is past the reset gap (120 s) and well inside the settling gap, so
+    # the detector keeps scoring but starts its evidence over.
+    gap_t = last_t + 180.0
+    after = _post_both(gap_t, bias_k=0.3, load=float(SAMPLE["I_load"]))
+    assert after["detection_eligible"]
+    restarted = fresh_twin_store.load_cusum("default", gap_t, _revision(fresh_twin_store))
+    assert restarted is not None and restarted.rise_since == pytest.approx(gap_t)
+    for i in range(1, 28):
+        body = _post_both(gap_t + 60 * i, bias_k=0.3, load=float(SAMPLE["I_load"]))
+    assert body["fault_hypothesis"] != "sensor_bias"

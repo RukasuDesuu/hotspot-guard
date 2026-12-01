@@ -13,13 +13,21 @@ limiares; cada um deles está medido abaixo.
 
 | Constante | Valor | Papel |
 |---|---|---|
-| `SHORT_SPAN_S` | 10.800 s (3 h) | teto da janela do episódio |
-| `SHORT_MIN_SPAN_S` | 600 s (10 amostras) | piso da mesma janela |
-| `LONG_SPAN_S` | 86.400 s (24 h) | janela longa, um período do perfil de carga |
+| `SHORT_SPAN_S` | 10.800 s (3 h) | teto da janela de subida (custo, não decisão) |
+| `LONG_SPAN_S` | 86.400 s (24 h) | janela anterior ao episódio, um período do perfil de carga |
 | `LOAD_SPAN_S` | 3.600 s (1 h) | janela do pico de carga |
-| `sensor_loud` / `sensor_quiet` / `sensor_ratio` | 2,0 / 2,0 / 3,0 | assimetria entre canais |
-| `aging_long_min` / `aging_short_max` / `aging_min_samples` | 0,10 / 2,0 / 720 | deriva antiga e pequena |
+| `sensor_loud` / `sensor_gap` / `sensor_ratio` | 2,0 / 3,0 / 3,0 | assimetria entre canais |
+| `aging_long_min` / `aging_min_samples` | 0,10 / 720 | deriva que já existia antes do episódio |
 | `rated_load` + `overload_margin` | 1,0 + 0,05 | sobrecarga |
+
+As duas janelas de resíduo **não têm largura fixa**: são ancoradas no que o próprio detector
+registrou, passo a passo, em `step_cusum` (colunas `rise_t` e `episode_t`, levadas adiante a cada
+passo e zeradas pelo mesmo intervalo que descarta os acumuladores):
+
+- **janela de subida** — as amostras desde o último passo em que o score do CUSUM caiu ou esteve
+  em zero: a sequência ininterrupta de evidência que está crescendo agora. Lê o viés de sensor.
+- **janela anterior** — as 24 h que terminam no último passo cujo alarme foi `none`, ou seja, o
+  dia **antes** do episódio. Lê se o viés já existia.
 
 A árvore, na ordem em que decide (`backend/src/twin/diagnose.py`):
 
@@ -29,9 +37,10 @@ A árvore, na ordem em que decide (`backend/src/twin/diagnose.py`):
    acima da carga nominal o twin extrapola um modelo ajustado em K ≤ 1 e os outros três ramos
    estariam lendo o erro dessa extrapolação. A carga é medida, não inferida (vem do `I_load` da
    própria planta).
-2. **um canal com viés ≥ 2 σ e o outro ao menos 3× mais quieto → `sensor_bias`**.
-3. **viés na janela de 24 h ≥ 0,10 σ, com ≥ 720 amostras de histórico e viés curto ≤ 2 σ →
-   `aging`**.
+2. **na janela de subida, um canal com viés ≥ 2 σ, a diferença entre os canais ≥ 3 erros-padrão
+   (`(alto − quieto)·√(n/2) ≥ 3`) e o canal alto ≥ 3× o quieto, em σ e em kelvin →
+   `sensor_bias`**.
+3. **na janela anterior, ≥ 720 amostras e viés ≥ 0,10 σ → `aging`**.
 4. **caso contrário → `cooling_loss`**.
 
 O quarto padrão da spec §8 — aumento de σ_r sem viés, folga mecânica — **não** é um ramo: não tem
@@ -42,42 +51,63 @@ que descreve bomba de óleo forçado, que a unidade ONAN de referência não tem
 
 Planta da firmware (`firmware/src/plant.cpp`) pelo harness de host, com a falha injetada em C++
 (`plant_trajectory.cpp --fault`, acrescentado nesta tarefa); twin pelo `twin.api._advance`;
-detector, máquina de estados e classificador nos padrões de produção. Resíduo normalizado por
-σ = 0,3 K por canal — o termo de sensor da banda da 4.1; o termo paramétrico só aumentaria σ_r,
-então os `z` daqui são, se algo, um pouco maiores que os da rota. 20 sementes de ruído por
-cenário (`np.random.default_rng(4000…4019)`), classificando **na primeira amostra alarmada**, que
-é o instante mais difícil: é quando todas as falhas térmicas ainda valem poucos décimos de σ.
+detector, máquina de estados e classificador nos padrões de produção, com as duas origens
+mantidas como a rota as mantém. Resíduo normalizado por σ = 0,3 K por canal — o termo de sensor
+da banda da 4.1; o termo paramétrico só aumentaria σ_r, então os `z` daqui são, se algo, um pouco
+maiores que os da rota. 20 sementes de ruído por cenário (`np.random.default_rng(4000…4019)`),
+classificando **na primeira amostra alarmada**, que é o instante mais difícil: é quando todas as
+falhas térmicas ainda valem poucos décimos de σ — e, além disso, **em toda amostra alarmada do
+episódio**, que é o que o painel mostra por horas.
 
 Trajetórias: F-001 com `τ_o × 1,4` injetado às 18 h (rampa — num patamar a falha é invisível por
 construção, [`alarm-4-3.md`](alarm-4-3.md) §3), F-002 com `Δθ_or × 1,15` às 06 h, F-003 com
-deriva de +0,02 K/dia por 40 dias, F-004 com +2 K no sensor de hotspot, F-005 com a carga
-multiplicada por 1,3 às 06 h, e N-001 um dia de planta sadia.
+deriva de +0,02 K/dia por 40 dias, F-004 com +2 K no sensor de hotspot desde o início **e a
+partir das 30 h** numa sessão até então sadia, F-005 com a carga multiplicada por 1,3 às 06 h, e
+N-001 um dia de planta sadia.
 
 ## Acerto medido
 
-| Cenário | Falha | Detectado | Classificação correta | Instante do alarme |
+| Cenário | Falha | Detectado | Correta na 1ª amostra | Correta no episódio inteiro |
 |---|---|---|---|---|
-| F-001 | `τ_o × 1,4` @18 h | 20/20 | **20/20** `cooling_loss` | 18,3–18,4 h |
-| F-002 | `Δθ_or × 1,15` @6 h | 20/20 | **20/20** `cooling_loss` | 6,3–6,4 h |
-| F-003 | +0,02 K/dia, 40 dias | 20/20 | **18/20** `aging` (2 × `cooling_loss`) | 30,7–191,8 h |
-| F-004 | +2 K no hotspot | 20/20 | **20/20** `sensor_bias` | 0,0 h |
+| F-001 | `τ_o × 1,4` @18 h | 20/20 | **20/20** `cooling_loss` | 35.589/35.589 (100 %) |
+| F-002 | `Δθ_or × 1,15` @6 h | 20/20 | **20/20** `cooling_loss` | 21.201/21.201 (100 %) |
+| F-003 | +0,02 K/dia, 40 dias | 20/20 | **18/20** `aging` (2 × `cooling_loss`) | 844.533/845.107 (99,9 %) |
+| F-004 | +2 K no hotspot @0 | 20/20 | **20/20** `sensor_bias` | 57.590/57.590 (100 %) |
+| F-004 @30 h | +2 K no hotspot @30 h | 20/20 | **19/20** `sensor_bias` (1 × `cooling_loss`) | 21.596/21.597 (100 %) |
 | F-005 | `K × 1,3` @6 h | **0/20** (ver abaixo) | — | — |
-| N-001 | — | 1/20 alarmes | 19/20 sem hipótese | 6,7 h |
+| N-001 | — | 1/20 alarmes | — | — |
 
-**78/80** nos quatro cenários que o detector vê. O pior, F-003, fica em 90 %, acima da barra de
-80 % do DoD; a F-004, única com métrica de classificação na spec §9, fica em 100 %. A F-005 não
-entra na conta porque não chega a alarmar — é o item abaixo.
+**97/100** na primeira amostra alarmada, nos cinco cenários que o detector vê. O pior, F-003, fica
+em 90 %, acima da barra de 80 % do DoD; a F-004, única com métrica de classificação na spec §9,
+fica em 39/40 somando as duas injeções. A F-005 não entra na conta porque não chega a alarmar — é
+o item abaixo.
 
-Bateria: `backend/tests/test_diagnosis_4_4.py`, que roda em ~15 s (a trajetória e o traço do twin
+Bateria: `backend/tests/test_diagnosis_4_4.py`, que roda em ~40 s (a trajetória e o traço do twin
 são calculados uma vez por cenário e só o ruído muda por semente), então roda sem marcador `slow`
 em todo push.
 
+### Versão anterior, e o que a revisão do #96 achou nela
+
+A primeira versão desta árvore (78/80) lia janelas de **largura fixa ou ancoradas no último zero
+do CUSUM**, e media só a primeira amostra das injeções desde o início da sessão. A revisão do #96
+reproduziu dois erros que essa protocolo não via, e os dois foram confirmados aqui:
+
+- um viés de +2 K injetado às 30 h saía `cooling_loss` em **20/20**: a janela ainda continha as
+  horas sadias anteriores e diluía o canal alto abaixo da razão de 3×. A origem do CUSUM não
+  resolve, porque a planta sadia mantém um desvio sistemático de ~0,045 σ e o score raramente
+  volta a zero — medido, a origem fica 84 a 134 amostras (1,5 a 2 h) antes do degrau;
+- ao longo do episódio da F-001, **25,7 %** das amostras alarmadas saíam `aging`, porque a
+  "janela de 24 h" incluía o próprio resíduo da falha, que crescia até passar `aging_long_min`.
+
+Os dois cenários estão agora na bateria (F-004 @30 h e o teste do episódio inteiro).
+
 ## Custo por amostra
 
-Três leituras a mais por passo elegível. Medidas num banco com 1.600 passos gravados, janela
-longa cheia (1.440 amostras): `residual_window` 0,70 ms, `evidence_origin` 0,04 ms e `peak_load`
-0,008 ms — 0,75 ms no total, contra os 500 ms por tentativa do `twin_client`. As janelas voltam
-do SQLite como somas agregadas, então nenhuma das 1.440 linhas atravessa para o Python.
+Três leituras a mais por passo elegível, medidas num banco com 3.000 passos gravados:
+`residual_window` na janela de subida (até 180 amostras) 0,11 ms, na janela anterior (1.440
+amostras) 0,96 ms, e `peak_load` 0,009 ms — ~1,1 ms no total, contra os 500 ms por tentativa do
+`twin_client`. As janelas voltam do SQLite como somas agregadas, então nenhuma das 1.440 linhas
+atravessa para o Python, e as origens são lidas da linha do passo anterior, sem varredura.
 
 ## Por que cada limiar
 
@@ -85,46 +115,66 @@ do SQLite como somas agregadas, então nenhuma das 1.440 linhas atravessa para o
 
 O hotspot é o óleo mais um gradiente, então nenhuma falha térmica move um canal sem o outro: com
 `Δθ_hr` intacto, a F-001 e a F-002 movem os dois quase igualmente, e a razão entre os vieses fica
-perto de 1 por mais que o desvio cresça. Medido na primeira amostra alarmada, viés médio por
-canal na janela do episódio:
+perto de 1 por mais que o desvio cresça. Medido na primeira amostra alarmada, na janela de subida
+(mín / p10 / mediana / máx):
 
-| Cenário | canal alto | canal quieto |
-|---|---|---|
-| F-004 (+2 K hotspot) | +5,7 a +8,0 σ | −0,9 a +1,3 σ |
-| F-001 / F-002 / F-003 | ≤ 1,65 σ | ≤ 1,2 σ |
+| Cenário | amostras | canal alto (σ) | canal quieto (σ) |
+|---|---|---|---|
+| F-004 @0 | 1 / 1 / 1,5 / 2 | 5,26 / 5,87 / 6,66 / 7,60 | 0,12 / 0,25 / 0,59 / 2,15 |
+| F-004 @30 h | 2 / 2 / 3 / 7 | 2,40 / 3,17 / 6,17 / 8,51 | 0,04 / 0,10 / 0,50 / 1,39 |
+| F-001 | 1 / 1 / 4,5 / 13 | 1,46 / 1,49 / 1,84 / 2,88 | 0,51 / 0,97 / 1,34 / 2,39 |
+| F-002 | 2 / 3,9 / 5 / 11 | 1,50 / 1,58 / 1,95 / 2,54 | 0,51 / 0,76 / 1,25 / 1,62 |
+| F-003 | 1 / 1 / 2 / 11 | 0,80 / 1,16 / 1,67 / 3,39 | 0,02 / 0,18 / 0,55 / 1,66 |
 
-Daí `sensor_loud = 2,0`: acima do que as falhas térmicas alcançam no instante da detecção, abaixo
-dos 6,7 σ que 2 K a σ = 0,3 K produzem. A razão de 3× é o que cobre o caso em que a falha térmica
-já está grande (uma F-002 acomodada dá 12 σ nos **dois** canais, razão ~1).
+A janela é curta — a subida que levou ao alarme tem poucas amostras — e por isso o teste tem três
+partes. `sensor_loud = 2,0` é o nível: acima da mediana do que as falhas térmicas alcançam no
+instante da detecção, abaixo dos 6,7 σ que 2 K a σ = 0,3 K produzem. `sensor_ratio = 3,0` é a
+forma: cobre o caso em que a falha térmica passa do nível (uma F-002 acomodada dá 12 σ nos **dois**
+canais, razão ~1). E `sensor_gap = 3,0` é a significância: a diferença entre os canais é lida
+contra o seu próprio erro-padrão, √(2/n), porque com uma ou duas amostras a média de cada canal
+carrega um σ inteiro de ruído, e é com uma ou duas amostras que as falhas térmicas da tabela
+passam de 2 σ e de 3× ao mesmo tempo.
 
-O piso de 10 amostras (`SHORT_MIN_SPAN_S`) foi necessário: com `h = 12` e 6,7 σ por amostra, o
-CUSUM cruza o limiar em **uma** amostra, e a média de uma amostra põe um σ inteiro de ruído no
-canal quieto — era o que errava 3 de 20 sementes da F-004 antes do piso. Com 10 amostras o ruído
-do canal quieto cai para 0,32 σ e o viés real, por ser permanente, lê igual.
+A razão também é checada **em kelvin**: com bandas diferentes por canal (0,3 K no óleo e 1,0 K
+no hotspot, por exemplo), a mesma subida de 1,5 K nos dois vira 5 σ e 1,5 σ — uma assimetria da
+normalização, não da planta. Na bateria as duas bandas são iguais e os dois testes coincidem; o
+caso de bandas diferentes é teste unitário.
 
-### Deriva antiga e pequena (`aging` vs `cooling_loss`)
+O teto de 3 h na janela de subida não decide nada: uma F-004 nunca deixa o score cair, então sem
+teto a janela cresceria até a sessão inteira e cada classificação viraria uma varredura do log. Um
+viés permanente lê igual em 180 amostras ou numa semana; medido, o acerto é o mesmo com e sem o
+teto.
+
+### Deriva que já existia (`aging` vs `cooling_loss`)
 
 No primeiro alarme, F-002 e F-003 são indistinguíveis em magnitude: as duas valem poucos décimos
 de σ, por definição (é o mínimo que o detector aceita). O que as separa é **quanto tempo o viés
-já existia**. Na média da janela de 24 h, no instante do primeiro alarme:
+já existia**. Viés médio na janela anterior ao episódio, no instante do primeiro alarme
+(mín / p10 / mediana / máx):
 
-| Cenário | mín | p10 | mediana | máx |
-|---|---|---|---|---|
-| F-001 @30 h | 0,004 | 0,010 | 0,031 | 0,074 |
-| F-002 @30 h | 0,007 | 0,011 | 0,035 | 0,084 |
-| F-003 (40 dias) | 0,029 | 0,118 | 0,220 | 0,335 |
+| Cenário | amostras na janela | viés (σ) |
+|---|---|---|
+| F-001 @18 h | 1.098–1.106 | 0,016 / 0,018 / 0,042 / 0,079 |
+| F-002 @6 h | 377–385 | 0,027 / 0,037 / 0,072 / 0,146 |
+| F-004 @30 h | 1.440 | 0,008 / 0,014 / 0,033 / 0,080 |
+| N-001 (o alarme falso) | 401 | 0,054 |
+| F-003 (40 dias) | 1.440 | 0,030 / 0,118 / 0,224 / 0,322 |
 
-(As variantes @30 h existem para que as três tenham 24 h de histórico; às 06 h a janela longa nem
-chega às 720 amostras e o ramo do `aging` está fechado de todo modo.) O ruído da média de 1.440
-amostras é 0,026 σ, e `aging_long_min = 0,10` fica entre as duas populações — as 2 sementes que a
-F-003 perde são alarmes muito precoces (30,7 h e 45,8 h, com a deriva ainda em ~0,1 K), onde a
-evidência de que a deriva é antiga simplesmente não existe ainda.
+`aging_long_min = 0,10` fica acima de tudo que não é envelhecimento (máximo 0,080 com histórico
+suficiente; a planta sadia carrega ~0,045 σ de desvio sistemático) e abaixo de 18 das 20 sementes
+da F-003. As 2 que a F-003 perde são alarmes muito precoces (30,7 h e 45,8 h, com a deriva ainda
+em ~0,1 K), onde a evidência de que a deriva é antiga simplesmente não existe ainda. Limiares entre
+0,075 e 0,10 dão o mesmo resultado; 0,07 recupera uma semente da F-003 com margem de 0,01 σ sobre
+a F-001 e não foi adotado. A F-002 chega a 0,146, mas com ~380 amostras: é `aging_min_samples` que
+a mantém fora, e não o limiar.
 
-`aging_short_max = 2,0` é o que impede o inverso: uma F-002 deixada rodando tem a média longa
-subindo até parecer uma deriva, se não fosse o fato de que uma deriva de 0,02 K/dia não chega a
-vários σ quando o detector a encontra. Medido seis horas depois do primeiro alarme da F-002:
-mediana de 2,64 σ na janela longa (já acima de `aging_long_min`) contra 13,6 σ na curta, e as 20
-sementes seguem em `cooling_loss`.
+**Por que não há mais um teto no resíduo do episódio.** A versão anterior exigia, além disso, que
+o viés do episódio fosse ≤ 2 σ (`aging_short_max`), para que uma F-002 acomodada não fosse culpada
+na idade do óleo. Com a janela anterior terminando no começo do episódio, essa proteção vem da
+própria janela — o resíduo da falha não está nela. E medida na janela nova, a guarda só fazia mal:
+na primeira amostra alarmada o episódio tem **uma** amostra, então ela rejeitava as sementes que
+por acaso alarmaram numa amostra alta — custava à F-003 8 das 20 sementes (10/20 com ela, 18/20
+sem) e não separava nada.
 
 ### Pico de carga (`overload`)
 
@@ -146,13 +196,12 @@ tem de livrar o pico, e não a placa. 5 % livra, e a F-005 chega a 1,31.
   alternativa — reportar `overload` com `alarm = "none"`, que torna a F-005 classificável — foi
   implementada, medida e revertida por causa desse DoD; a decisão fica registrada aqui para o
   caso de a Fase 5 querer o contrário junto com a regra de limite de carga.
-- **O `aging` é indistinguível de uma perda de refrigeração quando envelhece muito.** A 0,02 K/dia
-  o viés da janela curta passa de 2 σ entre o 30º e o 45º dia simulado (medido com a semente 4000:
-  1,66 σ e `aging` no dia 30, 2,39 σ e `cooling_loss` no dia 45, 6,4 σ no dia 119), e dali em
-  diante `aging_short_max` manda a resposta para `cooling_loss`. Fica dentro do que a spec §9
-  pede, que é achar a F-003 em **até 30 dias** simulados — nas 20 sementes o alarme sai entre
-  1,3 e 8,0 dias. É uma limitação declarada: passado esse ponto o envelhecimento é tão severo
-  quanto uma falha de refrigeração, e a ação de manutenção é a mesma inspeção.
+- **Um episódio que fecha e reabre com a falha ainda presente lê a si mesmo como `aging`.** A
+  janela anterior termina no último passo sem alarme, então se uma falha térmica derruba o alarme
+  para `none` por um passo e volta, mais de 12 h depois de ter começado, o dia anterior ao novo
+  episódio já contém a falha. Não aconteceu em nenhuma semente da bateria (os episódios da F-001 e
+  da F-002 não fecham nos 2 dias simulados); é uma consequência da regra, declarada, não uma
+  medição. Na F-003 é o comportamento desejado: a deriva continua sendo envelhecimento.
 - **Nenhum ramo usa a inclinação do resíduo.** Foi a primeira tentativa (a spec §8 fala de "rampa
   positiva no hotspot"), e falhou de duas formas opostas: num janela fixa de 3 h a inclinação da
   F-002 dilui e o acerto cai para 8/20 e 5/20; na janela do episódio, curta, o ruído da própria

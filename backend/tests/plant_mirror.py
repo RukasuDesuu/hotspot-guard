@@ -142,6 +142,7 @@ class PlantRun:
         bias_k: float = 0.0,
         bias_oil_k: float = 0.0,
         bias_hs_k: float = 0.0,
+        bias_since_s: float = 0.0,
     ) -> tuple[FloatArray, FloatArray]:
         """Sensor readings for one seed: truth + N(0, σ²) + bias, per channel.
 
@@ -151,12 +152,17 @@ class PlantRun:
 
         `bias_k` is the same offset on both channels; `bias_oil_k` and
         `bias_hs_k` add to one channel only, which is the fault F-004 injects
-        (a drifting sensor, not a hotter transformer).
+        (a drifting sensor, not a hotter transformer). `bias_since_s` is when
+        the per-channel bias starts, so that a sensor can drift in the middle
+        of a session that was healthy until then — a bias present from `t = 0`
+        is a different measurement, because the window the diagnosis reads has
+        no healthy samples in it.
         """
         rng = np.random.default_rng(seed)
-        oil = self.theta_oil_k + rng.normal(0.0, sigma_k, self.t_s.size) + bias_k + bias_oil_k
-        hs = self.theta_hs_k + rng.normal(0.0, sigma_k, self.t_s.size) + bias_k + bias_hs_k
-        return oil, hs
+        started = (self.t_s >= bias_since_s).astype(np.float64)
+        oil = self.theta_oil_k + rng.normal(0.0, sigma_k, self.t_s.size) + bias_k
+        hs = self.theta_hs_k + rng.normal(0.0, sigma_k, self.t_s.size) + bias_k
+        return oil + bias_oil_k * started, hs + bias_hs_k * started
 
 
 @dataclass(frozen=True)

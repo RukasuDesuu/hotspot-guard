@@ -186,16 +186,24 @@ dessas amostras finitas demonstra cobertura universal de 95%.
 Medições, protocolos e limitações em [`docs/validation/diagnosis-4-4.md`](validation/diagnosis-4-4.md).
 
 - **A árvore decide em quatro ramos, nesta ordem, e só sob alarme:** pico de carga da última hora
-  ≥ 1,05 → `overload`; um canal com viés ≥ 2 σ e o outro 3× mais quieto → `sensor_bias`; viés
-  ≥ 0,10 σ na janela de 24 h, pequeno na do episódio → `aging`; o resto → `cooling_loss`. Sem
-  alarme a resposta é `null`, que é o terceiro item do DoD da #26. Acerto medido na **primeira**
-  amostra alarmada, 20 sementes por cenário da spec §9: 20/20 para F-001, F-002 e F-004, 18/20
-  para F-003, **78/80** no total, contra a barra de 80 % do DoD.
+  ≥ 1,05 → `overload`; na janela de subida do CUSUM, um canal com viés ≥ 2 σ, 3× o outro e
+  separado dele por 3 erros-padrão → `sensor_bias`; viés ≥ 0,10 σ nas 24 h **antes** do episódio
+  de alarme → `aging`; o resto → `cooling_loss`. Sem alarme a resposta é `null`, que é o terceiro
+  item do DoD da #26. Acerto medido na **primeira** amostra alarmada, 20 sementes por cenário da
+  spec §9: 20/20 para F-001, F-002 e F-004, 19/20 para F-004 injetada às 30 h, 18/20 para F-003,
+  **97/100** no total, contra a barra de 80 % do DoD; ao longo do episódio inteiro, ≥ 99,9 % em
+  todos os cenários.
+- **As janelas são ancoradas no detector, não em larguras fixas** (revisão do #96). Uma janela
+  fixa dilui um viés que chegou no meio dela (+2 K às 30 h saía `cooling_loss` em 20/20) ou
+  alcança a própria falha que deveria anteceder (25,7 % das amostras do episódio da F-001 saíam
+  `aging`). As duas origens — última queda do score e último passo sem alarme — são levadas
+  adiante passo a passo em `step_cusum`, sem varredura, e zeradas pelo mesmo intervalo que
+  descarta os acumuladores.
 - **Duas janelas, não uma inclinação.** A spec §8 fala de "rampa positiva no hotspot", e a
   inclinação do resíduo foi a primeira tentativa: numa janela fixa de 3 h ela dilui (acerto de
   8/20 na F-002) e na janela curta do episódio o ruído da própria inclinação domina (11 de 20
   sementes da F-003 viram `cooling_loss`). O que separa uma falha nova de uma deriva antiga é a
-  média da janela de 24 h, um período do perfil de carga.
+  média das 24 h anteriores ao episódio, um período do perfil de carga.
 - **A F-005 não passa pelo CUSUM.** Planta e twin recebem o mesmo `K` e integram a mesma EDO,
   então com parâmetros nominais o resíduo de uma sobrecarga é ruído de sensor puro: medido, 19 de
   20 sementes sem nenhum alarme em 24 h com `K × 1,3` (a vigésima alarma onde o controle N-001
