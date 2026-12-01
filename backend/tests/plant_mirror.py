@@ -136,18 +136,63 @@ class PlantRun:
     theta_amb_k: float
 
     def measure(
-        self, seed: int, sigma_k: float = SENSOR_SIGMA_K, bias_k: float = 0.0
+        self,
+        seed: int,
+        sigma_k: float = SENSOR_SIGMA_K,
+        bias_k: float = 0.0,
+        bias_oil_k: float = 0.0,
+        bias_hs_k: float = 0.0,
     ) -> tuple[FloatArray, FloatArray]:
         """Sensor readings for one seed: truth + N(0, σ²) + bias, per channel.
 
         One independent stream per channel, as `sensors::SensorArray` keeps one
         PRNG stream per channel, so the oil and hot-spot residuals are
         independent — which is what lets a test treat them as two samples.
+
+        `bias_k` is the same offset on both channels; `bias_oil_k` and
+        `bias_hs_k` add to one channel only, which is the fault F-004 injects
+        (a drifting sensor, not a hotter transformer).
         """
         rng = np.random.default_rng(seed)
-        oil = self.theta_oil_k + rng.normal(0.0, sigma_k, self.t_s.size) + bias_k
-        hs = self.theta_hs_k + rng.normal(0.0, sigma_k, self.t_s.size) + bias_k
+        oil = self.theta_oil_k + rng.normal(0.0, sigma_k, self.t_s.size) + bias_k + bias_oil_k
+        hs = self.theta_hs_k + rng.normal(0.0, sigma_k, self.t_s.size) + bias_k + bias_hs_k
         return oil, hs
+
+
+@dataclass(frozen=True)
+class Fault:
+    """One injectable fault of spec §9, as the host harness takes it.
+
+    The multipliers act on `kPlantNominal` from `since_s` on, the drift adds to
+    Δθ_or at a rate per simulated day, and `k_scale` multiplies the load the
+    plant draws *and* reports. F-001 is `Fault(t, mul_tau_o=1.4)`, F-002
+    `Fault(t, mul_dtheta_or=1.15)`, F-003
+    `Fault(0, drift_dtheta_or_k_per_day=0.02)` and F-005 `Fault(t, k_scale=1.3)`;
+    F-004 is not here, because a sensor bias never reaches the plant's ODE —
+    it is an argument of `PlantRun.measure`.
+    """
+
+    since_s: float
+    mul_tau_o: float = 1.0
+    mul_dtheta_or: float = 1.0
+    mul_dtheta_hr: float = 1.0
+    drift_dtheta_or_k_per_day: float = 0.0
+    k_scale: float = 1.0
+
+
+def fault_plant_run(duration_s: float, fault: Fault, theta_amb_k: float = AMBIENT_K) -> PlantRun:
+    """Run the firmware's plant with a fault injected at `fault.since_s`."""
+    return _run_plant(
+        theta_amb_k,
+        "--fault",
+        repr(duration_s),
+        repr(fault.since_s),
+        repr(fault.mul_tau_o),
+        repr(fault.mul_dtheta_or),
+        repr(fault.mul_dtheta_hr),
+        repr(fault.drift_dtheta_or_k_per_day),
+        repr(fault.k_scale),
+    )
 
 
 def plant_run(duration_s: float, theta_amb_k: float = AMBIENT_K) -> PlantRun:

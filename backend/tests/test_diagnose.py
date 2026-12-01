@@ -1,0 +1,359 @@
+"""Heuristic fault hypothesis (tarefa 4.4, spec §8, issue #26).
+
+The decision tree itself is unit tested here against windows built by hand;
+what its thresholds are worth against the real plant is `test_diagnosis_4_4.py`.
+Between the two sits what neither covers alone: that `POST /twin/step` builds
+those windows out of SQLite correctly, persists the hypothesis it reported and
+repeats it on a replay.
+"""
+
+import logging
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+import twin.api
+from test_alarm import SAMPLE, _activate_fit, _settle
+from twin import model
+from twin.diagnose import (
+    DEFAULT_CONFIG,
+    LONG_SPAN_S,
+    SHORT_MIN_SPAN_S,
+    SHORT_SPAN_S,
+    DiagnosisConfig,
+    FaultHypothesis,
+    ResidualWindow,
+    classify,
+    window_bounds,
+)
+from twin.storage import TwinStore
+
+client = TestClient(twin.api.app)
+
+QUIET = ResidualWindow(60, 0.0, 0.0)
+
+# 2 K on one channel is F-004's bias, and at the band's sigma = 0.3 K it is
+# 6.7 sigma: two samples of it cross the alarm threshold.
+OIL_BIAS_K = 2.0
+BIASED_SAMPLES = 2 + int(twin.api.alarm_config.h / (OIL_BIAS_K / 0.3))
+
+
+def _window(n: int, bias_oil: float, bias_hs: float) -> ResidualWindow:
+    return ResidualWindow(n, n * bias_oil, n * bias_hs)
+
+
+def test_window_means_come_from_the_sums() -> None:
+    window = _window(10, 0.5, -1.5)
+    assert window.bias_oil == pytest.approx(0.5)
+    assert window.bias_hs == pytest.approx(-1.5)
+    # Loud and quiet are magnitudes: which channel is which is not fixed, and
+    # a cold plant is as much a deviation as a hot one.
+    assert (window.loud, window.quiet) == (pytest.approx(1.5), pytest.approx(0.5))
+
+
+def test_an_empty_window_reads_as_zero_not_as_a_division() -> None:
+    # A window can be empty: every step in it predates the current revision,
+    # or none of them has a band. It must not raise, and it must not claim a
+    # bias it has no samples for.
+    empty = ResidualWindow(0, 0.0, 0.0)
+    assert (empty.bias_oil, empty.bias_hs, empty.loud) == (0.0, 0.0, 0.0)
+    assert empty.with_sample(3.0, -3.0).bias_oil == pytest.approx(3.0)
+
+
+def test_a_quiet_step_without_an_alarm_has_no_hypothesis() -> None:
+    assert classify(QUIET, QUIET, 0.5, alarmed=False) is None
+
+
+def test_one_biased_channel_is_a_sensor() -> None:
+    # F-004: +2 K on the hotspot sensor at sigma = 0.3 K is 6.7 sigma on one
+    # channel and nothing on the other. No thermal fault can do that: the
+    # hotspot is the oil plus a gradient, so the plant moves both.
+    short = _window(10, -0.2, 6.7)
+    assert classify(short, short, 0.5, alarmed=True) is FaultHypothesis.sensor_bias
+    oil_side = _window(10, 6.7, -0.2)
+    assert classify(oil_side, oil_side, 0.5, alarmed=True) is FaultHypothesis.sensor_bias
+    # A negative drift is as much a sensor bias as a positive one.
+    assert classify(_window(10, 0.1, -6.7), QUIET, 0.5, alarmed=True) is (
+        FaultHypothesis.sensor_bias
+    )
+
+
+def test_both_channels_drifting_together_is_not_a_sensor() -> None:
+    # A settled F-002 is ~12 sigma on both channels: loud, but symmetric.
+    both = _window(60, 12.0, 11.5)
+    assert classify(both, both, 0.5, alarmed=True) is FaultHypothesis.cooling_loss
+
+
+def test_the_quiet_channel_decides_by_ratio_not_by_level() -> None:
+    config = DEFAULT_CONFIG
+    loud = config.sensor_loud * config.sensor_ratio
+    # Exactly at the ratio: still a sensor.
+    at_ratio = _window(10, config.sensor_loud, loud)
+    assert classify(at_ratio, at_ratio, 0.5, alarmed=True) is FaultHypothesis.sensor_bias
+    # The same loud channel with the quiet one just above the ratio is a
+    # symmetric drift, not a sensor.
+    inside = _window(10, config.sensor_loud * 1.01, loud)
+    assert classify(inside, inside, 0.5, alarmed=True) is FaultHypothesis.cooling_loss
+
+
+def test_a_day_old_bias_is_aging_and_a_new_one_is_cooling_loss() -> None:
+    # Both have the same short window: what separates them is whether the same
+    # bias was already in the previous day's residual.
+    short = _window(60, 0.6, 0.4)
+    fresh = _window(1440, 0.02, 0.01)
+    assert classify(short, fresh, 0.5, alarmed=True) is FaultHypothesis.cooling_loss
+    old = _window(1440, 0.2, 0.15)
+    assert classify(short, old, 0.5, alarmed=True) is FaultHypothesis.aging
+
+
+def test_aging_needs_half_a_day_of_history_to_be_claimed() -> None:
+    short = _window(60, 0.6, 0.4)
+    old = DEFAULT_CONFIG.aging_min_samples
+    assert classify(short, _window(old, 0.2, 0.15), 0.5, alarmed=True) is FaultHypothesis.aging
+    # One sample short of it the window is absent, not quiet, so the step
+    # cannot be blamed on a drift nobody measured.
+    assert classify(short, _window(old - 1, 0.2, 0.15), 0.5, alarmed=True) is (
+        FaultHypothesis.cooling_loss
+    )
+
+
+def test_a_large_bias_is_a_fault_even_once_its_day_mean_caught_up() -> None:
+    # F-002 left running for a day: the day-long mean is as large as the
+    # short one. A drift of 0.02 K/day cannot be several sigma by the time the
+    # detector finds it, so this is the plant, not the oil's age.
+    settled = _window(1440, 12.0, 11.0)
+    assert classify(settled, settled, 0.5, alarmed=True) is FaultHypothesis.cooling_loss
+
+
+def test_load_above_nameplate_is_an_overload_whatever_the_residual() -> None:
+    assert classify(QUIET, QUIET, 1.3, alarmed=True) is FaultHypothesis.overload
+    assert classify(QUIET, QUIET, DEFAULT_CONFIG.overload_on, alarmed=True) is (
+        FaultHypothesis.overload
+    )
+    # The committed daily profile peaks at 1.007, just over rated, which is
+    # why the margin is over the peak and not over the nameplate.
+    assert classify(QUIET, QUIET, 1.007, alarmed=True) is FaultHypothesis.cooling_loss
+    # And nothing is named without an alarm: the DoD of #26 asks for null
+    # while the state machine is at `none`, overload included.
+    assert classify(QUIET, QUIET, 1.3, alarmed=False) is None
+
+
+def test_overload_outranks_the_residual_branches() -> None:
+    # Above rated load the twin extrapolates a model fitted at K <= 1, so a
+    # residual pattern there is about that extrapolation.
+    sensor_shaped = _window(10, -0.2, 6.7)
+    assert classify(sensor_shaped, QUIET, 1.3, alarmed=True) is FaultHypothesis.overload
+    drifting = _window(60, 3.0, 2.8)
+    assert classify(drifting, drifting, 1.3, alarmed=True) is FaultHypothesis.overload
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"sensor_loud": float("nan")},
+        {"sensor_quiet": -1.0},
+        {"sensor_ratio": 0.5},
+        {"aging_long_min": float("inf")},
+        {"aging_min_samples": 0},
+        {"overload_margin": -0.1},
+    ],
+)
+def test_unusable_thresholds_are_refused(bad: dict[str, float]) -> None:
+    with pytest.raises(ValueError):
+        DiagnosisConfig(**bad)  # type: ignore[arg-type]
+
+
+def test_window_bounds_span_the_episode_and_the_day() -> None:
+    t = 100_000.0
+    # No origin in range: the episode is at least the whole short span.
+    short, long, load = window_bounds(t, None)
+    assert short == pytest.approx(t - SHORT_SPAN_S)
+    assert long == pytest.approx(t - LONG_SPAN_S)
+    assert load < t
+    # An origin inside the span anchors the short window to it.
+    assert window_bounds(t, t - 4000.0)[0] == pytest.approx(t - 4000.0)
+    # An episode that started seconds ago is widened to the minimum span: the
+    # mean of one sample is a sigma of noise, not a bias.
+    assert window_bounds(t, t - 60.0)[0] == pytest.approx(t - SHORT_MIN_SPAN_S)
+    # An origin older than the span cannot widen it past what was calibrated.
+    assert window_bounds(t, t - 10 * SHORT_SPAN_S)[0] == pytest.approx(t - SHORT_SPAN_S)
+
+
+# ---- the route: windows out of SQLite, persistence and replay ---------------
+
+
+def _sample_at(t: float, *, oil_bias_k: float = 0.0, load: float | None = None) -> dict[str, Any]:
+    """A sample the nominal twin predicts exactly, biased on the oil channel only."""
+    k_load = SAMPLE["I_load"] if load is None else load
+    oil, gradient = model.steady_state(model.NOMINAL, k_load, 298.15)
+    return {
+        **SAMPLE,
+        "t": t,
+        "I_load": k_load,
+        "theta_oil_meas": float(oil) - 273.15 + oil_bias_k,
+        "theta_hs_meas": float(oil + gradient) - 273.15,
+    }
+
+
+def _revision(store: TwinStore) -> int:
+    """The active model revision: what the windows are restricted to."""
+    return store.load_model("default").revision
+
+
+def _post_biased(t: float, **kwargs: float) -> dict[str, Any]:
+    response = client.post("/twin/step", json=_sample_at(t, **kwargs))
+    assert response.status_code == 200
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def _post_both(t: float, *, bias_k: float, load: float) -> dict[str, Any]:
+    """A sample biased on both channels: a drift of the plant, not of a sensor."""
+    sample = _sample_at(t, load=load)
+    sample["theta_oil_meas"] += bias_k
+    sample["theta_hs_meas"] += bias_k
+    response = client.post("/twin/step", json=sample)
+    assert response.status_code == 200
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def test_a_step_before_the_detector_is_ready_has_no_hypothesis(
+    fresh_twin_store: TwinStore,
+) -> None:
+    _activate_fit(fresh_twin_store)
+    body = client.post("/twin/step", json=_sample_at(float(SAMPLE["t"]))).json()
+    assert not body["detection_eligible"]
+    assert body["fault_hypothesis"] is None
+
+
+def test_a_bias_on_the_oil_channel_alone_is_diagnosed_as_a_sensor(
+    fresh_twin_store: TwinStore,
+) -> None:
+    ready_t = _settle(fresh_twin_store)
+    seen = []
+    for i in range(1, BIASED_SAMPLES):
+        seen.append(_post_biased(ready_t + 60 * i, oil_bias_k=OIL_BIAS_K))
+    alarmed = [body for body in seen if body["alarm"] != "none"]
+    assert alarmed, "the bias has to raise the alarm for a hypothesis to exist"
+    # 2 K on one channel at sigma = 0.3 K: the route reads the asymmetry out
+    # of the window it rebuilt from SQLite, not out of this step alone.
+    assert all(body["fault_hypothesis"] == "sensor_bias" for body in alarmed)
+    # And a quiet step before the alarm carries no hypothesis at all.
+    assert seen[0]["alarm"] == "none" and seen[0]["fault_hypothesis"] is None
+
+
+def test_the_hypothesis_is_the_one_the_log_line_blames(
+    fresh_twin_store: TwinStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    ready_t = _settle(fresh_twin_store)
+    with caplog.at_level(logging.WARNING, logger="twin.alarm"):
+        for i in range(1, BIASED_SAMPLES):
+            _post_biased(ready_t + 60 * i, oil_bias_k=OIL_BIAS_K)
+    records = [r for r in caplog.records if r.message == "alarm_transition"]
+    assert [r.__dict__["fault_hypothesis"] for r in records] == ["sensor_bias"]
+
+
+def test_a_replayed_step_repeats_the_hypothesis_it_recorded(
+    fresh_twin_store: TwinStore,
+) -> None:
+    ready_t = _settle(fresh_twin_store)
+    last_t = ready_t
+    for i in range(1, BIASED_SAMPLES):
+        last_t = ready_t + 60 * i
+        body = _post_biased(last_t, oil_bias_k=OIL_BIAS_K)
+    assert body["fault_hypothesis"] == "sensor_bias"
+    # Byte-identical replay: the stored hypothesis, not a fresh classification
+    # of a window that has since moved on.
+    assert _post_biased(last_t, oil_bias_k=OIL_BIAS_K) == body
+    saved = fresh_twin_store.load_cusum("default", last_t, _revision(fresh_twin_store))
+    assert saved is not None and saved.hypothesis is FaultHypothesis.sensor_bias
+
+
+def test_an_overload_with_evidence_is_reported_as_one(fresh_twin_store: TwinStore) -> None:
+    overload = DEFAULT_CONFIG.overload_on + 0.05
+    # Settled *at* the overload, so the load alone is off-nominal; then a
+    # symmetric drift on both channels, which on its own would read as
+    # `cooling_loss`. Above rated load the overload is the better answer: the
+    # twin is extrapolating a model fitted at K <= 1.
+    ready_t = _settle(fresh_twin_store, load=overload)
+    quiet = _post_biased(ready_t + 60, load=overload)
+    assert quiet["detection_eligible"]
+    # No evidence yet, so no hypothesis — the DoD of #26, overload included.
+    assert (quiet["alarm"], quiet["fault_hypothesis"]) == ("none", None)
+    for i in range(2, BIASED_SAMPLES + 1):
+        body = _post_both(ready_t + 60 * i, bias_k=OIL_BIAS_K, load=overload)
+    assert body["alarm"] != "none"
+    assert body["fault_hypothesis"] == "overload"
+    # The peak is held for the load window, so the hypothesis survives the
+    # load coming back down — a cyclic overload is one fault, not one per peak.
+    back_down = _post_both(ready_t + 60 * (BIASED_SAMPLES + 1), bias_k=OIL_BIAS_K, load=1.0)
+    assert back_down["fault_hypothesis"] == "overload"
+
+
+def test_the_window_stops_at_a_gap_that_reset_the_detector(
+    fresh_twin_store: TwinStore,
+) -> None:
+    """A gap discards the evidence, and with it the episode the window describes."""
+    ready_t = _settle(fresh_twin_store)
+    for i in range(1, BIASED_SAMPLES):
+        last_t = ready_t + 60 * i
+        body = _post_biased(last_t, oil_bias_k=OIL_BIAS_K)
+    assert body["fault_hypothesis"] == "sensor_bias"
+    # Past the settling gap the detector restarts: no scores, so no hypothesis.
+    after_gap = _post_biased(last_t + 31 * 60.0, oil_bias_k=OIL_BIAS_K)
+    assert not after_gap["detection_eligible"]
+    assert after_gap["fault_hypothesis"] is None
+
+
+def test_a_step_sees_only_its_own_session(fresh_twin_store: TwinStore) -> None:
+    """The windows are per session: a neighbour's residuals are not evidence."""
+    ready_t = _settle(fresh_twin_store)
+    other = {**_sample_at(ready_t + 60, oil_bias_k=OIL_BIAS_K), "session_id": "neighbour"}
+    assert client.post("/twin/step", json=other).status_code == 200
+    body = _post_biased(ready_t + 60)
+    assert body["alarm"] == "none" and body["fault_hypothesis"] is None
+    window = fresh_twin_store.residual_window(
+        "default", _revision(fresh_twin_store), ready_t - LONG_SPAN_S, ready_t + 60
+    )
+    assert window.n > 0
+    assert abs(window.bias_oil) < 1.0
+
+
+def test_peak_load_and_residual_window_ignore_the_other_revision(
+    fresh_twin_store: TwinStore,
+) -> None:
+    ready_t = _settle(fresh_twin_store)
+    _post_biased(ready_t + 60, oil_bias_k=OIL_BIAS_K)
+    assert fresh_twin_store.peak_load("default", ready_t - LONG_SPAN_S, ready_t + 60) == (
+        pytest.approx(SAMPLE["I_load"])
+    )
+    # The next revision has no steps with a band yet, so its window is empty
+    # rather than borrowing the active model's residuals.
+    empty = fresh_twin_store.residual_window(
+        "default", _revision(fresh_twin_store) + 1, ready_t - LONG_SPAN_S, ready_t + 60
+    )
+    assert empty == ResidualWindow(0, 0.0, 0.0)
+    assert fresh_twin_store.peak_load("default", ready_t + 120, ready_t + 180) is None
+
+
+def test_the_evidence_origin_is_the_last_step_that_had_nothing(
+    fresh_twin_store: TwinStore,
+) -> None:
+    ready_t = _settle(fresh_twin_store)
+    k = twin.api.cusum_config.k
+    revision = _revision(fresh_twin_store)
+    # The settled step scored zero, so it is the origin of whatever follows.
+    assert fresh_twin_store.evidence_origin(
+        "default", revision, k, ready_t - 1, ready_t + 1
+    ) == pytest.approx(ready_t)
+    _post_biased(ready_t + 60, oil_bias_k=OIL_BIAS_K)
+    assert fresh_twin_store.evidence_origin(
+        "default", revision, k, ready_t - 1, ready_t + 60
+    ) == pytest.approx(ready_t)
+    # Scores recorded under another k are not evidence this episode can
+    # continue from, so they read as an origin too.
+    assert fresh_twin_store.evidence_origin(
+        "default", revision, k + 0.1, ready_t - 1, ready_t + 60
+    ) == pytest.approx(ready_t + 60)

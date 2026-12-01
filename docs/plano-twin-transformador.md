@@ -181,6 +181,34 @@ dessas amostras finitas demonstra cobertura universal de 95%.
 | 4.5   | Endpoint POST `/fault/inject` no ESP32 (local, autenticado)  | 2  | Whitelist de tipos; log de ativação              |
 | 4.6   | Painel: overlay do CUSUM + banda + hipótese ativa            | 3  | Alarme muda cor do card em < 2 s da detecção     |
 
+### Decisões da 4.4 (medidas, não escolhidas)
+
+Medições, protocolos e limitações em [`docs/validation/diagnosis-4-4.md`](validation/diagnosis-4-4.md).
+
+- **A árvore decide em quatro ramos, nesta ordem, e só sob alarme:** pico de carga da última hora
+  ≥ 1,05 → `overload`; um canal com viés ≥ 2 σ e o outro 3× mais quieto → `sensor_bias`; viés
+  ≥ 0,10 σ na janela de 24 h, pequeno na do episódio → `aging`; o resto → `cooling_loss`. Sem
+  alarme a resposta é `null`, que é o terceiro item do DoD da #26. Acerto medido na **primeira**
+  amostra alarmada, 20 sementes por cenário da spec §9: 20/20 para F-001, F-002 e F-004, 18/20
+  para F-003, **78/80** no total, contra a barra de 80 % do DoD.
+- **Duas janelas, não uma inclinação.** A spec §8 fala de "rampa positiva no hotspot", e a
+  inclinação do resíduo foi a primeira tentativa: numa janela fixa de 3 h ela dilui (acerto de
+  8/20 na F-002) e na janela curta do episódio o ruído da própria inclinação domina (11 de 20
+  sementes da F-003 viram `cooling_loss`). O que separa uma falha nova de uma deriva antiga é a
+  média da janela de 24 h, um período do perfil de carga.
+- **A F-005 não passa pelo CUSUM.** Planta e twin recebem o mesmo `K` e integram a mesma EDO,
+  então com parâmetros nominais o resíduo de uma sobrecarga é ruído de sensor puro: medido, 19 de
+  20 sementes sem nenhum alarme em 24 h com `K × 1,3` (a vigésima alarma onde o controle N-001
+  também alarma). O ramo `overload` nomeia a sobrecarga que **também** deixou evidência no
+  resíduo, o que um twin apenas qualificado (±10 %) deixa. O "alarme crítico" que a spec §9 pede
+  para a F-005 precisa de uma regra de limite de carga ou de hotspot, que não é do detector —
+  item em aberto na #94, decisão da Fase 5.
+- **A injeção de falha no harness de host.** `firmware/tools/plant_trajectory.cpp` ganhou a forma
+  `--fault`, que degrada `kPlantNominal` a partir de um instante (multiplicadores, deriva de
+  Δθ_or e escala de carga). A bateria tem de ver a planta que o ESP32 roda, pelo mesmo motivo do
+  Gate 2 → 3; o `POST /fault/inject` da 4.5 é o outro caminho para o mesmo efeito, no firmware
+  embarcado.
+
 **Gate 4 → 5:** Injetar F-001 (ventilador queimado) manualmente e observar: alarme `warning` < 30 min sim, `critical` < 45 min sim, hipótese classificada corretamente.
 
 ### Decisões da 4.3 (medidas, não escolhidas)

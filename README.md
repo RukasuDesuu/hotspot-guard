@@ -190,6 +190,21 @@ instante que a spec §9 prescreve para a suíte, o mesmo detector leva 48 e
 63 min. Os números por hora de injeção estão em
 [`docs/validation/alarm-4-3.md`](docs/validation/alarm-4-3.md).
 
+**Hipótese de falha (API 0.14.0, #26):** `fault_hypothesis` em `/twin/step`
+nomeia o padrão do desvio quando há alarme — `cooling_loss`, `sensor_bias`,
+`aging` ou `overload` — e é `null` enquanto o alarme for `none`. A árvore, na
+ordem em que decide: pico de `I_load` da última hora ≥ 1,05 → `overload`; um
+canal com viés ≥ 2 σ e o outro ao menos 3× mais quieto → `sensor_bias` (nenhuma
+falha térmica move um canal sem o outro, porque o hotspot é o óleo mais um
+gradiente); viés ≥ 0,10 σ na média das últimas 24 h, com a janela do episódio
+ainda pequena → `aging`, a mesma deriva já estava no resíduo de ontem; o resto
+→ `cooling_loss`. A hipótese é gravada junto da amostra, então um replay
+devolve a mesma, e aparece na linha `alarm_transition` do log. Os limiares
+saíram de medição contra os cenários da spec §9, 20 sementes cada (78/80 de
+acerto na primeira amostra alarmada); a F-005 não chega a alarmar, porque
+planta e twin recebem o mesmo `K`. Números e limitações em
+[`docs/validation/diagnosis-4-4.md`](docs/validation/diagnosis-4-4.md).
+
 `detection_eligible` em `/twin/step` e `/twin/state` indica que a revisão
 qualificada tem os dois σ e uma amostra gravada após a carência de
 `5 × max(τ_o, τ_w)` em tempo simulado. A contagem começa na primeira amostra

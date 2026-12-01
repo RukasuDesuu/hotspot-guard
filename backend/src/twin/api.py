@@ -3,7 +3,6 @@ import logging
 import math
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
-from enum import StrEnum
 from typing import Annotated, Any, Literal
 
 import numpy as np
@@ -13,9 +12,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from twin import identification_trial, identify, life, model, uncertainty
+from twin import diagnose, identification_trial, identify, life, model, uncertainty
 from twin.alarm import Alarm, alarm_config_from_env, next_alarm
 from twin.detect import CusumState, cusum_config_from_env
+from twin.diagnose import FaultHypothesis
 from twin.identification_trial import IdentifyError
 from twin.instrumentation import configure_logging, install_instrumentation
 from twin.storage import (
@@ -84,7 +84,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # 0.11.0 exposes the predictive uncertainty of the residuals.
 # 0.12.0 reports persisted CUSUM scores and gates detection on readiness.
 # 0.13.0 populates `alarm` from the CUSUM and raises the calibrated h to 12.
-app = FastAPI(title="Twin Trafo Backend", version="0.13.0", lifespan=_lifespan)
+# 0.14.0 populates `fault_hypothesis` from the residual pattern and the load.
+app = FastAPI(title="Twin Trafo Backend", version="0.14.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -130,15 +131,6 @@ class HealthResponse(BaseModel):
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     return HealthResponse(status="ok")
-
-
-class FaultHypothesis(StrEnum):
-    """Heuristic fault class from the residual pattern (spec §6, §8)."""
-
-    cooling_loss = "cooling_loss"
-    sensor_bias = "sensor_bias"
-    aging = "aging"
-    overload = "overload"
 
 
 class StepRequest(BaseModel):
@@ -337,6 +329,7 @@ def _respond(
     sigmas: uncertainty.Sigmas | None,
     scores: CusumState | None,
     alarm: Alarm = Alarm.none,
+    hypothesis: FaultHypothesis | None = None,
 ) -> StepResponse:
     oil_sigma, hs_sigma = sigmas if sigmas is not None else (None, None)
     residual_oil, residual_hs = _residuals(sample, state)
@@ -348,12 +341,34 @@ def _respond(
         cusum_pos=0.0 if scores is None else scores.positive,
         cusum_neg=0.0 if scores is None else scores.negative,
         alarm=alarm,
-        fault_hypothesis=None,
+        fault_hypothesis=hypothesis,
         life_consumed_h=state.life_consumed_s / life.SECONDS_PER_HOUR,
         detection_eligible=scores is not None,
         sigma_residual_oil_k=oil_sigma,
         sigma_residual_hs_k=hs_sigma,
     )
+
+
+def _diagnose(
+    session: str, revision: int, sample: Sample, oil_z: float, hs_z: float, alarmed: bool
+) -> FaultHypothesis | None:
+    """The hypothesis of 4.4 for the step being answered (spec §8).
+
+    Only called for a step the detector scored: without a band there is no
+    normalized residual to read a pattern from, and `detection_eligible` is
+    already how the contract says so. The windows are in plant time, not in
+    samples, so a gap narrows them instead of reaching further back than the
+    span they are calibrated over — and the sample counts the classifier
+    checks come back smaller, which is what makes it abstain.
+    """
+    t = sample.t
+    origin = store.evidence_origin(session, revision, cusum_config.k, t - diagnose.SHORT_SPAN_S, t)
+    short_after, long_after, load_after = diagnose.window_bounds(t, origin)
+    short = store.residual_window(session, revision, short_after, t).with_sample(oil_z, hs_z)
+    long = store.residual_window(session, revision, long_after, t).with_sample(oil_z, hs_z)
+    committed_peak = store.peak_load(session, load_after, t)
+    peak = sample.I_load if committed_peak is None else max(committed_peak, sample.I_load)
+    return diagnose.classify(short, long, peak, alarmed)
 
 
 def _step_conflict(session: str, t: float) -> HTTPException:
@@ -373,9 +388,9 @@ def _replay_step(session: str, sample: Sample, logged: tuple[Sample, TwinState])
         else None
     )
     scores = None if saved is None else saved.scores_for(cusum_config.k, observation_sigmas)
-    return _respond(
-        *logged, store.load_sigmas(session, sample.t), scores, _replayed_alarm(saved, scores)
-    )
+    alarm = _replayed_alarm(saved, scores)
+    hypothesis = None if saved is None or alarm is Alarm.none else saved.hypothesis
+    return _respond(*logged, store.load_sigmas(session, sample.t), scores, alarm, hypothesis)
 
 
 def _replayed_alarm(saved: CusumStep | None, scores: CusumState | None) -> Alarm:
@@ -464,19 +479,24 @@ def twin_step(request: StepRequest) -> StepResponse:
     sigmas = None if band is None else band[1]
     scores = None
     alarm = Alarm.none
+    hypothesis: FaultHypothesis | None = None
     cusum: CusumStep | None = None
     if settling_since is not None:
         params = session_model.params
         settling_s = CUSUM_SETTLING_CONSTANTS * max(params.tau_o_s, params.tau_w_s)
+        normalized = None
         if sigmas is not None and sample.t - settling_since >= settling_s:
             oil, hs = _residuals(sample, new)
-            scores = (previous_scores or CusumState()).advance(
-                oil / sigmas[0], hs / sigmas[1], cusum_config.k
-            )
+            normalized = (oil / sigmas[0], hs / sigmas[1])
+            scores = (previous_scores or CusumState()).advance(*normalized, cusum_config.k)
             if not scores.is_finite:
                 # An unrepresentable score would poison every subsequent step.
                 scores = None
         alarm = next_alarm(previous_alarm, None if scores is None else scores.score, alarm_config)
+        if scores is not None and normalized is not None:
+            hypothesis = _diagnose(
+                session, session_model.revision, sample, *normalized, alarm is not Alarm.none
+            )
         cusum = CusumStep(
             settling_since,
             cusum_config.k,
@@ -485,6 +505,7 @@ def twin_step(request: StepRequest) -> StepResponse:
             alarm_config.h,
             alarm_config.release,
             observation_sigmas,
+            hypothesis,
         )
     try:
         store.commit(
@@ -529,9 +550,13 @@ def twin_step(request: StepRequest) -> StepResponse:
                 "alarm_to": str(alarm),
                 "score": None if scores is None else scores.score,
                 "h": alarm_config.h,
+                # The hypothesis of 4.4 rides on the transition line rather
+                # than on one of its own: what a log reader wants to know
+                # about an alarm is what it was blamed on.
+                "fault_hypothesis": None if hypothesis is None else str(hypothesis),
             },
         )
-    return _respond(sample, new, sigmas, scores, alarm)
+    return _respond(sample, new, sigmas, scores, alarm, hypothesis)
 
 
 class Confidence95(BaseModel):

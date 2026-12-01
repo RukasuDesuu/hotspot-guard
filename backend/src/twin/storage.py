@@ -35,6 +35,7 @@ import pyarrow.parquet as pq
 
 from twin.alarm import Alarm, AlarmConfig
 from twin.detect import CusumState
+from twin.diagnose import FaultHypothesis, ResidualWindow
 from twin.identify import THERMAL_PARAMETER_NAMES, qualify
 from twin.model import NOMINAL, TwinParams
 from twin.uncertainty import Sigmas, checked_covariance
@@ -264,6 +265,7 @@ CREATE TABLE IF NOT EXISTS step_cusum (
     k REAL,
     alarm TEXT, alarm_h REAL, alarm_release REAL,
     sigma_oil REAL, sigma_hs REAL,
+    hypothesis TEXT,
     PRIMARY KEY (session_id, t)
 );
 """
@@ -346,6 +348,11 @@ class CusumStep:
     alarm_h: float | None = None
     alarm_release: float | None = None
     observation_sigmas: Sigmas | None = None
+    # The hypothesis of 4.4 as it was reported at this step. Unlike the alarm
+    # it carries no threshold of its own: the decision tree's constants are
+    # calibrated together and not configurable (see twin.diagnose), so a
+    # replay can only ever be asked to repeat what it answered.
+    hypothesis: FaultHypothesis | None = None
 
     def scores_for(self, k: float, observation_sigmas: Sigmas) -> CusumState | None:
         """The scores, but only under the `k` and the sensor sigmas that produced them.
@@ -434,12 +441,16 @@ class TwinStore:
             # written before them keeps NULL, which no configuration matches, so
             # the evidence is re-earned instead of being read under a `z` that
             # may have meant something else.
+            # API 0.14 adds the hypothesis of 4.4 next to the alarm that
+            # carries it. Rows written before it keep NULL, which is what a
+            # step with no hypothesis reports anyway.
             for column in (
                 "alarm TEXT",
                 "alarm_h REAL",
                 "alarm_release REAL",
                 "sigma_oil REAL",
                 "sigma_hs REAL",
+                "hypothesis TEXT",
             ):
                 if column.split()[0] not in cusum_columns:
                     self._conn.execute(f"ALTER TABLE step_cusum ADD COLUMN {column}")
@@ -528,7 +539,8 @@ class TwinStore:
         with self._lock:
             row = self._conn.execute(
                 "SELECT first_t, k, oil_pos, oil_neg, hs_pos, hs_neg,"
-                " alarm, alarm_h, alarm_release, sigma_oil, sigma_hs FROM step_cusum"
+                " alarm, alarm_h, alarm_release, sigma_oil, sigma_hs, hypothesis"
+                " FROM step_cusum"
                 " WHERE session_id = ? AND t = ? AND revision = ?",
                 (session_id, t, revision),
             ).fetchone()
@@ -543,6 +555,7 @@ class TwinStore:
             row[7],
             row[8],
             sigmas,
+            None if row[11] is None else FaultHypothesis(row[11]),
         )
 
     def reported_alarm(self, session_id: str, t: float) -> Alarm | None:
@@ -577,6 +590,61 @@ class TwinStore:
                 (session_id, first_t, session_id, revision, max_gap_s),
             ).fetchone()
         return None if t is None else float(t)
+
+    def evidence_origin(
+        self, session_id: str, revision: int, k: float, after_t: float, until_t: float
+    ) -> float | None:
+        """The last step in the range that carried no comparable CUSUM evidence.
+
+        The diagnosis of 4.4 reads the residuals of the current alarm episode,
+        which begins right after the last step whose accumulators were all at
+        zero — the detector had nothing then, so nothing before it is part of
+        this episode. A step that scored nothing at all (NULL: trial, settling
+        grace, missing band) and a step scored under another `k` count the
+        same way: neither is evidence this episode can be continued from.
+        """
+        with self._lock:
+            (t,) = self._conn.execute(
+                "SELECT max(t) FROM step_cusum"
+                " WHERE session_id = ? AND revision = ? AND t > ? AND t <= ?"
+                " AND (k IS NULL OR k <> ? OR oil_pos IS NULL"
+                " OR (oil_pos <= 0.0 AND oil_neg <= 0.0 AND hs_pos <= 0.0 AND hs_neg <= 0.0))",
+                (session_id, revision, after_t, until_t, k),
+            ).fetchone()
+        return None if t is None else float(t)
+
+    def residual_window(
+        self, session_id: str, revision: int, after_t: float, until_t: float
+    ) -> ResidualWindow:
+        """Sums of the normalized residuals of the committed steps in (after_t, until_t].
+
+        Sums and a count rather than the rows: a day-long window is 1,440
+        samples and the classifier only reads their mean, so SQLite adds them
+        up and nothing crosses into Python per sample. Residuals are recomputed
+        from the stored measurement and prediction instead of being stored a
+        second time, and the join on `step_sigmas` is what restricts the window
+        to the steps that have a band — a step with no sigma has no normalized
+        residual, so it is absent, not zero.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT count(*),"
+                " coalesce(sum((s.theta_oil_meas - s.theta_oil) / g.oil_k), 0.0),"
+                " coalesce(sum((s.theta_hs_meas - s.theta_oil - s.delta_theta_hs) / g.hs_k), 0.0)"
+                " FROM steps s JOIN step_sigmas g ON g.session_id = s.session_id AND g.t = s.t"
+                " WHERE s.session_id = ? AND g.revision = ? AND s.t > ? AND s.t <= ?",
+                (session_id, revision, after_t, until_t),
+            ).fetchone()
+        return ResidualWindow(int(row[0]), float(row[1]), float(row[2]))
+
+    def peak_load(self, session_id: str, after_t: float, until_t: float) -> float | None:
+        """The largest K the plant reported in (after_t, until_t], or None if empty."""
+        with self._lock:
+            (peak,) = self._conn.execute(
+                "SELECT max(I_load) FROM steps WHERE session_id = ? AND t > ? AND t <= ?",
+                (session_id, after_t, until_t),
+            ).fetchone()
+        return None if peak is None else float(peak)
 
     def commit(
         self,
@@ -657,8 +725,8 @@ class TwinStore:
                 self._conn.execute(
                     "INSERT INTO step_cusum"
                     " (session_id, t, revision, first_t, oil_pos, oil_neg, hs_pos, hs_neg, k,"
-                    " alarm, alarm_h, alarm_release, sigma_oil, sigma_hs)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " alarm, alarm_h, alarm_release, sigma_oil, sigma_hs, hypothesis)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         session_id,
                         state.t,
@@ -674,6 +742,7 @@ class TwinStore:
                             if cusum.observation_sigmas is None
                             else cusum.observation_sigmas
                         ),
+                        None if cusum.hypothesis is None else str(cusum.hypothesis),
                     ),
                 )
 

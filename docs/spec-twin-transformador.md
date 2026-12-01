@@ -158,6 +158,16 @@ amostras da mesma sessão em voo ao mesmo tempo podem ser registradas fora de
 ordem. Cada registro traz `session_id` e o `t` simulado, e é por esse `t`, por
 sessão, que um consumidor ordena as transições — não pela ordem de chegada.
 
+A API 0.14.0 preenche `fault_hypothesis` em `POST /twin/step`. O valor é um
+dos quatro do enum ou `null`, e descreve o passo da resposta. Só passos que o
+detector pontuou recebem hipótese; os demais vêm `null`, como os escores. A
+classificação lê duas janelas do resíduo normalizado da própria sessão e
+revisão — o episódio de alarme corrente (até 3 h, no mínimo 10 min) e as
+últimas 24 h — mais o pico de `I_load` da última hora, e segue a árvore da §8.
+Com `alarm = "none"` a hipótese é sempre `null`. A hipótese é persistida junto
+da amostra, então um replay devolve a que foi reportada. `GET /twin/state` não
+muda.
+
 # 7. Identificação paramétrica
 
 - Ensaio automatizado: patamar em K = 0.3 por 7 τ_o nominais, degrau para
@@ -217,6 +227,26 @@ sessão, que um consumidor ordena as transições — não pela ordem de chegada
   - Rampa positiva no hotspot com carga estável → perda parcial de refrigeração
   - Aumento de σ_r sem bias → folga mecânica / cavitação (menos aplicável a trafo, mais a bomba forçada)
   - Deriva lenta do ganho estático → envelhecimento do óleo
+- Árvore de decisão (WBS 4.4), na ordem em que decide, com os limiares medidos
+  em `docs/validation/diagnosis-4-4.md`:
+  0. `alarm = "none"` → `null`. Um padrão de resíduo abaixo do limiar é ruído
+     com forma.
+  1. pico de `I_load` da última hora ≥ 1,05 → `overload`. Primeiro dos ramos de
+     padrão: acima da carga nominal o twin extrapola um modelo ajustado em
+     K ≤ 1. Note que a F-005 não chega aqui sob parâmetros nominais — planta e
+     twin recebem o mesmo K e integram a mesma EDO, então o resíduo de uma
+     sobrecarga é zero e o CUSUM não a vê; o alarme crítico que a §9 pede para
+     ela precisa de uma regra de limite de carga, que não é do detector.
+  2. um canal com |viés| ≥ 2 σ na janela do episódio e o outro ao menos 3×
+     mais quieto → `sensor_bias`. Nenhuma falha térmica move um canal sem o
+     outro, porque o hotspot é o óleo mais um gradiente.
+  3. |viés| ≥ 0,10 σ na janela de 24 h, com ≥ 720 amostras nela e |viés| ≤ 2 σ
+     na do episódio → `aging`: a mesma deriva já estava no resíduo de ontem, e
+     é pequena.
+  4. caso contrário → `cooling_loss`.
+  O terceiro padrão da lista acima não é um ramo: não tem membro no enum do
+  contrato e descreve bomba de óleo forçado, que a unidade ONAN não tem. Um
+  passo pontuado que não casa com nenhum ramo responde `null`.
 - Estados de alarme (WBS 4.3): `none` (CUSUM < h), `warning` (h ≤ CUSUM < 2h), `critical` (CUSUM ≥ 2h).
 
 # 9. Suíte de testes (falhas injetáveis)
