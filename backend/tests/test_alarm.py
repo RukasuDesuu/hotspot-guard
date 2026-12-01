@@ -1,0 +1,332 @@
+"""Alarm state machine over the CUSUM (tarefa 4.3, spec §8, issue #25)."""
+
+import json
+import logging
+from typing import Any
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+import twin.api
+from twin import model
+from twin.alarm import Alarm, AlarmConfig, alarm_config_from_env, next_alarm
+from twin.detect import CusumConfig, CusumState
+from twin.storage import TwinStore
+
+client = TestClient(twin.api.app)
+
+CONFIG = AlarmConfig(h=12.0)
+
+
+def test_bands_follow_the_spec_thresholds() -> None:
+    # spec §8: none (< h), warning (h <= score < 2h), critical (>= 2h). The
+    # boundaries belong to the higher state, as the inequalities are written.
+    assert next_alarm(Alarm.none, 11.999, CONFIG) is Alarm.none
+    assert next_alarm(Alarm.none, 12.0, CONFIG) is Alarm.warning
+    assert next_alarm(Alarm.none, 23.999, CONFIG) is Alarm.warning
+    assert next_alarm(Alarm.none, 24.0, CONFIG) is Alarm.critical
+
+
+def test_release_band_holds_each_state_below_its_entry_threshold() -> None:
+    # Hysteresis: a state is left only once the score falls a whole release
+    # band below the threshold that entered it.
+    assert next_alarm(Alarm.warning, 11.5, CONFIG) is Alarm.warning
+    assert next_alarm(Alarm.warning, 11.0, CONFIG) is Alarm.warning
+    assert next_alarm(Alarm.warning, 10.999, CONFIG) is Alarm.none
+    assert next_alarm(Alarm.critical, 23.0, CONFIG) is Alarm.critical
+    assert next_alarm(Alarm.critical, 22.999, CONFIG) is Alarm.warning
+    # Falling straight through both bands skips no state machine step: the
+    # score decides, not the distance travelled.
+    assert next_alarm(Alarm.critical, 5.0, CONFIG) is Alarm.none
+
+
+def test_release_band_is_what_stops_the_chattering() -> None:
+    """The DoD of #25: no chattering at the boundary.
+
+    A score oscillating across h by less than the release band is one alarm
+    with hysteresis and one per crossing without it — which is what a panel
+    and a log reader see as a storm of alarms from a single event.
+    """
+    oscillation = [12.0, 11.2, 12.1, 11.3, 12.2, 11.4] * 4
+    without = AlarmConfig(h=12.0, release=0.0)
+    for config, expected in ((CONFIG, 1), (without, len(oscillation) // 2)):
+        state = Alarm.none
+        entries = 0
+        for score in oscillation:
+            nxt = next_alarm(state, score, config)
+            entries += nxt is Alarm.warning and state is not Alarm.warning
+            state = nxt
+        assert entries == expected
+
+
+@pytest.mark.parametrize("previous", list(Alarm))
+def test_a_step_without_evidence_clears_the_alarm(previous: Alarm) -> None:
+    # Trial, settling grace, missing band or an out-of-range accumulator: the
+    # detector scores nothing, so there is nothing to alarm on.
+    assert next_alarm(previous, None, CONFIG) is Alarm.none
+
+
+def test_default_h_is_the_calibrated_threshold() -> None:
+    # Guards the calibration of docs/validation/alarm-4-3.md against a silent
+    # revert to the plan's original 5.0, which is ~247 false alarm episodes per
+    # 30 simulated days against the one spec §12 allows.
+    assert CusumConfig().h == 12.0
+    assert AlarmConfig(h=CusumConfig().h).critical_on == 24.0
+
+
+def test_release_defaults_to_two_quiet_samples_of_decay() -> None:
+    config = AlarmConfig(h=CusumConfig().h)
+    assert config.release == 2 * CusumConfig().k
+    assert (config.warning_off, config.critical_off) == (11.0, 23.0)
+
+
+def test_env_overrides_the_release_band(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TWIN_ALARM_RELEASE", raising=False)
+    assert alarm_config_from_env(12.0) == AlarmConfig(h=12.0, release=1.0)
+    monkeypatch.setenv("TWIN_ALARM_RELEASE", "0")
+    assert alarm_config_from_env(12.0) == AlarmConfig(h=12.0, release=0.0)
+
+
+@pytest.mark.parametrize("bad", ["-1", "nan", "text", "12", "13"])
+def test_env_rejects_an_unusable_release_band(monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
+    # A release at or above h puts the exit threshold at or below zero, where
+    # the alarm can never clear again.
+    monkeypatch.setenv("TWIN_ALARM_RELEASE", bad)
+    with pytest.raises(ValueError, match="TWIN_ALARM_RELEASE"):
+        alarm_config_from_env(12.0)
+
+
+def test_scores_report_the_largest_of_the_four_accumulators() -> None:
+    assert CusumState(1.0, 7.0, 3.0, 2.0).score == 7.0
+    assert CusumState().score == 0.0
+
+
+# --- Through POST /twin/step -------------------------------------------------
+
+SAMPLE: dict[str, Any] = {
+    "t": 60.0,
+    "I_load": 0.8,
+    "theta_amb": 25.0,
+    "theta_oil_meas": 68.4,
+    "theta_hs_meas": 84.2,
+}
+ZERO_COVARIANCE = json.dumps(np.zeros((4, 4)).tolist())
+# The band is sensor noise alone under a zero covariance, so one sample of a
+# 0.6 K bias is z = 2 and advances both positive accumulators by 1.5.
+BIAS_K = 0.6
+PER_SAMPLE = 1.5
+
+
+def _activate_fit(store: TwinStore, **params: float) -> int:
+    """Qualify and activate a fit, defaulting every parameter to nameplate."""
+    trial, _ = store.begin_trial("default", 7, 1000, 100)
+    values: dict[str, float | str] = {
+        "status": "succeeded",
+        "rms_k": 0.3,
+        "condition_jtj": 1e6,
+        "covariance_json": ZERO_COVARIANCE,
+    }
+    for name in ("tau_o_s", "tau_w_s", "dtheta_or_k", "dtheta_hr_k"):
+        values[name] = params.get(name, getattr(model.NOMINAL, name))
+        values[f"ci95_{name}"] = 1.0
+    store.update_trial(trial, **values)
+    return trial
+
+
+def _sample(t: float, *, bias_k: float = 0.0, load: float | None = None) -> dict[str, Any]:
+    """A sample the nominal twin predicts exactly, plus an optional bias."""
+    k_load = SAMPLE["I_load"] if load is None else load
+    oil, gradient = model.steady_state(model.NOMINAL, k_load, 298.15)
+    return {
+        **SAMPLE,
+        "t": t,
+        "I_load": k_load,
+        "theta_oil_meas": float(oil) - 273.15 + bias_k,
+        "theta_hs_meas": float(oil + gradient) - 273.15 + bias_k,
+    }
+
+
+def _post(t: float, *, bias_k: float = 0.0, load: float | None = None) -> dict[str, Any]:
+    response = client.post("/twin/step", json=_sample(t, bias_k=bias_k, load=load))
+    assert response.status_code == 200
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def _settle(store: TwinStore, *, load: float | None = None) -> float:
+    """Post from the first sample until the detector's grace is over; returns that t."""
+    _activate_fit(store)
+    ready_t = float(SAMPLE["t"]) + 5 * model.NOMINAL.tau_o_s
+    for t in range(int(SAMPLE["t"]), int(ready_t), 120):
+        twin.api.twin_step(twin.api.StepRequest(**_sample(t, load=load)))
+    first = _post(ready_t, load=load)
+    assert first["detection_eligible"] and first["alarm"] == "none"
+    return ready_t
+
+
+def test_sustained_bias_walks_none_warning_critical(fresh_twin_store: TwinStore) -> None:
+    ready_t = _settle(fresh_twin_store)
+    h = twin.api.alarm_config.h
+    seen: list[tuple[float, str]] = []
+    for i in range(1, 2 + int(2 * h / PER_SAMPLE)):
+        body = _post(ready_t + 60 * i, bias_k=BIAS_K)
+        seen.append((body["cusum_pos"], body["alarm"]))
+    assert seen[0][0] == pytest.approx(PER_SAMPLE) and seen[0][1] == "none"
+    # The alarm changes exactly where the score crosses h and 2h, and the
+    # accumulator keeps its own value on both sides of the boundary.
+    assert [alarm for _, alarm in seen if alarm == "warning"]
+    for score, alarm in seen:
+        assert alarm == ("critical" if score >= 2 * h else "warning" if score >= h else "none")
+    assert seen[-1][1] == "critical"
+
+
+def test_alarm_transitions_reach_the_structured_log(
+    fresh_twin_store: TwinStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    ready_t = _settle(fresh_twin_store)
+    with caplog.at_level(logging.WARNING, logger="twin.alarm"):
+        for i in range(1, 2 + int(twin.api.alarm_config.h / PER_SAMPLE)):
+            _post(ready_t + 60 * i, bias_k=BIAS_K)
+    records = [r for r in caplog.records if r.message == "alarm_transition"]
+    assert len(records) == 1
+    # The structured context rides on the record's __dict__ (instrumentation's
+    # JsonFormatter reads it the same way), not on typed LogRecord attributes.
+    logged = records[0].__dict__
+    assert (logged["alarm_from"], logged["alarm_to"]) == ("none", "warning")
+    assert logged["score"] >= twin.api.alarm_config.h
+    assert logged["session_id"] == "default"
+
+
+def test_replayed_step_reports_the_alarm_it_recorded(fresh_twin_store: TwinStore) -> None:
+    ready_t = _settle(fresh_twin_store)
+    last_t = ready_t
+    for i in range(1, 11):
+        last_t = ready_t + 60 * i
+        body = _post(last_t, bias_k=BIAS_K)
+    assert body["alarm"] == "warning"
+    # A retry of the same sample must not answer `none` to a client that is
+    # resending because it never saw the first response.
+    assert _post(last_t, bias_k=BIAS_K) == body
+
+
+def test_a_gap_that_discards_the_evidence_clears_the_alarm(
+    fresh_twin_store: TwinStore,
+) -> None:
+    ready_t = _settle(fresh_twin_store)
+    last_t = ready_t
+    for i in range(1, 2 + int(twin.api.alarm_config.h / PER_SAMPLE)):
+        last_t = ready_t + 60 * i
+        assert _post(last_t, bias_k=BIAS_K)["alarm"] in {"none", "warning"}
+    # Three missed readings: the accumulators restart from zero (4.2), so the
+    # warning they justified goes with them instead of latching.
+    after_gap = _post(last_t + 180, bias_k=BIAS_K)
+    assert after_gap["cusum_pos"] == pytest.approx(PER_SAMPLE)
+    assert after_gap["alarm"] == "none"
+
+
+def test_changing_the_threshold_discards_the_persisted_alarm(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready_t = _settle(fresh_twin_store)
+    # Ten biased samples: the score reaches 15.0, which is `warning` at h = 12.
+    last_t = ready_t + 600
+    for i in range(1, 11):
+        body = _post(ready_t + 60 * i, bias_k=BIAS_K)
+    assert body["cusum_pos"] == pytest.approx(10 * PER_SAMPLE) and body["alarm"] == "warning"
+    # The next scores, 16.5 and 18.0, land inside the release band of h = 19:
+    # they would hold a `warning` the state machine still believed in, and do
+    # not enter one. Reading them as `none` is what says the recorded state was
+    # discarded, because the hysteresis it carried was measured against h = 12.
+    config = AlarmConfig(h=19.0, release=3.0)
+    monkeypatch.setattr(twin.api, "alarm_config", config)
+    for i in (1, 2):
+        body = _post(last_t + 60 * i, bias_k=BIAS_K)
+        assert config.warning_off < body["cusum_pos"] < config.warning_on
+        assert body["alarm"] == "none"
+    # The evidence itself survived the change, so the next crossing still works.
+    assert _post(last_t + 180, bias_k=BIAS_K)["alarm"] == "warning"
+
+
+def test_activation_step_is_not_an_alarm(fresh_twin_store: TwinStore) -> None:
+    """Issue #90: the thermal step of an activation must not alarm.
+
+    Activation swaps the parameters and preserves the instantaneous thermal
+    state, so the residual takes a step of up to 5.5 K in oil and 7.8 K in the
+    hotspot at K = 1.0 with every parameter at the +10 % edge of what the
+    qualification accepts. With the detector's defaults that bias is a critical
+    alarm in a handful of samples; what prevents it is the settling grace of
+    4.2, measured here from the far side.
+    """
+    load = 1.0
+    ready_t = _settle(fresh_twin_store, load=load)
+    # The integer ratio is the inclusive edge `qualify` accepts; 1.1 * x is the
+    # first float above it for tau_o_s and would be rejected.
+    edge = {
+        name: getattr(model.NOMINAL, name) * 11 / 10
+        for name in ("tau_o_s", "dtheta_or_k", "dtheta_hr_k")
+    }
+    _activate_fit(fresh_twin_store, **edge)
+    activated = twin.api.store.load_model("default")
+    assert activated.status == "qualified"
+    assert activated.params.dtheta_or_k == pytest.approx(60.5)
+
+    # The plant keeps reporting the old model's steady state while the twin
+    # relaxes from the preserved thermal state to the new one: the residual is
+    # not a step at the activation itself, it grows over the oil time constant
+    # until it is the whole distance between the two steady states.
+    settling_s = 5 * max(activated.params.tau_o_s, activated.params.tau_w_s)
+    worst_oil = worst_hs = 0.0
+    for t in range(int(ready_t + 60), int(ready_t + 60 + settling_s), 600):
+        body = _post(float(t), load=load)
+        worst_oil = max(worst_oil, abs(body["residual_oil"]))
+        worst_hs = max(worst_hs, abs(body["residual_hs"]))
+        assert not body["detection_eligible"]
+        assert (body["alarm"], body["cusum_pos"], body["cusum_neg"]) == ("none", 0.0, 0.0)
+    # Issue #90's measurement, reproduced: the bias the grace covered would
+    # have been a critical alarm within a handful of samples at sigma = 0.3 K.
+    assert worst_oil > 5.0 and worst_hs > 7.0
+
+
+def test_false_alarm_rate_at_the_calibrated_threshold() -> None:
+    """spec §12 / N-001: fewer than one false alarm per simulated month.
+
+    The input of the detector was measured on the real plant and is N(0,1) and
+    independent (`docs/validation/cusum-4-2.md`), which is the hypothesis
+    Page's ARL is defined under, so the rate can be measured on synthetic z
+    instead of 30 simulated days of plant per threshold. 200 streams of 20,000
+    samples at 60 s is 2,777 simulated days — enough to bound a rate stated per
+    30 days, not enough to resolve its third digit. Vectorized across the
+    streams it runs in under a second, so it needs no `slow` marker.
+
+    This is the measurement that chose h = 12 over the plan's 5.0
+    (`docs/validation/alarm-4-3.md`); it fails if either moves back.
+    """
+    config = CusumConfig()
+    rng = np.random.default_rng(11)
+    streams, length = 200, 20_000
+    z = rng.standard_normal((2, streams, length))
+    scores = np.zeros((4, streams))
+    episodes = np.zeros(streams, dtype=np.int64)
+    above = np.zeros(streams, dtype=bool)
+    for i in range(length):
+        scores[0] = np.maximum(0.0, scores[0] + z[0, :, i] - config.k)
+        scores[1] = np.maximum(0.0, scores[1] - z[0, :, i] - config.k)
+        scores[2] = np.maximum(0.0, scores[2] + z[1, :, i] - config.k)
+        scores[3] = np.maximum(0.0, scores[3] - z[1, :, i] - config.k)
+        now = scores.max(axis=0) >= config.h
+        # An episode is an upcrossing, which is what the state machine reports
+        # as one alarm; counting samples above h would count one event many
+        # times over.
+        episodes += now & ~above
+        above = now
+    samples_per_30d = 30 * 24 * 60
+    per_30d = episodes.sum() / (streams * length) * samples_per_30d
+    assert per_30d < 1.0
+    # And not zero: a measurement that never crosses h would pass the line
+    # above while measuring nothing. The expectation over 2,777 simulated days
+    # at 0.27 per 30 days is ~25 episodes.
+    assert episodes.sum() > 0
+    # The plan's original h = 5.0 is what this threshold replaced: ~247 per
+    # 30 days on the same streams. Guards the direction of the calibration.
+    assert CusumConfig(h=5.0).h < config.h

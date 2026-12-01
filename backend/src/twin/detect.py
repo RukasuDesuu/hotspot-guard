@@ -8,7 +8,13 @@ from dataclasses import dataclass
 @dataclass(frozen=True, slots=True)
 class CusumConfig:
     k: float = 0.5
-    h: float = 5.0  # The alarm state machine in #25 will consume this threshold.
+    # The alarm state machine of 4.3 enters `warning` at h and `critical` at 2h
+    # (spec §8). 5.0 — the plan's default — produces ~247 false alarm episodes
+    # per 30 simulated days on a healthy plant against the one spec §12 allows;
+    # 12.0 is the calibrated value (0.27 per 30 days) and still detects F-001
+    # inside the Gate 4 -> 5 window when the fault lands on a load ramp.
+    # Measurements and the full trade-off curve: docs/validation/alarm-4-3.md.
+    h: float = 12.0
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.k) or self.k < 0.0:
@@ -43,6 +49,11 @@ class CusumState:
     @property
     def negative(self) -> float:
         return max(self.oil_neg, self.hs_neg)
+
+    @property
+    def score(self) -> float:
+        """What the alarm state machine compares against h: the largest accumulator."""
+        return max(self.positive, self.negative)
 
     @property
     def is_finite(self) -> bool:

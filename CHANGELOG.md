@@ -11,6 +11,22 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **API 0.13.0 — alarme none/warning/critical (#25).** `/twin/step` passa a
+  popular `alarm` a partir do maior dos quatro acumuladores, nas faixas da
+  spec §8 (`none` < `h` ≤ `warning` < `2h` ≤ `critical`). A máquina de estados
+  tem histerese: cada estado só é deixado quando o escore cai
+  `TWIN_ALARM_RELEASE` (padrão `1.0`, isto é `2k`) abaixo do limiar que o
+  ativou. Um passo sem evidência — ensaio, carência, banda ausente, acumulador
+  fora de faixa — volta a `none`. O estado e os limiares que o produziram são
+  gravados junto da amostra, então replays devolvem o alarme original e trocar
+  `h` descarta o estado persistido sem apagar a evidência. Cada transição é
+  registrada no log estruturado como `alarm_transition`.
+- **Limiar `h` calibrado: `12.0` (era `5.0`, #93).** O padrão do plano produz
+  ~247 episódios de falso alarme por 30 dias simulados na planta sadia, contra
+  o máximo de 1 da spec §12; `h = 12` dá 0,27 e mantém a F-001 dentro da
+  janela do Gate 4 → 5 quando a falha cai numa rampa de carga. A decimação de
+  amostras foi medida e descartada. Protocolos, tabelas e limitações em
+  `docs/validation/alarm-4-3.md`.
 - **API 0.12.0 — CUSUM bilateral de Page (#24).** `/twin/step` expõe os
   escores por sentido após normalizar o resíduo de cada canal pelo σ local.
   Os escores, a prontidão e o `k` são gravados junto com a amostra.

@@ -1,0 +1,107 @@
+"""Alarm state machine over the CUSUM scores (WBS 4.3, spec §8).
+
+The detector of 4.2 produces evidence; this module turns it into the three
+states the panel and the test suite read. Entry thresholds are the spec's:
+`warning` at h, `critical` at 2h, on the larger of the four accumulators.
+
+Two things are not in the spec and are measured, not chosen —
+`docs/validation/alarm-4-3.md` keeps the data:
+
+* **h.** The locked default of 5.0 produces ~247 false alarm episodes per
+  30 simulated days on a healthy plant, because the four accumulators at 60 s
+  give Page's ARL₀ ~176 samples at k = 0.5. Spec §12 asks for fewer than one
+  per simulated month, which is h = 12 (0.27 per 30 days). The default moved
+  there; `TWIN_CUSUM_H` still overrides it.
+* **The release threshold.** Without it the state machine re-enters `warning`
+  on every sample that crosses h back and forth. The accumulator decays by k
+  per quiet sample, so a deadband of 2k = 1.0 asks for two quiet samples
+  before the alarm clears — the cheapest band that cannot be undone by one
+  sample of noise.
+"""
+
+import math
+import os
+from dataclasses import dataclass
+from enum import StrEnum
+
+# Deadband below each entry threshold, in units of the normalized residual.
+# 2k at the locked k = 0.5: two quiet samples of decay (see module docstring).
+DEFAULT_RELEASE = 1.0
+
+
+class Alarm(StrEnum):
+    """Alarm state (spec §8): `none` < h ≤ `warning` < 2h ≤ `critical`."""
+
+    none = "none"
+    warning = "warning"
+    critical = "critical"
+
+
+@dataclass(frozen=True, slots=True)
+class AlarmConfig:
+    """Thresholds of the state machine. `h` is the detector's, so they cannot drift apart."""
+
+    h: float
+    release: float = DEFAULT_RELEASE
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.h) or self.h <= 0.0:
+            raise ValueError("TWIN_CUSUM_H must be finite and > 0")
+        if not math.isfinite(self.release) or self.release < 0.0:
+            raise ValueError("TWIN_ALARM_RELEASE must be finite and >= 0")
+        # A release of h or more puts the exit threshold at or below zero, where
+        # no score can ever fall: the alarm would latch for the rest of the
+        # session and stop reporting anything about the plant.
+        if self.release >= self.h:
+            raise ValueError("TWIN_ALARM_RELEASE must be < TWIN_CUSUM_H")
+
+    @property
+    def warning_on(self) -> float:
+        return self.h
+
+    @property
+    def critical_on(self) -> float:
+        return 2.0 * self.h
+
+    @property
+    def warning_off(self) -> float:
+        return self.h - self.release
+
+    @property
+    def critical_off(self) -> float:
+        return 2.0 * self.h - self.release
+
+
+def alarm_config_from_env(h: float) -> AlarmConfig:
+    """Read the release threshold from the environment; `h` comes from the detector."""
+    name = "TWIN_ALARM_RELEASE"
+    raw = os.getenv(name)
+    if raw is None:
+        return AlarmConfig(h=h)
+    try:
+        release = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+    return AlarmConfig(h=h, release=release)
+
+
+def next_alarm(previous: Alarm, score: float | None, config: AlarmConfig) -> Alarm:
+    """The state after one step, given the larger accumulator.
+
+    `score` is None for a step the detector did not score — trial, settling
+    grace, missing band, or an accumulator out of range. Those carry no
+    evidence, so the alarm clears rather than freezing at its last value: a
+    `warning` held through 12 h of settling grace would be read as a live
+    fault by whoever is looking at the panel.
+    """
+    if score is None:
+        return Alarm.none
+    if score >= config.critical_on:
+        return Alarm.critical
+    if previous is Alarm.critical and score >= config.critical_off:
+        return Alarm.critical
+    if score >= config.warning_on:
+        return Alarm.warning
+    if previous is not Alarm.none and score >= config.warning_off:
+        return Alarm.warning
+    return Alarm.none

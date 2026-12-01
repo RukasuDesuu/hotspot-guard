@@ -33,6 +33,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from twin.alarm import Alarm, AlarmConfig
 from twin.detect import CusumState
 from twin.identify import THERMAL_PARAMETER_NAMES, qualify
 from twin.model import NOMINAL, TwinParams
@@ -261,6 +262,7 @@ CREATE TABLE IF NOT EXISTS step_cusum (
     first_t REAL NOT NULL,
     oil_pos REAL, oil_neg REAL, hs_pos REAL, hs_neg REAL,
     k REAL,
+    alarm TEXT, alarm_h REAL, alarm_release REAL,
     PRIMARY KEY (session_id, t)
 );
 """
@@ -339,9 +341,25 @@ class CusumStep:
     settling_since: float
     k: float | None
     scores: CusumState | None
+    alarm: Alarm | None = None
+    alarm_h: float | None = None
+    alarm_release: float | None = None
 
     def scores_for(self, k: float) -> CusumState | None:
         return self.scores if self.k == k else None
+
+    def alarm_for(self, config: AlarmConfig) -> Alarm | None:
+        """The persisted alarm, but only under the thresholds that produced it.
+
+        An alarm recorded against another h or release says nothing about the
+        current ones — the hysteresis it carries was measured against a band
+        that no longer exists — so the state machine restarts from `none`
+        instead. The accumulators survive that restart, so a score still above
+        h re-enters the alarm on the very next step.
+        """
+        if self.alarm_h != config.h or self.alarm_release != config.release:
+            return None
+        return self.alarm
 
 
 class TrialConflict(Exception):
@@ -397,6 +415,12 @@ class TwinStore:
             cusum_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(step_cusum)")}
             if "k" not in cusum_columns:
                 self._conn.execute("ALTER TABLE step_cusum ADD COLUMN k REAL")
+            # API 0.13: the alarm state of 4.3, with the thresholds that produced
+            # it. Rows written before it keep NULL and are read as "no alarm
+            # state recorded", which restarts the state machine from `none`.
+            for column in ("alarm TEXT", "alarm_h REAL", "alarm_release REAL"):
+                if column.split()[0] not in cusum_columns:
+                    self._conn.execute(f"ALTER TABLE step_cusum ADD COLUMN {column}")
             columns = {row[1]: row for row in self._conn.execute("PRAGMA table_info(steps)")}
             if "I_load_before" not in columns:
                 self._conn.execute("ALTER TABLE steps ADD COLUMN I_load_before REAL")
@@ -481,13 +505,21 @@ class TwinStore:
     def load_cusum(self, session_id: str, t: float, revision: int) -> CusumStep | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT first_t, k, oil_pos, oil_neg, hs_pos, hs_neg FROM step_cusum"
+                "SELECT first_t, k, oil_pos, oil_neg, hs_pos, hs_neg,"
+                " alarm, alarm_h, alarm_release FROM step_cusum"
                 " WHERE session_id = ? AND t = ? AND revision = ?",
                 (session_id, t, revision),
             ).fetchone()
         if row is None:
             return None
-        return CusumStep(row[0], row[1], None if row[2] is None else CusumState(*row[2:]))
+        return CusumStep(
+            row[0],
+            row[1],
+            None if row[2] is None else CusumState(*row[2:6]),
+            None if row[6] is None else Alarm(row[6]),
+            row[7],
+            row[8],
+        )
 
     def legacy_cusum_origin(
         self, session_id: str, revision: int, max_gap_s: float, first_t: float | None
@@ -583,8 +615,9 @@ class TwinStore:
                 values = (None,) * 4 if cusum.scores is None else astuple(cusum.scores)
                 self._conn.execute(
                     "INSERT INTO step_cusum"
-                    " (session_id, t, revision, first_t, oil_pos, oil_neg, hs_pos, hs_neg, k)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " (session_id, t, revision, first_t, oil_pos, oil_neg, hs_pos, hs_neg, k,"
+                    " alarm, alarm_h, alarm_release)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         session_id,
                         state.t,
@@ -592,6 +625,9 @@ class TwinStore:
                         cusum.settling_since,
                         *values,
                         cusum.k,
+                        None if cusum.alarm is None else str(cusum.alarm),
+                        cusum.alarm_h,
+                        cusum.alarm_release,
                     ),
                 )
 

@@ -148,12 +148,29 @@ Uma sessão nova ou uma identificação iniciada fica `unidentified`: falha ou
 interrupção do ensaio não significa reprovação dos parâmetros.
 
 A medição do transitório após ativar um novo modelo chegou a 5,5 K no óleo
-e 7,8 K no ponto quente. [Issue #90](https://github.com/RukasuDesuu/hotspot-guard/issues/90)
+e 7,8 K no ponto quente ([issue #90](https://github.com/RukasuDesuu/hotspot-guard/issues/90)).
+Esse transitório **não** é lido como falha: a carência de `5 × max(τ_o, τ_w)`
+descrita abaixo recomeça a cada ativação, então nenhuma amostra é pontuada
+enquanto o estado térmico preservado acomoda ao modelo novo. O teste
+`test_activation_step_is_not_an_alarm` cobre a ativação na borda dos ±10 %
+com K = 1,0.
 
 O CUSUM bilateral acumula os resíduos do óleo e do hotspot, cada um dividido
 pelo σ do seu canal. Configure `TWIN_CUSUM_K` (padrão `0.5`) e `TWIN_CUSUM_H`
-(padrão `5.0`) antes de iniciar o backend. A tarefa #25 aplica o limiar `h`
-à decisão de alarme.
+(padrão `12.0`) antes de iniciar o backend.
+
+**Alarme (API 0.13.0, #25):** `alarm` em `/twin/step` segue a spec §8 sobre o
+maior dos quatro acumuladores: `none` abaixo de `h`, `warning` em `[h, 2h)` e
+`critical` a partir de `2h`. Cada estado só é deixado quando o escore cai uma
+banda de liberação abaixo do limiar que o ativou (`TWIN_ALARM_RELEASE`, padrão
+`1.0` = 2k, isto é duas amostras quietas de decaimento), o que evita oscilação
+na fronteira. Um passo que o detector não pontuou — ensaio, carência, banda
+ausente — volta a `none`, e cada transição vai para o log estruturado como
+`alarm_transition`. O padrão `h = 12,0` substitui o `5,0` do plano e saiu de
+medição: 0,27 episódios de falso alarme por 30 dias simulados contra 247,22,
+com a F-001 ainda detectada dentro da janela do Gate 4 → 5 quando a falha cai
+numa rampa de carga. Os números estão em
+[`docs/validation/alarm-4-3.md`](docs/validation/alarm-4-3.md).
 
 `detection_eligible` em `/twin/step` e `/twin/state` indica que a revisão
 qualificada tem os dois σ e uma amostra gravada após a carência de
