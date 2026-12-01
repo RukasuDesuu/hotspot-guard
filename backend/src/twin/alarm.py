@@ -16,7 +16,10 @@ Two things are not in the spec and are measured, not chosen —
   on every sample that crosses h back and forth. The accumulator decays by k
   per quiet sample, so a deadband of 2k = 1.0 asks for two quiet samples
   before the alarm clears — the cheapest band that cannot be undone by one
-  sample of noise.
+  sample of noise. The band has to stay below h, so for the small thresholds a
+  test or an operator may set (`TWIN_CUSUM_H` under 2.0) the default is half of
+  h instead: a default that refuses an h the detector accepts would turn an
+  unusual-but-valid configuration into a crash at import.
 """
 
 import math
@@ -72,12 +75,20 @@ class AlarmConfig:
         return 2.0 * self.h - self.release
 
 
+def default_release(h: float) -> float:
+    """The implicit band for a given `h`: 2k, or half of h where that is too wide."""
+    return min(DEFAULT_RELEASE, h / 2.0)
+
+
 def alarm_config_from_env(h: float) -> AlarmConfig:
     """Read the release threshold from the environment; `h` comes from the detector."""
     name = "TWIN_ALARM_RELEASE"
     raw = os.getenv(name)
     if raw is None:
-        return AlarmConfig(h=h)
+        # Only the implicit band bends to h. A band given explicitly is still
+        # validated against it, so a wrong value is reported, not silently
+        # shrunk to something the operator did not ask for.
+        return AlarmConfig(h=h, release=default_release(h))
     try:
         release = float(raw)
     except ValueError as exc:

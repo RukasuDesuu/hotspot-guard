@@ -372,12 +372,16 @@ def _replay_step(session: str, sample: Sample, logged: tuple[Sample, TwinState])
         if session_model.detection_eligible
         else None
     )
-    return _respond(
-        *logged,
-        store.load_sigmas(session, sample.t),
-        None if saved is None else saved.scores_for(cusum_config.k),
-        Alarm.none if saved is None else saved.alarm_for(alarm_config) or Alarm.none,
-    )
+    scores = None if saved is None else saved.scores_for(cusum_config.k)
+    # The alarm follows the evidence it was derived from, exactly as the scores
+    # and `detection_eligible` do: a replay under another `k` or another
+    # threshold reports no alarm rather than a state the current configuration
+    # cannot justify. Answering `warning` next to `cusum_pos = 0.0` and
+    # `detection_eligible = false` would be a response contradicting itself.
+    alarm = Alarm.none
+    if saved is not None and scores is not None:
+        alarm = saved.alarm_for(alarm_config) or Alarm.none
+    return _respond(*logged, store.load_sigmas(session, sample.t), scores, alarm)
 
 
 @app.post("/twin/step", response_model=StepResponse)
@@ -402,30 +406,40 @@ def twin_step(request: StepRequest) -> StepResponse:
                 # Restarting from equilibrium here would silently discard consumed life.
                 raise RuntimeError(f"session {session!r} has a state at t={prev_t} but no step")
         settling_since, previous_scores = None, None
-        previous_alarm = Alarm.none
+        # `previous_alarm` is what the state machine carries over; `reported_alarm`
+        # is what the previous step actually answered. They differ wherever the
+        # evidence is dropped, and the log needs the second one: comparing
+        # against the carried-over state would leave an alarm cleared by a gap
+        # or by a changed threshold unrecorded, and the history would read as
+        # two openings in a row.
+        previous_alarm = reported_alarm = Alarm.none
         if session_model.detection_eligible:
             revision = session_model.revision
             gap_s = 0.0 if prev_t is None else sample.t - prev_t
+            saved = None if prev_t is None else store.load_cusum(session, prev_t, revision)
+            if saved is not None and saved.alarm is not None:
+                reported_alarm = saved.alarm
             if prev_t is None or gap_s > CUSUM_SETTLING_GAP_S:
                 settling_since = sample.t
-            else:
-                saved = store.load_cusum(session, prev_t, revision)
-                if saved is not None and saved.k is not None:
-                    settling_since = saved.settling_since
-                    if gap_s <= CUSUM_RESET_GAP_S:
-                        previous_scores = saved.scores_for(cusum_config.k)
-                        # The alarm's hysteresis rides on the evidence it was
-                        # built from: a gap that discards the accumulators
-                        # discards the state they justified.
+            elif saved is not None and saved.k is not None:
+                settling_since = saved.settling_since
+                if gap_s <= CUSUM_RESET_GAP_S:
+                    previous_scores = saved.scores_for(cusum_config.k)
+                    # Hysteresis rides on the evidence that justified it. When
+                    # the accumulators are discarded — by the gap, or by a `k`
+                    # the stored scores were not computed under — the state they
+                    # justified goes with them, or the next step would report a
+                    # `warning` that no score of its own supports.
+                    if previous_scores is not None:
                         previous_alarm = saved.alarm_for(alarm_config) or Alarm.none
-                else:
-                    legacy_origin = store.legacy_cusum_origin(
-                        session,
-                        revision,
-                        CUSUM_SETTLING_GAP_S,
-                        None if saved is None else saved.settling_since,
-                    )
-                    settling_since = sample.t if legacy_origin is None else legacy_origin
+            else:
+                legacy_origin = store.legacy_cusum_origin(
+                    session,
+                    revision,
+                    CUSUM_SETTLING_GAP_S,
+                    None if saved is None else saved.settling_since,
+                )
+                settling_since = sample.t if legacy_origin is None else legacy_origin
 
     new = _advance(prev, sample, session_model.params)
     band = _advance_uncertainty(session, session_model, prev, sample)
@@ -475,7 +489,7 @@ def twin_step(request: StepRequest) -> StepResponse:
             detail=f"session {session!r} moved or was locked while t={request.t}"
             " was integrated; retry",
         ) from None
-    if alarm is not previous_alarm:
+    if alarm is not reported_alarm:
         # After the commit, not before it: a transition rolled back by StaleState
         # never happened, and a log line claiming it did would be read as the
         # start of a fault that the stored history does not contain.
@@ -485,7 +499,7 @@ def twin_step(request: StepRequest) -> StepResponse:
                 "session_id": session,
                 "t": sample.t,
                 "revision": session_model.revision,
-                "alarm_from": str(previous_alarm),
+                "alarm_from": str(reported_alarm),
                 "alarm_to": str(alarm),
                 "score": None if scores is None else scores.score,
                 "h": alarm_config.h,

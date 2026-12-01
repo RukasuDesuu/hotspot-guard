@@ -91,10 +91,13 @@ falso alarme de 1 em 43.200 amostras. Ou seja: às 06 h o Gate 4 → 5 não é u
 calibração, é aritmeticamente impossível. Às 18 h a mesma janela vale 5,72 σ, e o gate passa com
 margem (22 min contra 30, 30 min contra 45).
 
-**Consequência para o Gate 4 → 5 e para a Fase 5:** a injeção da F-001 tem de cair numa rampa de
-carga, e o cenário da spec §9 ("falha injetada em t = 6 h") cai no vale do perfil diário. Ou o
-cenário muda de instante, ou o relógio do gate conta da rampa seguinte. Registrado como item em
-aberto na [#94](https://github.com/RukasuDesuu/hotspot-guard/issues/94); não é decisão da 4.3.
+**Consequência para o Gate 4 → 5 e para a Fase 5:** o atraso varia de 22 a 213 min conforme a
+hora, e o cenário da spec §9 ("falha injetada em t = 6 h") cai num trecho onde ele é de 48/63 min.
+"Cair numa rampa" **não** serve como condição: às 06 h o perfil também sobe (0,5200 → 0,5636 em
+30 min) e o ensaio ainda dá 48/63 min, então a condição verificável tem de falar de quanto a carga
+se move, ou fixar o instante. Definir isso — e se o relógio do gate conta da injeção ou da subida
+seguinte — é item em aberto na [#94](https://github.com/RukasuDesuu/hotspot-guard/issues/94), num
+PR de gate próprio como o `CONTRIBUTING.md` exige. **A 4.3 não altera o critério do gate.**
 
 Para calibrar a expectativa da F-002 (Δθ_or × 1,15), que muda o permanente e por isso não depende
 da hora: 14 / 20 min com `h = 12`, contra os 90 min da spec §9.

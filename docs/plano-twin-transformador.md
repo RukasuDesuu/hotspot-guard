@@ -181,7 +181,7 @@ dessas amostras finitas demonstra cobertura universal de 95%.
 | 4.5   | Endpoint POST `/fault/inject` no ESP32 (local, autenticado)  | 2  | Whitelist de tipos; log de ativação              |
 | 4.6   | Painel: overlay do CUSUM + banda + hipótese ativa            | 3  | Alarme muda cor do card em < 2 s da detecção     |
 
-**Gate 4 → 5:** Injetar F-001 (ventilador queimado) manualmente e observar: alarme `warning` < 30 min sim, `critical` < 45 min sim, hipótese classificada corretamente. A injeção tem de cair numa **rampa** do perfil de carga; ver a decisão da 4.3 abaixo.
+**Gate 4 → 5:** Injetar F-001 (ventilador queimado) manualmente e observar: alarme `warning` < 30 min sim, `critical` < 45 min sim, hipótese classificada corretamente.
 
 ### Decisões da 4.3 (medidas, não escolhidas)
 
@@ -202,13 +202,17 @@ Medições, protocolos e limitações em [`docs/validation/alarm-4-3.md`](valida
   preservado acomoda ao modelo novo. É a segunda das duas saídas da #90 — manter a elegibilidade
   fechada — e não exige resemear o estado, que custaria uma descontinuidade declarada. Coberto por
   `test_activation_step_is_not_an_alarm`, com os quatro parâmetros na borda dos ±10 % e K = 1,0.
-- **A hora da injeção da F-001 decide o Gate 4 → 5.** `τ_o` não muda o regime permanente, só o
-  transitório, então num patamar de carga a F-001 é invisível por construção: injetada às 06 h
-  (o instante que a spec §9 prescreve para a suíte, e um vale do perfil diário), a evidência
-  acumulada nos 30 min seguintes vale 1,57 σ, e nenhum limiar com falso alarme utilizável decide
-  com isso. Numa rampa (18 h) a mesma janela vale 5,72 σ e o gate passa com 22 min para `warning`
-  e 30 min para `critical`. O instante do cenário F-001 da Fase 5 precisa mudar, ou o relógio do
-  gate precisa contar da rampa seguinte: item em aberto na #94, decisão da Fase 5.
+- **A hora da injeção da F-001 muda o atraso por um fator de dez, e isso não é calibrável.**
+  `τ_o` não muda o regime permanente, só o transitório, então a amplitude do resíduo depende de
+  quanto a carga se move depois da falha. Injetada às 06 h — o instante que a spec §9 prescreve
+  para a suíte — a evidência acumulada nos 30 min seguintes vale 1,57 σ, contra 5,72 σ às 18 h; o
+  `warning` sai em 48 min no primeiro caso e em 22 min no segundo, com `h = 12`. A tabela por hora
+  de injeção está em `docs/validation/alarm-4-3.md` §3, e varia de 22 a 213 min.
+  **O critério do Gate 4 → 5 não é alterado aqui**, porque `CONTRIBUTING.md` reserva mudança de
+  gate para um PR próprio, e porque "numa rampa" não é condição verificável: às 06 h o perfil
+  também sobe (0,5200 → 0,5636 em 30 min) e ainda assim o ensaio dá 48/63 min. Definir a condição
+  exata — instante do cenário, ou de onde conta o relógio do gate — é item em aberto na #94, num
+  PR de gate próprio, antes de medir o Gate 4 → 5.
 
 ---
 

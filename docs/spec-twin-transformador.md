@@ -178,8 +178,10 @@ A predição, os resíduos, os σ e a vida seguem os valores gravados no passo.
   quando o ruído da planta for diferente.
 - CUSUM bilateral de Page por canal. Para z = r̃(t), o acumulador positivo
   avança por P ← max(0, P + z − k) e o negativo por N ← max(0, N − z − k).
-  `TWIN_CUSUM_K` (padrão `0.5`, k ≥ 0) e `TWIN_CUSUM_H` (padrão `5.0`, h > 0)
-  aceitam valores finitos e são lidos ao iniciar o backend. O primeiro passo
+  `TWIN_CUSUM_K` (padrão `0.5`, k ≥ 0) e `TWIN_CUSUM_H` (padrão `12.0`, h > 0)
+  aceitam valores finitos e são lidos ao iniciar o backend. O padrão de `h`
+  saiu de medição da taxa de falso alarme na tarefa 4.3, não de escolha de
+  projeto: ver `docs/validation/alarm-4-3.md`. O primeiro passo
   sob um `k` diferente parte de acumuladores zerados.
 - O CUSUM inicia na primeira amostra com os dois σ positivos e finitos
   gravada a partir de `5 × max(τ_o, τ_w)` segundos simulados após a primeira

@@ -10,7 +10,13 @@ from fastapi.testclient import TestClient
 
 import twin.api
 from twin import model
-from twin.alarm import Alarm, AlarmConfig, alarm_config_from_env, next_alarm
+from twin.alarm import (
+    Alarm,
+    AlarmConfig,
+    alarm_config_from_env,
+    default_release,
+    next_alarm,
+)
 from twin.detect import CusumConfig, CusumState
 from twin.storage import TwinStore
 
@@ -79,6 +85,26 @@ def test_release_defaults_to_two_quiet_samples_of_decay() -> None:
     config = AlarmConfig(h=CusumConfig().h)
     assert config.release == 2 * CusumConfig().k
     assert (config.warning_off, config.critical_off) == (11.0, 23.0)
+
+
+@pytest.mark.parametrize(("h", "release"), [(12.0, 1.0), (2.0, 1.0), (1.0, 0.5), (0.5, 0.25)])
+def test_implicit_band_stays_usable_for_every_accepted_h(
+    monkeypatch: pytest.MonkeyPatch, h: float, release: float
+) -> None:
+    # A default of 2k is wider than h itself for h <= 1, and AlarmConfig refuses
+    # that: without this, `TWIN_CUSUM_H=0.5` would make importing the API exit 1
+    # (review of #95).
+    monkeypatch.delenv("TWIN_ALARM_RELEASE", raising=False)
+    assert alarm_config_from_env(h) == AlarmConfig(h=h, release=release)
+    assert default_release(h) == release
+
+
+def test_an_explicit_band_is_still_validated_against_h(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Only the implicit band bends to h: a value the operator typed is reported
+    # as wrong rather than quietly shrunk.
+    monkeypatch.setenv("TWIN_ALARM_RELEASE", "1.0")
+    with pytest.raises(ValueError, match="TWIN_ALARM_RELEASE"):
+        alarm_config_from_env(0.5)
 
 
 def test_env_overrides_the_release_band(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,6 +251,59 @@ def test_a_gap_that_discards_the_evidence_clears_the_alarm(
     assert after_gap["alarm"] == "none"
 
 
+def test_a_gap_closes_the_alarm_in_the_log(
+    fresh_twin_store: TwinStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log has to record the closure the gap caused, not only the openings.
+
+    The gap clears the accumulators, so the state machine carries `none` into
+    the next step. Comparing against that would leave the `warning` the API had
+    been answering unrecorded, and the history would read as two openings in a
+    row with no end in between (review of #95).
+    """
+    ready_t = _settle(fresh_twin_store)
+    with caplog.at_level(logging.WARNING, logger="twin.alarm"):
+        last_t = ready_t
+        for i in range(1, 11):
+            last_t = ready_t + 60 * i
+            _post(last_t, bias_k=BIAS_K)
+        assert _post(last_t + 180, bias_k=BIAS_K)["alarm"] == "none"
+        for i in range(1, 11):
+            _post(last_t + 180 + 60 * i, bias_k=BIAS_K)
+    transitions = [
+        (r.__dict__["alarm_from"], r.__dict__["alarm_to"])
+        for r in caplog.records
+        if r.message == "alarm_transition"
+    ]
+    assert transitions == [("none", "warning"), ("warning", "none"), ("none", "warning")]
+
+
+def test_changing_k_restarts_the_hysteresis_with_the_accumulators(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `warning` must never outlive the evidence that justified it.
+
+    Changing `k` invalidates the persisted accumulators (4.2), so the next step
+    scores from zero. Carrying the alarm across that would report a `warning`
+    whose own score is below `h` and is only held up by hysteresis measured
+    against scores the server just threw away (review of #95).
+    """
+    ready_t = _settle(fresh_twin_store)
+    last_t = ready_t
+    for i in range(1, 11):
+        last_t = ready_t + 60 * i
+        body = _post(last_t, bias_k=BIAS_K)
+    assert body["alarm"] == "warning"
+
+    monkeypatch.setattr(twin.api, "cusum_config", CusumConfig(k=0.25))
+    config = twin.api.alarm_config
+    # One large bias lands the fresh accumulator inside the release band, which
+    # is the only place the discarded hysteresis would still be visible.
+    restarted = _post(last_t + 60, bias_k=(11.75 * 0.3))
+    assert config.warning_off <= restarted["cusum_pos"] < config.warning_on
+    assert restarted["alarm"] == "none"
+
+
 def test_changing_the_threshold_discards_the_persisted_alarm(
     fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -246,6 +325,14 @@ def test_changing_the_threshold_discards_the_persisted_alarm(
         assert body["alarm"] == "none"
     # The evidence itself survived the change, so the next crossing still works.
     assert _post(last_t + 180, bias_k=BIAS_K)["alarm"] == "warning"
+    # And a replay of a step recorded under h = 12 answers what the current
+    # thresholds justify, not the old state: the scores it reports are the
+    # recorded ones, and 16.5 is no alarm at h = 19. A response pairing
+    # `warning` with a score the configuration cannot justify would be the one
+    # place in the API where stale evidence survives a configuration change.
+    replayed = _post(last_t + 60, bias_k=BIAS_K)
+    assert replayed["cusum_pos"] == pytest.approx(11 * PER_SAMPLE)
+    assert replayed["detection_eligible"] and replayed["alarm"] == "none"
 
 
 def test_activation_step_is_not_an_alarm(fresh_twin_store: TwinStore) -> None:
