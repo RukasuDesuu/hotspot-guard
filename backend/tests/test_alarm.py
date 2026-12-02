@@ -367,7 +367,7 @@ def test_replay_keeps_alarm_and_score_consistent_after_the_band_changes(
     assert replayed["detection_eligible"] and replayed["alarm"] == "warning"
 
 
-def test_changing_the_threshold_discards_the_persisted_alarm(
+def test_changing_the_threshold_rederives_the_alarm_from_the_recorded_score(
     fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ready_t = _settle(fresh_twin_store)
@@ -388,14 +388,19 @@ def test_changing_the_threshold_discards_the_persisted_alarm(
         assert body["alarm"] == "none"
     # The evidence itself survived the change, so the next crossing still works.
     assert _post(last_t + 180, bias_k=BIAS_K)["alarm"] == "warning"
-    # And a replay of a step recorded under h = 12 answers what the current
-    # thresholds justify, not the old state: the scores it reports are the
-    # recorded ones, and 16.5 is no alarm at h = 19. A response pairing
-    # `warning` with a score the configuration cannot justify would be the one
-    # place in the API where stale evidence survives a configuration change.
-    replayed = _post(last_t + 60, bias_k=BIAS_K)
-    assert replayed["cusum_pos"] == pytest.approx(11 * PER_SAMPLE)
-    assert replayed["detection_eligible"] and replayed["alarm"] == "none"
+    # A replay answers what the current thresholds justify, not the state that
+    # was stored, and that has to hold for a sample recorded *before* the
+    # change too — the only kind whose stored alarm disagrees. `last_t` was
+    # written as `warning` under h = 12 with a score of 15.0, which is no alarm
+    # at h = 19, and the score itself comes back untouched.
+    for t, score in ((last_t, 10 * PER_SAMPLE), (last_t + 60, 11 * PER_SAMPLE)):
+        replayed = _post(t, bias_k=BIAS_K)
+        assert replayed["cusum_pos"] == pytest.approx(score)
+        assert replayed["detection_eligible"] and replayed["alarm"] == "none"
+    # And under the thresholds that wrote it, the recorded state comes back as
+    # it was: the replay the firmware can actually cause is unaffected.
+    monkeypatch.setattr(twin.api, "alarm_config", alarm_config_from_env(12.0))
+    assert _post(last_t, bias_k=BIAS_K)["alarm"] == "warning"
 
 
 def test_activation_step_is_not_an_alarm(fresh_twin_store: TwinStore) -> None:

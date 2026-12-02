@@ -18,10 +18,14 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `TWIN_ALARM_RELEASE` (padrão `1.0`, isto é `2k`) abaixo do limiar que o
   ativou. Um passo sem evidência — ensaio, carência, banda ausente, acumulador
   fora de faixa — volta a `none`. O estado e os limiares que o produziram são
-  gravados junto da amostra. O alarme segue a mesma regra de disponibilidade dos
-  escores: um replay sob outro `k` ou outro limiar devolve `none` com os escores
-  zerados, em vez de um estado que a configuração atual não sustenta, e o passo
-  seguinte recomeça a histerese sem apagar a evidência acumulada. Cada transição é
+  gravados junto da amostra, e um replay devolve o estado gravado enquanto esses
+  limiares e o `k` continuarem valendo — o único replay que o firmware provoca,
+  porque ele não muda configuração. Sob limiares mudados desde então, o estado
+  gravado não é reutilizável, mas o escore é: o alarme é derivado dele outra
+  vez, sem memória de histerese, e nunca aparece `none` ao lado de um escore
+  acima de `h`. Sob outro `k` não há escore válido, e então o alarme, os escores
+  e a elegibilidade dizem juntos que não há evidência. A evidência acumulada em
+  si não é apagada: o passo seguinte volta a pontuar e recomeça a histerese. Cada transição é
   registrada no log estruturado como `alarm_transition`.
 - **Limiar `h` calibrado: `12.0` (era `5.0`, #93).** O padrão do plano produz
   ~247 episódios de falso alarme por 30 dias simulados na planta sadia, contra
