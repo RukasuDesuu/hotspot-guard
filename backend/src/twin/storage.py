@@ -619,8 +619,16 @@ class TwinStore:
         from the stored measurement and prediction instead of being stored a
         second time, and the join on `step_sigmas` is what restricts the window
         to the steps that have a band — a step with no sigma has no normalized
-        residual, so it is absent, not zero. That is also what keeps the
-        settling grace out of every window: those steps have no band.
+        residual, so it is absent, not zero.
+
+        The join on `step_cusum` restricts it further, to the steps the detector
+        actually scored. A band is recorded from the first step after
+        activation, but the detector only scores once the settling grace is
+        over, so without this the window read the grace too: an F-002 injected
+        at 11 h, inside a 12 h 30 min grace, put its own residual in the day
+        *before* its alarm episode and read `aging` in 20 of 20 seeds (found in
+        review of #96). What the classifier compares is evidence the detector
+        saw, nothing it was told to ignore.
         """
         with self._lock:
             row = self._conn.execute(
@@ -630,7 +638,10 @@ class TwinStore:
                 " coalesce(sum(s.theta_oil_meas - s.theta_oil), 0.0),"
                 " coalesce(sum(s.theta_hs_meas - s.theta_oil - s.delta_theta_hs), 0.0)"
                 " FROM steps s JOIN step_sigmas g ON g.session_id = s.session_id AND g.t = s.t"
-                " WHERE s.session_id = ? AND g.revision = ? AND s.t > ? AND s.t <= ?",
+                " JOIN step_cusum c ON c.session_id = s.session_id AND c.t = s.t"
+                " AND c.revision = g.revision"
+                " WHERE s.session_id = ? AND g.revision = ? AND s.t > ? AND s.t <= ?"
+                " AND c.oil_pos IS NOT NULL",
                 (session_id, revision, after_t, until_t),
             ).fetchone()
         return ResidualWindow(

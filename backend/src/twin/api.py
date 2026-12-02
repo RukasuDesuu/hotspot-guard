@@ -358,6 +358,7 @@ def _diagnose(
     alarmed: bool,
     rise_since: float,
     episode_since: float | None,
+    held: FaultHypothesis | None,
 ) -> FaultHypothesis | None:
     """The hypothesis of 4.4 for the step being answered (spec §8).
 
@@ -384,7 +385,7 @@ def _diagnose(
     )
     committed_peak = store.peak_load(session, bounds.load_after, t)
     peak = sample.I_load if committed_peak is None else max(committed_peak, sample.I_load)
-    return diagnose.classify(rise, prior, peak, alarmed)
+    return diagnose.classify(rise, prior, peak, alarmed, held=held)
 
 
 def _step_conflict(session: str, t: float) -> HTTPException:
@@ -474,6 +475,7 @@ def twin_step(request: StepRequest) -> StepResponse:
             reported_alarm = store.reported_alarm(session, prev_t) or Alarm.none
         previous_rise: float | None = None
         previous_episode: float | None = None
+        previous_hypothesis: FaultHypothesis | None = None
         if session_model.detection_eligible:
             revision = session_model.revision
             gap_s = 0.0 if prev_t is None else sample.t - prev_t
@@ -496,6 +498,7 @@ def twin_step(request: StepRequest) -> StepResponse:
                         # the run of samples they were accumulated over.
                         previous_rise = saved.rise_since
                         previous_episode = saved.episode_since
+                        previous_hypothesis = saved.hypothesis
             else:
                 legacy_origin = store.legacy_cusum_origin(
                     session,
@@ -549,6 +552,9 @@ def twin_step(request: StepRequest) -> StepResponse:
                 alarm is not Alarm.none,
                 rise_since,
                 episode_since,
+                # Only within the episode: the hypothesis of a step that was not
+                # alarmed is None, so an episode that closed carries nothing over.
+                previous_hypothesis,
             )
         cusum = CusumStep(
             settling_since,

@@ -17,12 +17,14 @@ limiares; cada um deles está medido abaixo.
 | `LONG_SPAN_S` | 86.400 s (24 h) | janela anterior ao episódio, um período do perfil de carga |
 | `LOAD_SPAN_S` | 3.600 s (1 h) | janela do pico de carga |
 | `sensor_loud` / `sensor_gap` / `sensor_ratio` | 2,0 / 3,0 / 3,0 | assimetria entre canais |
+| `hold_samples` | 10 | janela de subida curta demais para desfazer a hipótese do episódio |
 | `aging_long_min` / `aging_min_samples` | 0,10 / 720 | deriva que já existia antes do episódio |
 | `rated_load` + `overload_margin` | 1,0 + 0,05 | sobrecarga |
 
 As duas janelas de resíduo **não têm largura fixa**: são ancoradas no que o próprio detector
 registrou, passo a passo, em `step_cusum` (colunas `rise_t` e `episode_t`, levadas adiante a cada
-passo e zeradas pelo mesmo intervalo que descarta os acumuladores):
+passo e zeradas pelo mesmo intervalo que descarta os acumuladores). As duas contam **só os passos
+que o detector pontuou**: a carência tem banda gravada mas não tem escore, e fica de fora.
 
 - **janela de subida** — as amostras desde o último passo em que o score do CUSUM caiu ou esteve
   em zero: a sequência ininterrupta de evidência que está crescendo agora. Lê o viés de sensor.
@@ -37,9 +39,10 @@ A árvore, na ordem em que decide (`backend/src/twin/diagnose.py`):
    acima da carga nominal o twin extrapola um modelo ajustado em K ≤ 1 e os outros três ramos
    estariam lendo o erro dessa extrapolação. A carga é medida, não inferida (vem do `I_load` da
    própria planta).
-2. **na janela de subida, um canal com viés ≥ 2 σ, a diferença entre os canais ≥ 3 erros-padrão
-   (`(alto − quieto)·√(n/2) ≥ 3`) e o canal alto ≥ 3× o quieto, em σ e em kelvin →
-   `sensor_bias`**.
+1a. **janela de subida com menos de 10 passos e uma hipótese já reportada no passo anterior do
+   mesmo episódio → a mesma hipótese**.
+2. **na janela de subida, o canal com maior viés em σ tem ≥ 2 σ, está ≥ 3 erros-padrão acima do
+   outro (`(alto − quieto)·√(n/2) ≥ 3`) e é ≥ 3× o outro em σ e em kelvin → `sensor_bias`**.
 3. **na janela anterior, ≥ 720 amostras e viés ≥ 0,10 σ → `aging`**.
 4. **caso contrário → `cooling_loss`**.
 
@@ -63,7 +66,10 @@ Trajetórias: F-001 com `τ_o × 1,4` injetado às 18 h (rampa — num patamar a
 construção, [`alarm-4-3.md`](alarm-4-3.md) §3), F-002 com `Δθ_or × 1,15` às 06 h, F-003 com
 deriva de +0,02 K/dia por 40 dias, F-004 com +2 K no sensor de hotspot desde o início **e a
 partir das 30 h** numa sessão até então sadia, F-005 com a carga multiplicada por 1,3 às 06 h, e
-N-001 um dia de planta sadia.
+N-001 um dia de planta sadia. Dois cenários fora da spec §9, ambos da revisão do #96: a F-002
+injetada às 11 h **dentro da carência** de 12 h 30 min de um modelo recém-ativado (o detector só
+pontua a partir dela), e um viés de sensor de só **0,7 K** (2,3 σ), perto do piso de
+`sensor_loud`.
 
 ## Acerto medido
 
@@ -71,16 +77,24 @@ N-001 um dia de planta sadia.
 |---|---|---|---|---|
 | F-001 | `τ_o × 1,4` @18 h | 20/20 | **20/20** `cooling_loss` | 35.589/35.589 (100 %) |
 | F-002 | `Δθ_or × 1,15` @6 h | 20/20 | **20/20** `cooling_loss` | 21.201/21.201 (100 %) |
-| F-003 | +0,02 K/dia, 40 dias | 20/20 | **18/20** `aging` (2 × `cooling_loss`) | 844.533/845.107 (99,9 %) |
-| F-004 | +2 K no hotspot @0 | 20/20 | **20/20** `sensor_bias` | 57.590/57.590 (100 %) |
-| F-004 @30 h | +2 K no hotspot @30 h | 20/20 | **19/20** `sensor_bias` (1 × `cooling_loss`) | 21.596/21.597 (100 %) |
+| F-002 @11 h | o mesmo, dentro da carência | 20/20 | **20/20** `cooling_loss` | 42.600/42.600 (100 %) |
+| F-003 | +0,02 K/dia, 40 dias | 20/20 | **18/20** `aging` (2 × `cooling_loss`) | 844.183/845.107 (99,9 %) |
+| F-004 | +2 K no hotspot @0 | 20/20 | **20/20** `sensor_bias` | 28.790/28.790 (100 %) |
+| F-004 @30 h | +2 K no hotspot @30 h | 20/20 | **19/20** `sensor_bias` (1 × `cooling_loss`) | 21.592/21.597 (100 %) |
+| F-004 0,7 K | +0,7 K no hotspot @0 | 20/20 | **14/20** `sensor_bias` (6 × `cooling_loss`) | 56.549/57.487 (98,4 %) |
 | F-005 | `K × 1,3` @6 h | **0/20** (ver abaixo) | — | — |
 | N-001 | — | 1/20 alarmes | — | — |
 
-**97/100** na primeira amostra alarmada, nos cinco cenários que o detector vê. O pior, F-003, fica
-em 90 %, acima da barra de 80 % do DoD; a F-004, única com métrica de classificação na spec §9,
-fica em 39/40 somando as duas injeções. A F-005 não entra na conta porque não chega a alarmar — é
-o item abaixo.
+**117/120** na primeira amostra alarmada, nos seis cenários de falha da spec §9 que o detector vê
+(as injeções extras da F-002 e da F-004 incluídas). O pior, F-003, fica em 90 %, acima da barra
+de 80 % do DoD; a F-004, única com métrica de classificação na spec §9, fica em 39/40 somando as
+duas injeções de 2 K. No episódio inteiro, todo cenário fica em ≥ 98,4 %, e a bateria exige 95 %.
+A F-005 não entra na conta porque não chega a alarmar — é o item abaixo.
+
+O viés de 0,7 K fica fora da conta do DoD e tem uma barra própria, a medida: 14/20 na primeira
+amostra alarmada. É um terço da F-004 da spec, 2,3 σ contra o piso de 2 σ de `sensor_loud`, e a
+subida que cruza `h` tem uma ou duas amostras — com 2,3 σ de diferença, `sensor_gap` exige quatro.
+Depois disso a janela cresce e a hipótese se corrige; é por isso que o episódio fica em 98,4 %.
 
 Bateria: `backend/tests/test_diagnosis_4_4.py`, que roda em ~40 s (a trajetória e o traço do twin
 são calculados uma vez por cenário e só o ruído muda por semente), então roda sem marcador `slow`
@@ -101,11 +115,35 @@ reproduziu dois erros que essa protocolo não via, e os dois foram confirmados a
 
 Os dois cenários estão agora na bateria (F-004 @30 h e o teste do episódio inteiro).
 
+A segunda rodada da revisão achou mais três, também reproduzidos aqui antes de corrigir:
+
+- **a carência entrava na janela anterior.** A banda é gravada desde a ativação, o escore só depois
+  da carência, e a janela lia todo passo com banda. Uma F-002 injetada às 11 h, dentro da carência,
+  punha o próprio resíduo no "dia antes do episódio" e saía `aging` em **20/20**. A janela agora
+  só conta passos pontuados (junção com `step_cusum`), e o cenário está na bateria: 20/20
+  `cooling_loss`.
+- **uma queda breve do score trocava `sensor_bias` por `cooling_loss`.** Cada queda recomeça a
+  janela de subida, e nas amostras seguintes ela tem uma ou duas amostras: um viés de 0,7 K saía
+  `cooling_loss` em **16,5 %** das amostras alarmadas. A regra 1a mantém a hipótese do episódio
+  enquanto a janela tiver menos de 10 amostras: 98,4 %. Medido, e descartado, o outro remédio —
+  tolerar quedas de até 0,5, 1 ou 2 no score antes de recomeçar a subida: melhora o episódio de
+  0,7 K (93–99,8 %), mas a janela passa a alcançar as horas sadias antes de um degrau e a F-004
+  @30 h cai de 19/20 para 17, 15 e 9/20. Reter só `sensor_bias` e decidir o resto de novo também
+  foi medido: cada janela curta vira um voto para o retido, e 47.603 amostras da F-003 viraram
+  `sensor_bias`.
+- **as duas razões podiam vir de canais diferentes.** 6 σ e 0,6 K no óleo contra 1 σ e 2,4 K no
+  hotspot passavam como `sensor_bias`: o maior em σ era o óleo e o maior em kelvin o hotspot. As
+  duas razões agora são do mesmo canal, o mais alto em σ. Na bateria as bandas são iguais e nada
+  muda; o caso é teste unitário.
+
+A barra do episódio inteiro, que era a mesma de 80 % do DoD, deixava passar os 83,5 % do viés de
+0,7 K; agora é 95 %, abaixo do pior medido (98,4 %).
+
 ## Custo por amostra
 
 Três leituras a mais por passo elegível, medidas num banco com 3.000 passos gravados:
-`residual_window` na janela de subida (até 180 amostras) 0,11 ms, na janela anterior (1.440
-amostras) 0,96 ms, e `peak_load` 0,009 ms — ~1,1 ms no total, contra os 500 ms por tentativa do
+`residual_window` na janela de subida (até 180 amostras) 0,14 ms, na janela anterior (1.440
+amostras) 1,28 ms, e `peak_load` 0,007 ms — ~1,4 ms no total, contra os 500 ms por tentativa do
 `twin_client`. As janelas voltam do SQLite como somas agregadas, então nenhuma das 1.440 linhas
 atravessa para o Python, e as origens são lidas da linha do passo anterior, sem varredura.
 

@@ -104,13 +104,25 @@ void PrintSample(sensors::SensorArray* readings, double theta_amb_k) {
   std::putchar('\n');
 }
 
+// O texto inteiro lido como número finito, ou falso. atof devolve 0 para "wrong" e
+// para "--fault", o que fazia uma chamada errada imprimir uma amostra nominal
+// em t = 0 e sair com 0 — e um teste consumia isso como trajetória com falha.
+bool ParseFinite(const char* text, double& out) {
+  char* end = nullptr;
+  out = std::strtod(text, &end);
+  return end != text && *end == '\0' && std::isfinite(out);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   const bool trial = argc >= 3 && std::strcmp(argv[2], "--trial") == 0;
   const bool measured = trial && argc == 8;
-  const bool fault = argc == 10 && std::strcmp(argv[2], "--fault") == 0;
-  if (argc != (trial ? 4 : 3) && !measured && !fault) {
+  // A flag reconhecida decide a forma: `--fault` com argumentos a menos é erro
+  // de chamada, não a forma nominal com duração "--fault".
+  const bool fault_flag = argc >= 3 && std::strcmp(argv[2], "--fault") == 0;
+  const bool fault = fault_flag && argc == 10;
+  if ((fault_flag && !fault) || (argc != (trial ? 4 : 3) && !measured && !fault)) {
     std::fprintf(stderr,
                  "uso: %s <ambiente_K> <duracao_s | --trial tau_o_s "
                  "[tau_w_s dtheta_or_K dtheta_hr_K seed] | --fault duracao_s t_falha_s "
@@ -118,10 +130,12 @@ int main(int argc, char** argv) {
                  argv[0]);
     return 2;
   }
-  const double theta_amb_k = std::atof(argv[1]);
+  double theta_amb_k = 0.0;
   // Em --fault a duração é argv[3]: argv[2] é a própria flag.
-  const double duration_s = trial ? trial_signal::kDurationS : std::atof(fault ? argv[3] : argv[2]);
-  if (!(theta_amb_k > 0.0) || !(duration_s >= 0.0)) {
+  double duration_s = trial_signal::kDurationS;
+  if (!ParseFinite(argv[1], theta_amb_k) ||
+      (!trial && !ParseFinite(fault ? argv[3] : argv[2], duration_s)) || !(theta_amb_k > 0.0) ||
+      !(duration_s >= 0.0)) {
     std::fprintf(stderr, "ambiente em kelvin e duracao nao-negativa\n");
     return 2;
   }
@@ -136,9 +150,7 @@ int main(int argc, char** argv) {
                         &g_fault.drift_dtheta_or_k_per_day,
                         &g_fault.k_scale};
     for (int i = 0; i < 6; ++i) {
-      char* end = nullptr;
-      *values[i] = std::strtod(argv[4 + i], &end);
-      if (end == argv[4 + i] || *end != '\0' || !std::isfinite(*values[i])) {
+      if (!ParseFinite(argv[4 + i], *values[i])) {
         std::fprintf(stderr, "parametros da falha devem ser finitos\n");
         return 2;
       }

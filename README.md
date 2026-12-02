@@ -200,7 +200,7 @@ outro, porque o hotspot é o óleo mais um gradiente); viés ≥ 0,10 σ nas 24 
 antes do episódio de alarme → `aging`, a deriva já estava lá antes de o
 detector a aceitar; o resto → `cooling_loss`. A hipótese é gravada junto da amostra, então um replay
 devolve a mesma, e aparece na linha `alarm_transition` do log. Os limiares
-saíram de medição contra os cenários da spec §9, 20 sementes cada (97/100 de
+saíram de medição contra os cenários da spec §9, 20 sementes cada (117/120 de
 acerto na primeira amostra alarmada); a F-005 não chega a alarmar, porque
 planta e twin recebem o mesmo `K`. Números e limitações em
 [`docs/validation/diagnosis-4-4.md`](docs/validation/diagnosis-4-4.md).

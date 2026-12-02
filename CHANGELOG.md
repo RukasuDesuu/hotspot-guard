@@ -20,7 +20,7 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `episode_t`), então replays devolvem a que foi reportada, e
   acompanha a linha `alarm_transition` do log estruturado. `/twin/state` não
   muda. Limiares medidos contra os cenários da spec §9 em 20 sementes cada
-  (97/100 de acerto na primeira amostra alarmada, contra a barra de 80 % do
+  (117/120 de acerto na primeira amostra alarmada, contra a barra de 80 % do
   DoD; a F-005 não alarma por construção e está registrada como item em
   aberto): `docs/validation/diagnosis-4-4.md`.
 - **API 0.13.0 — alarme none/warning/critical (#25).** `/twin/step` passa a

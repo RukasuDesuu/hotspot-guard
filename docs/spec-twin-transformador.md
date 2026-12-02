@@ -161,11 +161,24 @@ sessão, que um consumidor ordena as transições — não pela ordem de chegada
 A API 0.14.0 preenche `fault_hypothesis` em `POST /twin/step`. O valor é um
 dos quatro do enum ou `null`, e descreve o passo da resposta. Só passos que o
 detector pontuou recebem hipótese; os demais vêm `null`, como os escores. A
-classificação lê duas janelas do resíduo normalizado da própria sessão e
-revisão — o episódio de alarme corrente (até 3 h, no mínimo 10 min) e as
-últimas 24 h — mais o pico de `I_load` da última hora, e segue a árvore da §8.
-Com `alarm = "none"` a hipótese é sempre `null`. A hipótese é persistida junto
-da amostra, então um replay devolve a que foi reportada. `GET /twin/state` não
+classificação lê, da própria sessão e revisão e só entre os passos que o
+detector pontuou (a carência fica de fora), duas janelas do resíduo, em σ e em
+kelvin, mais o pico de `I_load` da última hora, e segue a árvore da §8:
+
+- **janela de subida**: os passos depois do último em que o maior dos quatro
+  acumuladores caiu ou ficou em zero, até o passo da resposta, inclusive, e no
+  máximo 3 h. Fica vazia quando o próprio passo da resposta é o que caiu, e
+  pode ter uma única amostra;
+- **janela anterior**: as 24 h que terminam no último passo cujo alarme foi
+  `none`, isto é, o dia antes do episódio de alarme corrente. Ausente quando
+  não há esse passo na revisão.
+
+As duas origens são as do detector, gravadas por passo, e um intervalo que
+zera os acumuladores (> 120 s) recomeça as duas. Enquanto a janela de subida
+tiver menos de 10 passos, a resposta repete a hipótese do passo anterior do
+mesmo episódio, quando há uma. Com `alarm = "none"` a hipótese é sempre `null`.
+A hipótese é persistida junto da amostra, então um replay devolve a que foi
+reportada; um replay cujo alarme resulte `none` devolve `null`. `GET /twin/state` não
 muda.
 
 # 7. Identificação paramétrica
@@ -237,9 +250,12 @@ muda.
      twin recebem o mesmo K e integram a mesma EDO, então o resíduo de uma
      sobrecarga é zero e o CUSUM não a vê; o alarme crítico que a §9 pede para
      ela precisa de uma regra de limite de carga, que não é do detector.
-  2. na janela de subida (as amostras desde a última queda do score do
-     CUSUM), um canal com |viés| ≥ 2 σ, ao menos 3× o outro em σ e em kelvin,
-     e separado dele por ≥ 3 erros-padrão → `sensor_bias`. Nenhuma falha
+  1a. janela de subida com menos de 10 passos e uma hipótese já reportada no
+     passo anterior do mesmo episódio → a mesma hipótese. Uma janela tão curta
+     não tem evidência para desfazer o que uma mais longa disse.
+  2. na janela de subida, o canal com maior |viés| em σ tem ≥ 2 σ, é ao menos
+     3× o outro em σ **e** em kelvin, e está separado dele por ≥ 3
+     erros-padrão (`(alto − quieto)·√(n/2) ≥ 3`) → `sensor_bias`. Nenhuma falha
      térmica move um canal sem o outro, porque o hotspot é o óleo mais um
      gradiente.
   3. |viés| ≥ 0,10 σ nas 24 h que terminam no começo do episódio de alarme,

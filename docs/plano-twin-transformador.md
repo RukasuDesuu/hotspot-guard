@@ -186,19 +186,26 @@ dessas amostras finitas demonstra cobertura universal de 95%.
 Medições, protocolos e limitações em [`docs/validation/diagnosis-4-4.md`](validation/diagnosis-4-4.md).
 
 - **A árvore decide em quatro ramos, nesta ordem, e só sob alarme:** pico de carga da última hora
-  ≥ 1,05 → `overload`; na janela de subida do CUSUM, um canal com viés ≥ 2 σ, 3× o outro e
+  ≥ 1,05 → `overload`; janela de subida com menos de 10 amostras → a hipótese que o episódio já
+  tem; na janela de subida do CUSUM, um canal com viés ≥ 2 σ, 3× o outro em σ e em kelvin e
   separado dele por 3 erros-padrão → `sensor_bias`; viés ≥ 0,10 σ nas 24 h **antes** do episódio
   de alarme → `aging`; o resto → `cooling_loss`. Sem alarme a resposta é `null`, que é o terceiro
   item do DoD da #26. Acerto medido na **primeira** amostra alarmada, 20 sementes por cenário da
-  spec §9: 20/20 para F-001, F-002 e F-004, 19/20 para F-004 injetada às 30 h, 18/20 para F-003,
-  **97/100** no total, contra a barra de 80 % do DoD; ao longo do episódio inteiro, ≥ 99,9 % em
-  todos os cenários.
+  spec §9: 20/20 para F-001, F-002 (também injetada dentro da carência) e F-004, 19/20 para F-004
+  injetada às 30 h, 18/20 para F-003, **117/120** no total, contra a barra de 80 % do DoD; ao
+  longo do episódio inteiro, ≥ 98,4 % em todos os cenários, contra uma barra de 95 %.
 - **As janelas são ancoradas no detector, não em larguras fixas** (revisão do #96). Uma janela
   fixa dilui um viés que chegou no meio dela (+2 K às 30 h saía `cooling_loss` em 20/20) ou
   alcança a própria falha que deveria anteceder (25,7 % das amostras do episódio da F-001 saíam
   `aging`). As duas origens — última queda do score e último passo sem alarme — são levadas
   adiante passo a passo em `step_cusum`, sem varredura, e zeradas pelo mesmo intervalo que
-  descarta os acumuladores.
+  descarta os acumuladores. As janelas só contam passos que o detector pontuou: a carência tem
+  banda, mas não escore, e uma F-002 injetada nela saía `aging` em 20/20 enquanto contava.
+- **Uma janela curta não desfaz a hipótese do episódio** (segunda revisão do #96). Toda queda do
+  score recomeça a janela de subida, e um viés de sensor de 0,7 K saía `cooling_loss` em 16,5 %
+  das amostras alarmadas, logo depois de cada queda. Com menos de 10 amostras na janela a
+  resposta repete a do passo anterior: 98,4 %. Tolerar quedas pequenas no score foi medido e
+  descartado, porque a janela passa a alcançar as horas sadias antes de um degrau.
 - **Duas janelas, não uma inclinação.** A spec §8 fala de "rampa positiva no hotspot", e a
   inclinação do resíduo foi a primeira tentativa: numa janela fixa de 3 h ela dilui (acerto de
   8/20 na F-002) e na janela curta do episódio o ruído da própria inclinação domina (11 de 20

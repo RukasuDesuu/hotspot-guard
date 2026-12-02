@@ -38,6 +38,7 @@ trajectory instead of from SQLite, so that a 40-day scenario does not need
 is `test_diagnose.py`.
 """
 
+import subprocess
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -45,6 +46,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
+import plant_mirror
 import twin.api
 from plant_mirror import SENSOR_SIGMA_K, Fault, PlantRun, fault_plant_run, plant_run
 from twin import diagnose
@@ -58,9 +60,16 @@ FloatArray = npt.NDArray[np.float64]
 
 DAY_S: Final = 24 * 3600.0
 SEEDS: Final = tuple(range(4000, 4020))
-# The DoD's bar, per scenario. Measured, at the first alarm: 20/20 for F-001,
-# F-002, F-004 and F-005, and 18/20 for F-003 (see the validation note).
+# The DoD's bar, per scenario, at the first alarmed sample. Measured numbers
+# are in the validation note; the worst scenario the spec defines is F-003, 18/20.
 MIN_ACCURACY: Final = 0.8
+# Over every alarmed sample of an episode the measured worst is 98.4 % (a 0.7 K
+# sensor bias). The bar sits below it with room for one bad seed, and well above
+# the 83.5 % that the same scenario measured before the hold of the hypothesis —
+# a bar of 80 % let that pass (found in review of #96).
+MIN_EPISODE_ACCURACY: Final = 0.95
+# When the route's detector starts scoring a freshly activated model.
+GRACE_S: Final = twin.api.CUSUM_SETTLING_CONSTANTS * max(NOMINAL.tau_o_s, NOMINAL.tau_w_s)
 
 CUSUM: Final = CusumConfig()
 ALARM: Final = AlarmConfig(h=CUSUM.h)
@@ -76,6 +85,11 @@ class Scenario:
     fault: Fault | None = None
     bias_hs_k: float = 0.0
     bias_since_s: float = 0.0
+    # Plant time before which the detector scores nothing, as after an
+    # activation. Zero everywhere except where the grace itself is the case.
+    grace_s: float = 0.0
+    # The first-alarm bar for this scenario, when it is not the DoD's.
+    min_first: float = MIN_ACCURACY
     # F-005 raises no alarm at all: plant and twin integrate the same ODE from
     # the same K, so an overload leaves no residual. What the battery measures
     # for it is exactly that — see `test_an_overload_leaves_no_evidence`.
@@ -119,6 +133,32 @@ SCENARIOS: Final = (
         FaultHypothesis.sensor_bias,
         bias_hs_k=2.0,
         bias_since_s=30 * 3600.0,
+    ),
+    # Not in spec §9: a sensor bias a third the size of F-004's, 2.3 sigma,
+    # just above `sensor_loud`. It is the case that flipped to `cooling_loss`
+    # on 16.5 % of its alarmed samples whenever the score dipped (review of
+    # #96), so it is measured over the episode. At the first alarmed sample it
+    # reads 14/20: the rise that crosses h is a sample or two wide, and at
+    # 2.3 sigma that is not enough to pass the gap test. Its bar is that
+    # measurement, below the DoD's, because the DoD's scenarios are the spec's.
+    Scenario(
+        "F-004 0,7K",
+        2 * DAY_S,
+        FaultHypothesis.sensor_bias,
+        bias_hs_k=0.7,
+        min_first=0.65,
+    ),
+    # F-002 injected *inside* the settling grace of a fresh activation: the
+    # band is recorded from activation on, the detector scores only after the
+    # grace, so the day before the episode holds the fault's own residual
+    # unless the window is restricted to scored samples. It read `aging` in
+    # 20/20 seeds before that (review of #96).
+    Scenario(
+        "F-002 @11h",
+        2 * DAY_S,
+        FaultHypothesis.cooling_loss,
+        Fault(since_s=11 * 3600.0, mul_dtheta_or=1.15),
+        grace_s=GRACE_S,
     ),
     Scenario(
         "F-005",
@@ -167,7 +207,7 @@ def _normalized_residuals(run: PlantRun, scenario: Scenario) -> FloatArray:
     return z
 
 
-def _first_alarm(z: FloatArray) -> tuple[npt.NDArray[np.int64], ...]:
+def _first_alarm(z: FloatArray, first_scored: int = 0) -> tuple[npt.NDArray[np.int64], ...]:
     """Per seed: the first alarmed sample and the two origins the route carries.
 
     The accumulators and the state machine are the shipped ones, run across the
@@ -175,7 +215,8 @@ def _first_alarm(z: FloatArray) -> tuple[npt.NDArray[np.int64], ...]:
     branch, not an arithmetic expression. The origins are kept the same way
     `twin_step` keeps them: the rise restarts wherever the score stops climbing
     above zero, and the episode is dated by the last sample whose alarm was
-    `none` (-1 while there is none).
+    `none` (-1 while there is none). Before `first_scored` nothing is scored,
+    which is the settling grace: no score, so both origins sit on the sample.
     """
     seeds, length = z.shape[1], z.shape[2]
     scores = np.zeros((4, seeds), dtype=np.float64)
@@ -187,6 +228,9 @@ def _first_alarm(z: FloatArray) -> tuple[npt.NDArray[np.int64], ...]:
     first_rise = np.zeros(seeds, dtype=np.int64)
     first_episode = np.full(seeds, -1, dtype=np.int64)
     for i in range(length):
+        if i < first_scored:
+            rise[:], episode[:] = i, i
+            continue
         scores[0] = np.maximum(0.0, scores[0] + z[0, :, i] - CUSUM.k)
         scores[1] = np.maximum(0.0, scores[1] - z[0, :, i] - CUSUM.k)
         scores[2] = np.maximum(0.0, scores[2] + z[1, :, i] - CUSUM.k)
@@ -203,13 +247,16 @@ def _first_alarm(z: FloatArray) -> tuple[npt.NDArray[np.int64], ...]:
     return first, first_rise, first_episode
 
 
-def _window(z: FloatArray, t_s: FloatArray, after_t: float, until_i: int) -> ResidualWindow:
+def _window(
+    z: FloatArray, t_s: FloatArray, after_t: float, until_i: int, first_scored: int = 0
+) -> ResidualWindow:
     """The residuals of (after_t, t_s[until_i]] as the route's SQL would sum them.
 
     Kelvin alongside sigma, as `residual_window` returns them; here the band is
     the sensor sigma on both channels, so the two differ by that one factor.
+    Only scored samples, as the route's join on `step_cusum` restricts it.
     """
-    lo = int(np.searchsorted(t_s, after_t, side="right"))
+    lo = max(int(np.searchsorted(t_s, after_t, side="right")), first_scored)
     if until_i < lo:
         return ResidualWindow(0, 0.0, 0.0, 0.0, 0.0)
     sliced = z[:, lo : until_i + 1]
@@ -220,21 +267,31 @@ def _window(z: FloatArray, t_s: FloatArray, after_t: float, until_i: int) -> Res
 
 
 def _classify_at(
-    z: FloatArray, run: PlantRun, i: int, rise_i: int, episode_i: int
+    z: FloatArray,
+    run: PlantRun,
+    i: int,
+    rise_i: int,
+    episode_i: int,
+    first_scored: int = 0,
+    held: FaultHypothesis | None = None,
 ) -> FaultHypothesis | None:
     t = float(run.t_s[i])
     bounds = diagnose.window_bounds(
         t, float(run.t_s[rise_i]), None if episode_i < 0 else float(run.t_s[episode_i])
     )
-    rise = _window(z, run.t_s, bounds.rise_after, i)
+    rise = _window(z, run.t_s, bounds.rise_after, i, first_scored)
     if bounds.prior_until is None:
         prior = ResidualWindow(0, 0.0, 0.0)
     else:
         until = int(np.searchsorted(run.t_s, bounds.prior_until, side="right")) - 1
-        prior = _window(z, run.t_s, bounds.prior_after, until)
+        prior = _window(z, run.t_s, bounds.prior_after, until, first_scored)
     lo = int(np.searchsorted(run.t_s, bounds.load_after, side="right"))
     peak = float(run.k_load[lo : i + 1].max())
-    return diagnose.classify(rise, prior, peak, alarmed=True)
+    return diagnose.classify(rise, prior, peak, alarmed=True, held=held)
+
+
+def _first_scored(run: PlantRun, case: Scenario) -> int:
+    return int(np.searchsorted(run.t_s, case.grace_s, side="left"))
 
 
 def _injected_at(case: Scenario) -> float:
@@ -264,7 +321,8 @@ def test_each_fault_is_classified_above_the_dod_bar(
     if case.unseen_by_the_detector:
         pytest.skip("F-005 is measured by test_an_overload_leaves_no_evidence")
 
-    first, rise, episode = _first_alarm(z)
+    scored = _first_scored(run, case)
+    first, rise, episode = _first_alarm(z, scored)
     if case.expected is None:
         # N-001: the control. At h = 12 the false alarm rate is 0.27 per 30
         # simulated days (4.3), so 20 days should be quiet; what this guards is
@@ -282,10 +340,11 @@ def test_each_fault_is_classified_above_the_dod_bar(
         f"{case.name}: alarm before the injection at {injected_at} s"
     )
     hits = sum(
-        _classify_at(z[:, s], run, int(first[s]), int(rise[s]), int(episode[s])) is case.expected
+        _classify_at(z[:, s], run, int(first[s]), int(rise[s]), int(episode[s]), scored)
+        is case.expected
         for s in range(len(SEEDS))
     )
-    assert hits / len(SEEDS) >= MIN_ACCURACY, f"{case.name}: {hits}/{len(SEEDS)}"
+    assert hits / len(SEEDS) >= case.min_first, f"{case.name}: {hits}/{len(SEEDS)}"
 
 
 def test_the_whole_alarm_episode_keeps_the_same_hypothesis(
@@ -295,16 +354,24 @@ def test_the_whole_alarm_episode_keeps_the_same_hypothesis(
 
     The hypothesis is read live, so it is read many times per episode, and a
     diagnosis that is right once and then drifts is what an operator sees
-    change under them. Measured over every alarmed sample of the episode.
+    change under them. Measured over every alarmed sample after the
+    injection, with the hypothesis of the previous alarmed sample held as the
+    route holds it.
     """
     case, run, z = scenario
     if case.expected is None or case.unseen_by_the_detector:
         pytest.skip("no fault to follow through an episode")
+    scored = _first_scored(run, case)
+    injected_at = _injected_at(case)
     hits = total = 0
     for s in range(len(SEEDS)):
         state, rise_i, episode_i, previous = Alarm.none, 0, -1, 0.0
+        held: FaultHypothesis | None = None
         scores = np.zeros(4)
         for i in range(run.t_s.size):
+            if i < scored:
+                rise_i = episode_i = i
+                continue
             scores[0] = max(0.0, scores[0] + z[0, s, i] - CUSUM.k)
             scores[1] = max(0.0, scores[1] - z[0, s, i] - CUSUM.k)
             scores[2] = max(0.0, scores[2] + z[1, s, i] - CUSUM.k)
@@ -315,12 +382,15 @@ def test_the_whole_alarm_episode_keeps_the_same_hypothesis(
             previous = score
             state = next_alarm(state, score, ALARM)
             if state is Alarm.none:
-                episode_i = i
+                episode_i, held = i, None
+                continue
+            held = _classify_at(z[:, s], run, i, rise_i, episode_i, scored, held)
+            if run.t_s[i] < injected_at:
                 continue
             total += 1
-            hits += _classify_at(z[:, s], run, i, rise_i, episode_i) is case.expected
+            hits += held is case.expected
     assert total > 0
-    assert hits / total >= MIN_ACCURACY, f"{case.name}: {hits}/{total} alarmed samples"
+    assert hits / total >= MIN_EPISODE_ACCURACY, f"{case.name}: {hits}/{total} alarmed samples"
 
 
 def test_an_overload_leaves_no_evidence(
@@ -339,7 +409,7 @@ def test_an_overload_leaves_no_evidence(
     if not case.unseen_by_the_detector:
         pytest.skip("only F-005 is driven above nameplate load")
     assert run.k_load.max() > diagnose.DEFAULT_CONFIG.overload_on
-    first, _, _ = _first_alarm(z)
+    first, _, _ = _first_alarm(z, _first_scored(run, case))
     # One seed of the twenty alarms, at the same sample the N-001 control
     # alarms on: that is the healthy plant's own false alarm rate at h = 12
     # (0.27 per 30 simulated days), not the overload being detected. What
@@ -379,3 +449,32 @@ def test_the_fault_is_what_moved_the_plant(
         assert run.k_load.max() > quiet.k_load.max() * 1.25
         return
     assert np.abs(run.theta_oil_k - quiet.theta_oil_k).max() > 0.5
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--fault"],
+        ["--fault", "86400", "0", "1.4", "1", "1", "0"],
+        ["--fault", "wrong", "0", "1.4", "1", "1", "0", "1"],
+        ["--fault", "inf", "0", "1.4", "1", "1", "0", "1"],
+        ["--fault", "86400", "0", "1.4", "1", "1", "0", "x"],
+        ["wrong"],
+    ],
+    ids=["no-args", "one-short", "word-duration", "inf-duration", "word-scale", "word-nominal"],
+)
+def test_the_harness_refuses_a_fault_it_cannot_inject(args: list[str]) -> None:
+    """A malformed `--fault` must fail loudly, not print a nominal trajectory.
+
+    It used to exit 0 with one nominal sample at t = 0 — `atof` reads the flag
+    and a non-number as 0 — so a battery could consume a run with nothing
+    injected and record a pass (found in review of #96).
+    """
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [str(plant_mirror._plant_binary()), "298.15", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""

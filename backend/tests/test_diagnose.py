@@ -89,6 +89,50 @@ def test_a_symmetric_rise_is_not_a_sensor_however_the_bands_differ() -> None:
     assert classify(both, QUIET, 0.5, alarmed=True) is FaultHypothesis.cooling_loss
 
 
+def test_both_ratios_are_read_on_the_same_channel() -> None:
+    """The channel loud in sigma has to be the one loud in kelvin too (review of #96).
+
+    6 sigma and 0.6 K on the oil (a 0.1 K band) against 1 sigma and 2.4 K on
+    the hotspot (a 2.4 K band): the largest magnitude on each scale is a
+    different channel, and neither channel is three times the other on both.
+    """
+    n = 60
+    crossed = ResidualWindow(n, n * 6.0, n * 1.0, n * 0.6, n * 2.4)
+    assert classify(crossed, QUIET, 0.5, alarmed=True) is FaultHypothesis.cooling_loss
+    # The same sigma with the kelvin agreeing is a sensor.
+    agreeing = ResidualWindow(n, n * 6.0, n * 1.0, n * 1.8, n * 0.3)
+    assert classify(agreeing, QUIET, 0.5, alarmed=True) is FaultHypothesis.sensor_bias
+
+
+def test_a_short_rise_keeps_the_hypothesis_the_episode_already_has() -> None:
+    """A dip of the score restarts the rise; a window that short cannot overturn.
+
+    Measured on a 0.7 K sensor bias, 2.3 sigma: without the hold, the samples
+    right after each dip read `cooling_loss`, 16.5 % of the episode (review
+    of #96).
+    """
+    hold = DEFAULT_CONFIG.hold_samples
+    short_and_symmetric = _window(hold - 1, 1.0, 1.0)
+    held = FaultHypothesis.sensor_bias
+    assert classify(short_and_symmetric, QUIET, 0.5, alarmed=True, held=held) is held
+    # Held whatever it is: a short one-sided window does not overturn a
+    # thermal answer either.
+    short_and_one_sided = _window(hold - 1, 0.0, 6.7)
+    assert classify(
+        short_and_one_sided, QUIET, 0.5, alarmed=True, held=FaultHypothesis.cooling_loss
+    ) is (FaultHypothesis.cooling_loss)
+    # A window long enough decides afresh.
+    long_and_symmetric = _window(hold, 1.0, 1.0)
+    assert classify(long_and_symmetric, QUIET, 0.5, alarmed=True, held=held) is (
+        FaultHypothesis.cooling_loss
+    )
+    # Nothing held without an alarm, and the load still comes first.
+    assert classify(short_and_symmetric, QUIET, 0.5, alarmed=False, held=held) is None
+    assert classify(short_and_symmetric, QUIET, 1.3, alarmed=True, held=held) is (
+        FaultHypothesis.overload
+    )
+
+
 def test_a_quiet_step_without_an_alarm_has_no_hypothesis() -> None:
     assert classify(QUIET, QUIET, 0.5, alarmed=False) is None
 
@@ -198,6 +242,7 @@ def test_overload_outranks_the_residual_branches() -> None:
         {"sensor_ratio": 0.5},
         {"aging_long_min": float("inf")},
         {"aging_min_samples": 0},
+        {"hold_samples": -1},
         {"overload_margin": -0.1},
     ],
 )
@@ -439,3 +484,23 @@ def test_a_gap_that_reset_the_detector_also_resets_the_window(
     for i in range(1, 28):
         body = _post_both(gap_t + 60 * i, bias_k=0.3, load=float(SAMPLE["I_load"]))
     assert body["fault_hypothesis"] != "sensor_bias"
+
+
+def test_the_windows_read_only_what_the_detector_scored(fresh_twin_store: TwinStore) -> None:
+    """The settling grace has a band but no score, and stays out of every window.
+
+    A band is recorded from activation on; the detector scores only after the
+    grace. An F-002 injected inside the grace put its own residual into the
+    day before its episode and read `aging` in 20 of 20 seeds (review of #96).
+    """
+    ready_t = _settle(fresh_twin_store)
+    revision = _revision(fresh_twin_store)
+    start = float(SAMPLE["t"]) - 1.0
+    with_band = fresh_twin_store._conn.execute(
+        "SELECT count(*) FROM step_sigmas WHERE session_id = ? AND revision = ? AND t > ?",
+        ("default", revision, start),
+    ).fetchone()[0]
+    assert with_band > 1, "the grace has to record a band for this to test anything"
+    # Only the step that ended the grace was scored.
+    window = fresh_twin_store.residual_window("default", revision, start, ready_t)
+    assert window.n == 1

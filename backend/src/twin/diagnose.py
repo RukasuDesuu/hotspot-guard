@@ -150,16 +150,6 @@ class ResidualWindow:
         """The other channel, in sigma."""
         return min(abs(self.bias_oil), abs(self.bias_hs))
 
-    @property
-    def loud_k(self) -> float:
-        """The biased channel in kelvin."""
-        return max(abs(self._mean(self.sum_oil_k)), abs(self._mean(self.sum_hs_k)))
-
-    @property
-    def quiet_k(self) -> float:
-        """The other channel, in kelvin."""
-        return min(abs(self._mean(self.sum_oil_k)), abs(self._mean(self.sum_hs_k)))
-
     def is_one_sided(self, config: "DiagnosisConfig") -> bool:
         """One channel biased and the other quiet, on both scales.
 
@@ -167,21 +157,31 @@ class ResidualWindow:
         ways. `sensor_loud` is the level: the deviation has to be worth naming.
         `sensor_gap` is its significance: the difference between the channels
         is read against the standard error of that difference, `sqrt(2/n)`, so
-        one sample of a 2 K step does not out-vote a hundred samples of noise
-        — and a single sample, whose own gap carries a whole sigma of noise,
-        cannot pass it at all. `sensor_ratio` is the shape, and it is checked
-        in kelvin as well: a sensor that drifts moves its own channel only, in
-        kelvin, whatever the two bands happen to be, while a thermal fault
-        moves oil and hotspot by nearly the same kelvin (the hotspot gradient
-        is untouched) and so reads a ratio near 1 however large it grows.
+        one sample of noise does not out-vote the samples around it — a single
+        sample needs 4.2 sigma of gap to pass, ten need 1.3. `sensor_ratio` is
+        the shape, and it is checked in kelvin as well: a sensor that drifts
+        moves its own channel only, in kelvin, whatever the two bands happen to
+        be, while a thermal fault moves oil and hotspot by nearly the same
+        kelvin (the hotspot gradient is untouched) and so reads a ratio near 1
+        however large it grows.
+
+        Both ratios are taken for the *same* channel, the one loud in sigma. The
+        larger magnitude on each scale can come from different channels — 6
+        sigma and 0.6 K on the oil against 1 sigma and 2.4 K on the hotspot —
+        and then neither channel is three times the other on both scales,
+        which is what a drifting sensor looks like (found in review of #96).
         """
-        gap = self.loud - self.quiet
+        oil_z, hs_z = abs(self.bias_oil), abs(self.bias_hs)
+        oil_k, hs_k = abs(self._mean(self.sum_oil_k)), abs(self._mean(self.sum_hs_k))
+        loud_z, quiet_z, loud_k, quiet_k = (
+            (oil_z, hs_z, oil_k, hs_k) if oil_z >= hs_z else (hs_z, oil_z, hs_k, oil_k)
+        )
         return (
             self.n > 0
-            and self.loud >= config.sensor_loud
-            and gap * math.sqrt(self.n / 2.0) >= config.sensor_gap
-            and self.loud >= config.sensor_ratio * self.quiet
-            and self.loud_k >= config.sensor_ratio * self.quiet_k
+            and loud_z >= config.sensor_loud
+            and (loud_z - quiet_z) * math.sqrt(self.n / 2.0) >= config.sensor_gap
+            and loud_z >= config.sensor_ratio * quiet_z
+            and loud_k >= config.sensor_ratio * quiet_k
         )
 
 
@@ -199,6 +199,14 @@ class DiagnosisConfig:
     sensor_loud: float = 2.0
     sensor_gap: float = 3.0
     sensor_ratio: float = 3.0
+    # How short a rise window is too short to overturn the hypothesis already
+    # reported in this episode. Every dip of the score restarts the rise, and
+    # for a few samples after it the window is one or two samples wide: a
+    # sensor bias of 0.7 K (2.3 sigma) failed the tests above on those samples
+    # and read `cooling_loss` in 16.5 % of its alarmed samples (found in review
+    # of #96). Ten samples, the ten minutes the classifier used to require of
+    # any window, take that to 1.6 % and change no other scenario.
+    hold_samples: int = 10
     # Aging (F-003, +0.02 K/day on Δθ_or) is a bias that was already in the
     # residual of the day before this alarm episode. Measured at the first
     # alarm over the day before the episode: F-001 reaches 0.079 sigma and
@@ -232,6 +240,8 @@ class DiagnosisConfig:
             raise ValueError("sensor_ratio must be finite and >= 1")
         if self.aging_min_samples < 1:
             raise ValueError("aging_min_samples must be >= 1")
+        if self.hold_samples < 0:
+            raise ValueError("hold_samples must be >= 0")
 
     @property
     def overload_on(self) -> float:
@@ -247,6 +257,7 @@ def classify(
     peak_load: float,
     alarmed: bool,
     config: DiagnosisConfig = DEFAULT_CONFIG,
+    held: FaultHypothesis | None = None,
 ) -> FaultHypothesis | None:
     """The hypothesis for one scored step, or None when no pattern fits.
 
@@ -259,7 +270,8 @@ def classify(
     #96). `alarmed` is whether the state machine of 4.3 is above `none`, and
     nothing is named without it: a residual pattern below the alarm threshold
     is noise with a shape, and the DoD of #26 asks for `null` while the alarm
-    is `none`.
+    is `none`. `held` is the hypothesis the previous step reported in the same
+    alarm episode, None when there is none to keep.
 
     What that costs is written down: F-005 (K peak 1.0 -> 1.3) raises no alarm
     at all under a nominal twin, because plant and twin integrate the same ODE
@@ -277,6 +289,13 @@ def classify(
     # inferred — it comes from the plant's own `I_load`.
     if peak_load >= config.overload_on:
         return FaultHypothesis.overload
+    if held is not None and rise.n < config.hold_samples:
+        # A window this short says little either way, so it does not get to
+        # overturn what a longer one already said in this episode. Held whatever
+        # it is, not only `sensor_bias`: holding one answer and re-deciding the
+        # others turns every short window into a vote for the held one, which
+        # moved 47,603 alarmed samples of F-003 to `sensor_bias` when tried.
+        return held
     if rise.is_one_sided(config):
         # One measured channel moved and the other did not, so the plant's
         # physics did not move: a transformer cannot heat its hotspot without
