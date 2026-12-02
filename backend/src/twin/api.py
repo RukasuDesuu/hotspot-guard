@@ -48,7 +48,7 @@ identify_settings = identification_trial.settings_from_env()
 fit_runner: identification_trial.FitRunner = identification_trial.fit_in_process
 observation_sigmas = uncertainty.observation_sigmas_from_env()
 cusum_config = cusum_config_from_env()
-alarm_config = alarm_config_from_env(cusum_config.h)
+alarm_config = alarm_config_from_env(cusum_config.h, cusum_config.k)
 
 ZERO_CELSIUS_K = 273.15
 
@@ -372,7 +372,7 @@ def _replay_step(session: str, sample: Sample, logged: tuple[Sample, TwinState])
         if session_model.detection_eligible
         else None
     )
-    scores = None if saved is None else saved.scores_for(cusum_config.k)
+    scores = None if saved is None else saved.scores_for(cusum_config.k, observation_sigmas)
     return _respond(
         *logged, store.load_sigmas(session, sample.t), scores, _replayed_alarm(saved, scores)
     )
@@ -442,7 +442,7 @@ def twin_step(request: StepRequest) -> StepResponse:
             elif saved is not None and saved.k is not None:
                 settling_since = saved.settling_since
                 if gap_s <= CUSUM_RESET_GAP_S:
-                    previous_scores = saved.scores_for(cusum_config.k)
+                    previous_scores = saved.scores_for(cusum_config.k, observation_sigmas)
                     # Hysteresis rides on the evidence that justified it. When
                     # the accumulators are discarded — by the gap, or by a `k`
                     # the stored scores were not computed under — the state they
@@ -484,6 +484,7 @@ def twin_step(request: StepRequest) -> StepResponse:
             alarm,
             alarm_config.h,
             alarm_config.release,
+            observation_sigmas,
         )
     try:
         store.commit(
@@ -632,7 +633,8 @@ def twin_state(
         life_consumed_h=0.0 if state is None else state.life_consumed_s / 3600.0,
         qualification=_qualification(session_model),
         candidate=candidate_response,
-        detection_eligible=cusum is not None and cusum.scores_for(cusum_config.k) is not None,
+        detection_eligible=cusum is not None
+        and cusum.scores_for(cusum_config.k, observation_sigmas) is not None,
     )
 
 

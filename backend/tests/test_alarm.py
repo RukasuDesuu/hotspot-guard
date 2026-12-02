@@ -2,6 +2,7 @@
 
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -98,16 +99,32 @@ def test_release_defaults_to_two_quiet_samples_of_decay() -> None:
     assert (quiet, state) == (2, Alarm.none)
 
 
-@pytest.mark.parametrize(("h", "release"), [(12.0, 1.0), (2.0, 1.0), (1.0, 0.5), (0.5, 0.25)])
-def test_implicit_band_stays_usable_for_every_accepted_h(
-    monkeypatch: pytest.MonkeyPatch, h: float, release: float
+@pytest.mark.parametrize(
+    ("h", "k", "release", "quiet"),
+    [
+        (12.0, 0.5, 1.0, 2.0),
+        # 2k is wider than h itself for a small h, and AlarmConfig refuses that:
+        # without the cap, `TWIN_CUSUM_H=0.5` would make importing the API exit 1.
+        (1.0, 0.5, 0.5, 1.0),
+        (0.5, 0.5, 0.25, 0.5),
+        # The band follows the configured k, so the two samples hold for any of
+        # them — until the cap takes over, and then it says so.
+        (12.0, 0.25, 0.5, 2.0),
+        (12.0, 2.0, 4.0, 2.0),
+        (3.0, 2.0, 1.5, 0.75),
+        # k = 0 leaves no decay at all: no number of quiet samples releases
+        # anything, and only the cap is left to go on.
+        (12.0, 0.0, 6.0, float("inf")),
+    ],
+)
+def test_implicit_band_follows_k_and_stays_below_h(
+    monkeypatch: pytest.MonkeyPatch, h: float, k: float, release: float, quiet: float
 ) -> None:
-    # A default of 2k is wider than h itself for h <= 1, and AlarmConfig refuses
-    # that: without this, `TWIN_CUSUM_H=0.5` would make importing the API exit 1
-    # (review of #95).
     monkeypatch.delenv("TWIN_ALARM_RELEASE", raising=False)
-    assert alarm_config_from_env(h) == AlarmConfig(h=h, release=release)
-    assert default_release(h) == release
+    config = alarm_config_from_env(h, k)
+    assert config == AlarmConfig(h=h, release=release)
+    assert default_release(h, k) == release
+    assert config.quiet_samples(k) == quiet
 
 
 def test_an_explicit_band_is_still_validated_against_h(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -115,14 +132,14 @@ def test_an_explicit_band_is_still_validated_against_h(monkeypatch: pytest.Monke
     # as wrong rather than quietly shrunk.
     monkeypatch.setenv("TWIN_ALARM_RELEASE", "1.0")
     with pytest.raises(ValueError, match="TWIN_ALARM_RELEASE"):
-        alarm_config_from_env(0.5)
+        alarm_config_from_env(0.5, 0.5)
 
 
 def test_env_overrides_the_release_band(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TWIN_ALARM_RELEASE", raising=False)
-    assert alarm_config_from_env(12.0) == AlarmConfig(h=12.0, release=1.0)
+    assert alarm_config_from_env(12.0, 0.5) == AlarmConfig(h=12.0, release=1.0)
     monkeypatch.setenv("TWIN_ALARM_RELEASE", "0")
-    assert alarm_config_from_env(12.0) == AlarmConfig(h=12.0, release=0.0)
+    assert alarm_config_from_env(12.0, 0.5) == AlarmConfig(h=12.0, release=0.0)
 
 
 @pytest.mark.parametrize("bad", ["-1", "nan", "text", "12", "13"])
@@ -131,7 +148,7 @@ def test_env_rejects_an_unusable_release_band(monkeypatch: pytest.MonkeyPatch, b
     # the alarm can never clear again.
     monkeypatch.setenv("TWIN_ALARM_RELEASE", bad)
     with pytest.raises(ValueError, match="TWIN_ALARM_RELEASE"):
-        alarm_config_from_env(12.0)
+        alarm_config_from_env(12.0, 0.5)
 
 
 def test_scores_report_the_largest_of_the_four_accumulators() -> None:
@@ -367,6 +384,47 @@ def test_replay_keeps_alarm_and_score_consistent_after_the_band_changes(
     assert replayed["detection_eligible"] and replayed["alarm"] == "warning"
 
 
+def test_changing_the_sensor_sigma_restarts_the_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """New sensor sigmas invalidate the accumulators, across a restart.
+
+    `z = residual / sigma_r`, and `sigma_r` is built from the configured sensor
+    sigmas, so every stored accumulator counted in units the new configuration
+    no longer uses. Carrying it over let a `warning` built on sigma = 0.3 K
+    survive a restart at 0.6 K and keep answering `warning` on a residual of
+    zero (review of #95).
+    """
+    path = tmp_path / "sigma.db"
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        ready_t = _settle(store)
+        last_t = ready_t
+        for i in range(1, 11):
+            last_t = ready_t + 60 * i
+            body = _post(last_t, bias_k=BIAS_K)
+        assert body["cusum_pos"] == pytest.approx(10 * PER_SAMPLE) and body["alarm"] == "warning"
+
+    with TwinStore(path) as reopened:
+        monkeypatch.setattr(twin.api, "store", reopened)
+        monkeypatch.setattr(twin.api, "observation_sigmas", (0.6, 0.6))
+        assert not _state_eligible()
+        quiet = _post(last_t + 60)
+        assert (quiet["alarm"], quiet["cusum_pos"], quiet["cusum_neg"]) == ("none", 0.0, 0.0)
+        assert quiet["detection_eligible"]
+        # The band itself follows the new sigma, so the evidence is re-earned at
+        # the new scale rather than resumed at the old one.
+        assert quiet["sigma_residual_oil_k"] == pytest.approx(0.6)
+        assert _post(last_t + 120, bias_k=BIAS_K)["cusum_pos"] == pytest.approx(0.5)
+
+
+def _state_eligible() -> bool:
+    response = client.get("/twin/state")
+    assert response.status_code == 200
+    eligible: bool = response.json()["detection_eligible"]
+    return eligible
+
+
 def test_changing_the_threshold_rederives_the_alarm_from_the_recorded_score(
     fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -399,7 +457,7 @@ def test_changing_the_threshold_rederives_the_alarm_from_the_recorded_score(
         assert replayed["detection_eligible"] and replayed["alarm"] == "none"
     # And under the thresholds that wrote it, the recorded state comes back as
     # it was: the replay the firmware can actually cause is unaffected.
-    monkeypatch.setattr(twin.api, "alarm_config", alarm_config_from_env(12.0))
+    monkeypatch.setattr(twin.api, "alarm_config", alarm_config_from_env(12.0, 0.5))
     assert _post(last_t, bias_k=BIAS_K)["alarm"] == "warning"
 
 
@@ -407,13 +465,22 @@ def test_activation_step_is_not_an_alarm(fresh_twin_store: TwinStore) -> None:
     """Issue #90: the thermal step of an activation must not alarm.
 
     Activation swaps the parameters and preserves the instantaneous thermal
-    state, so the residual takes a step of up to 5.5 K in oil and 7.8 K in the
-    hotspot at K = 1.0 with every parameter at the +10 % edge of what the
-    qualification accepts. With the detector's defaults that bias is a critical
-    alarm in a handful of samples; what prevents it is the settling grace of
-    4.2, measured here from the far side.
+    state, so the twin leaves the old model's steady state and relaxes to the
+    new one over tau_o. The plant here is the unit the new fit describes — the
+    identification corrected the twin, the transformer did not change — so the
+    residual is the whole distance between the two steady states at the
+    activation, up to 5.5 K in oil and 7.8 K in the hotspot with every
+    parameter at the +10 % edge of what the qualification accepts and K = 1.0,
+    and it decays to nothing. With the detector's thresholds that bias is a
+    critical alarm in a handful of samples; what prevents it is the settling
+    grace of 4.2.
+
+    The grace is only half the claim, so the test does not stop at its edge: it
+    goes on to the first sample the detector *does* score, which has to come
+    back quiet. A grace that merely postponed the alarm would fail there.
     """
     load = 1.0
+    ambient = 298.15
     ready_t = _settle(fresh_twin_store, load=load)
     # The integer ratio is the inclusive edge `qualify` accepts; 1.1 * x is the
     # first float above it for tau_o_s and would be rejected.
@@ -426,21 +493,62 @@ def test_activation_step_is_not_an_alarm(fresh_twin_store: TwinStore) -> None:
     assert activated.status == "qualified"
     assert activated.params.dtheta_or_k == pytest.approx(60.5)
 
-    # The plant keeps reporting the old model's steady state while the twin
-    # relaxes from the preserved thermal state to the new one: the residual is
-    # not a step at the activation itself, it grows over the oil time constant
-    # until it is the whole distance between the two steady states.
+    # From here the plant reports the steady state of the activated model: the
+    # twin is now right about the unit and wrong about its own state.
+    oil, gradient = model.steady_state(activated.params, load, ambient)
+    settled_oil_c = float(oil) - 273.15
+    step_k = settled_oil_c - _sample(0.0, load=load)["theta_oil_meas"]
+    assert step_k > 5.0
+
+    def post_settled(t: float) -> dict[str, Any]:
+        response = client.post(
+            "/twin/step",
+            json={
+                **SAMPLE,
+                "t": t,
+                "I_load": load,
+                "theta_oil_meas": settled_oil_c,
+                "theta_hs_meas": float(oil + gradient) - 273.15,
+            },
+        )
+        assert response.status_code == 200
+        body: dict[str, Any] = response.json()
+        return body
+
     settling_s = 5 * max(activated.params.tau_o_s, activated.params.tau_w_s)
     worst_oil = worst_hs = 0.0
-    for t in range(int(ready_t + 60), int(ready_t + 60 + settling_s), 600):
-        body = _post(float(t), load=load)
+    # The first sample at the nominal cadence: the hotspot gradient relaxes with
+    # tau_w = 7 min, so by the ten-minute steps below its share of the step is
+    # already gone and only the oil's is still visible.
+    t = ready_t + 60
+    first = post_settled(t)
+    assert abs(first["residual_oil"]) > 5.0 and abs(first["residual_hs"]) > 7.0
+    assert not first["detection_eligible"] and first["alarm"] == "none"
+    # The grace counts from that first sample of the new revision, so this is
+    # the exact plant time at which the detector comes back.
+    grace_end = t + settling_s
+    while t + 600 < grace_end:
+        t += 600
+        body = post_settled(t)
         worst_oil = max(worst_oil, abs(body["residual_oil"]))
         worst_hs = max(worst_hs, abs(body["residual_hs"]))
         assert not body["detection_eligible"]
         assert (body["alarm"], body["cusum_pos"], body["cusum_neg"]) == ("none", 0.0, 0.0)
     # Issue #90's measurement, reproduced: the bias the grace covered would
-    # have been a critical alarm within a handful of samples at sigma = 0.3 K.
-    assert worst_oil > 5.0 and worst_hs > 7.0
+    # have been a critical alarm within a handful of samples at sigma = 0.3 K,
+    # and it is still above 5 K ten minutes in.
+    assert worst_oil > 5.0 and worst_hs > 5.0
+
+    # The first scored sample after the grace: the twin has reconverged, so the
+    # detector comes back to a quiet plant and stays at `none`.
+    scored = post_settled(grace_end)
+    t = grace_end
+    assert scored["detection_eligible"]
+    assert abs(scored["residual_oil"]) < 0.1 and abs(scored["residual_hs"]) < 0.1
+    assert (scored["alarm"], scored["cusum_pos"], scored["cusum_neg"]) == ("none", 0.0, 0.0)
+    for i in range(1, 4):
+        following = post_settled(t + 60 * i)
+        assert following["alarm"] == "none" and following["cusum_pos"] == 0.0
 
 
 def test_false_alarm_rate_at_the_calibrated_threshold() -> None:
@@ -449,39 +557,42 @@ def test_false_alarm_rate_at_the_calibrated_threshold() -> None:
     The input of the detector was measured on the real plant and is N(0,1) and
     independent (`docs/validation/cusum-4-2.md`), which is the hypothesis
     Page's ARL is defined under, so the rate can be measured on synthetic z
-    instead of 30 simulated days of plant per threshold. 200 streams of 20,000
-    samples at 60 s is 2,777 simulated days — enough to bound a rate stated per
-    30 days, not enough to resolve its third digit. Vectorized across the
-    streams it runs in under a second, so it needs no `slow` marker.
+    instead of 30 simulated days of plant per threshold. 4 million samples at
+    60 s is 2,778 simulated days, and the loop runs in about ten seconds.
+
+    It walks `CusumState.advance` and `next_alarm` — the functions `/twin/step`
+    itself calls — so a regression in either is a failure here, and what it
+    counts is an alarm episode: an entry into `warning` under the release band,
+    not a bare upcrossing of `h`. Those differ, and the upcrossings are the
+    larger of the two, because the band can only merge neighbouring episodes.
 
     This is the measurement that chose h = 12 over the plan's 5.0
     (`docs/validation/alarm-4-3.md`); it fails if either moves back.
     """
     config = CusumConfig()
+    alarm_config = AlarmConfig(h=config.h, release=default_release(config.h, config.k))
     rng = np.random.default_rng(11)
-    streams, length = 200, 20_000
-    z = rng.standard_normal((2, streams, length))
-    scores = np.zeros((4, streams))
-    episodes = np.zeros(streams, dtype=np.int64)
-    above = np.zeros(streams, dtype=bool)
-    for i in range(length):
-        scores[0] = np.maximum(0.0, scores[0] + z[0, :, i] - config.k)
-        scores[1] = np.maximum(0.0, scores[1] - z[0, :, i] - config.k)
-        scores[2] = np.maximum(0.0, scores[2] + z[1, :, i] - config.k)
-        scores[3] = np.maximum(0.0, scores[3] - z[1, :, i] - config.k)
-        now = scores.max(axis=0) >= config.h
-        # An episode is an upcrossing, which is what the state machine reports
-        # as one alarm; counting samples above h would count one event many
-        # times over.
-        episodes += now & ~above
-        above = now
+    samples = 4_000_000
+    state, alarm, episodes, upcrossings = CusumState(), Alarm.none, 0, 0
+    for chunk in range(samples // 500_000):
+        z = rng.standard_normal((500_000, 2))
+        del chunk
+        for i in range(z.shape[0]):
+            state = state.advance(z[i, 0], z[i, 1], config.k)
+            upcrossings += state.score >= config.h and alarm is Alarm.none
+            nxt = next_alarm(alarm, state.score, alarm_config)
+            episodes += nxt is not Alarm.none and alarm is Alarm.none
+            alarm = nxt
     samples_per_30d = 30 * 24 * 60
-    per_30d = episodes.sum() / (streams * length) * samples_per_30d
+    per_30d = episodes / samples * samples_per_30d
     assert per_30d < 1.0
     # And not zero: a measurement that never crosses h would pass the line
-    # above while measuring nothing. The expectation over 2,777 simulated days
+    # above while measuring nothing. The expectation over 2,778 simulated days
     # at 0.27 per 30 days is ~25 episodes.
-    assert episodes.sum() > 0
+    assert episodes > 0
+    # The band merges episodes, never splits them, so the table in the
+    # validation doc — which counts upcrossings — bounds this from above.
+    assert episodes <= upcrossings
     # The plan's original h = 5.0 is what this threshold replaced: ~247 per
     # 30 days on the same streams. Guards the direction of the calibration.
     assert CusumConfig(h=5.0).h < config.h

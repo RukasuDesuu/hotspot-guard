@@ -30,9 +30,12 @@ As faixas continuam as da spec §8: `none` abaixo de `h`, `warning` em `[h, 2h)`
   −0,01; ver `cusum-4-2.md`). Essa é exatamente a hipótese sob a qual o ARL de Page é definido, e
   é o que permite medir a taxa de falso alarme sobre `z` sintético em vez de 30 dias simulados de
   planta: 400 fluxos independentes × 30.000 amostras = 12 milhões de amostras de 60 s,
-  ou **8.333 dias simulados**, com os quatro acumuladores e `k = 0,5`. Um "episódio" é uma
-  subida acima de `h` (não uma amostra acima dele), que é o que a máquina de estados reporta como
-  um alarme.
+  ou **8.333 dias simulados**, com os quatro acumuladores e `k = 0,5`.
+  A tabela da seção 1 conta **subidas acima de `h`** — não amostras acima dele —, o que é um
+  limite superior para os alarmes que a máquina de estados abre: a banda de liberação só pode
+  juntar subidas vizinhas num episódio só, nunca separá-las. Na mesma sequência, as 31 subidas
+  brutas de um fluxo viram 23 episódios com a banda. `test_false_alarm_rate_at_the_calibrated_threshold`
+  mede os episódios, com `CusumState.advance` e `next_alarm`, que são as funções que a API chama.
 - **B — atraso de detecção da F-001.** A planta é o `plant.cpp` do firmware, compilado no host
   sobre a tabela diária, com os parâmetros trocados em `t_falha` por `τ_o × 1,4` (a definição da
   F-001 na spec §9) — o mesmo caminho do `plant_trajectory.cpp`, com um `main` que aceita

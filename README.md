@@ -163,8 +163,7 @@ pelo σ do seu canal. Configure `TWIN_CUSUM_K` (padrão `0.5`) e `TWIN_CUSUM_H`
 maior dos quatro acumuladores: `none` abaixo de `h`, `warning` em `[h, 2h)` e
 `critical` a partir de `2h`. Cada estado só é deixado quando o escore cai uma
 banda de liberação abaixo do limiar que o ativou (`TWIN_ALARM_RELEASE`, padrão
-`1.0` = 2k, isto é duas amostras quietas de decaimento), o que evita oscilação
-na fronteira. Um passo que o detector não pontuou — ensaio, carência, banda
+`1.0` com os padrões, isto é `2k`), o que evita oscilação na fronteira. Um passo que o detector não pontuou — ensaio, carência, banda
 ausente — volta a `none`, e cada transição vai para o log estruturado como
 `alarm_transition`, inclusive o fechamento de um alarme que uma lacuna
 descartou. Um replay devolve o alarme gravado enquanto os limiares e o `k` que
@@ -173,10 +172,14 @@ Se os limiares mudaram, o escore gravado continua válido e o alarme é derivado
 dele outra vez, sem histerese, de modo que a resposta nunca traz `none` ao lado
 de um escore acima de `h`; se o `k` mudou, não há escore válido e o alarme, os
 escores e a elegibilidade dizem juntos que não há evidência. A banda padrão é
-`2k`, ou metade de `h` quando `h < 2`. O padrão `h = 12,0` substitui o `5,0` do plano e saiu de
-medição: 0,27 episódios de falso alarme por 30 dias simulados contra 247,22,
-com a F-001 ainda detectada dentro da janela do Gate 4 → 5 quando a falha cai
-numa rampa de carga. Os números estão em
+`2k` — duas amostras quietas de decaimento ao `k` configurado, e não ao 0,5
+travado —, reduzida a `h / 2` quando `2k` chegaria ao próprio limiar. O padrão
+`h = 12,0` substitui o `5,0` do plano e saiu de medição: 0,27 episódios de
+falso alarme por 30 dias simulados contra 247,22. No único cenário de F-001
+medido dentro da janela do Gate 4 → 5, com a falha injetada às 18 h (o pico do
+perfil diário), o `warning` sai em 22 min e o `critical` em 30; às 06 h, o
+instante que a spec §9 prescreve para a suíte, o mesmo detector leva 48 e
+63 min. Os números por hora de injeção estão em
 [`docs/validation/alarm-4-3.md`](docs/validation/alarm-4-3.md).
 
 `detection_eligible` em `/twin/step` e `/twin/state` indica que a revisão

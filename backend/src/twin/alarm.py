@@ -14,12 +14,15 @@ Two things are not in the spec and are measured, not chosen —
   there; `TWIN_CUSUM_H` still overrides it.
 * **The release threshold.** Without it the state machine re-enters `warning`
   on every sample that crosses h back and forth. The accumulator decays by k
-  per quiet sample, so a deadband of 2k = 1.0 asks for two quiet samples
-  before the alarm clears — the cheapest band that cannot be undone by one
-  sample of noise. The band has to stay below h, so for the small thresholds a
-  test or an operator may set (`TWIN_CUSUM_H` under 2.0) the default is half of
-  h instead: a default that refuses an h the detector accepts would turn an
-  unusual-but-valid configuration into a crash at import.
+  per quiet sample, so the implicit band is `2k` — two quiet samples before the
+  alarm clears, the cheapest band that cannot be undone by one sample of noise.
+  It is computed from the configured `k`, not from the locked 0.5, so the two
+  samples hold whatever `TWIN_CUSUM_K` says. The band also has to stay below h,
+  so where `2k` would reach it — a small `TWIN_CUSUM_H`, a large
+  `TWIN_CUSUM_K` — the default falls back to `h / 2` and the band is worth
+  fewer samples: a default that refuses a configuration the detector accepts
+  would turn it into a crash at import. `AlarmConfig` reports what it got, and
+  `quiet_samples` says how many samples the band is actually worth.
 
 The two kinds of threshold compare differently, and the difference is the whole
 reason the band is stated in quiet samples:
@@ -38,9 +41,9 @@ import os
 from dataclasses import dataclass
 from enum import StrEnum
 
-# Deadband below each entry threshold, in units of the normalized residual.
-# 2k at the locked k = 0.5: two quiet samples of decay (see module docstring).
-DEFAULT_RELEASE = 1.0
+# Quiet samples of decay the implicit band is worth (see module docstring). The
+# band itself is this times `k`, so the promise holds for any configured `k`.
+DEFAULT_QUIET_SAMPLES = 2
 
 
 class Alarm(StrEnum):
@@ -56,7 +59,7 @@ class AlarmConfig:
     """Thresholds of the state machine. `h` is the detector's, so they cannot drift apart."""
 
     h: float
-    release: float = DEFAULT_RELEASE
+    release: float = float(DEFAULT_QUIET_SAMPLES) * 0.5
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.h) or self.h <= 0.0:
@@ -85,21 +88,30 @@ class AlarmConfig:
     def critical_off(self) -> float:
         return 2.0 * self.h - self.release
 
+    def quiet_samples(self, k: float) -> float:
+        """Quiet samples of decay the band is worth at this `k`. Infinite at k = 0."""
+        return math.inf if k == 0.0 else self.release / k
 
-def default_release(h: float) -> float:
-    """The implicit band for a given `h`: 2k, or half of h where that is too wide."""
-    return min(DEFAULT_RELEASE, h / 2.0)
+
+def default_release(h: float, k: float) -> float:
+    """The implicit band: `DEFAULT_QUIET_SAMPLES` of decay, capped at half of `h`.
+
+    `k = 0` means no deadband in the detector, so the accumulators never decay
+    and no number of quiet samples releases anything; the cap is all that is
+    left to go on.
+    """
+    return min(DEFAULT_QUIET_SAMPLES * k, h / 2.0) if k > 0.0 else h / 2.0
 
 
-def alarm_config_from_env(h: float) -> AlarmConfig:
-    """Read the release threshold from the environment; `h` comes from the detector."""
+def alarm_config_from_env(h: float, k: float) -> AlarmConfig:
+    """Read the release threshold from the environment; `h` and `k` come from the detector."""
     name = "TWIN_ALARM_RELEASE"
     raw = os.getenv(name)
     if raw is None:
         # Only the implicit band bends to h. A band given explicitly is still
         # validated against it, so a wrong value is reported, not silently
         # shrunk to something the operator did not ask for.
-        return AlarmConfig(h=h, release=default_release(h))
+        return AlarmConfig(h=h, release=default_release(h, k))
     try:
         release = float(raw)
     except ValueError as exc:
