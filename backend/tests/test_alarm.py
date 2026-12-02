@@ -38,10 +38,11 @@ def test_release_band_holds_each_state_below_its_entry_threshold() -> None:
     # Hysteresis: a state is left only once the score falls a whole release
     # band below the threshold that entered it.
     assert next_alarm(Alarm.warning, 11.5, CONFIG) is Alarm.warning
-    assert next_alarm(Alarm.warning, 11.0, CONFIG) is Alarm.warning
-    assert next_alarm(Alarm.warning, 10.999, CONFIG) is Alarm.none
-    assert next_alarm(Alarm.critical, 23.0, CONFIG) is Alarm.critical
-    assert next_alarm(Alarm.critical, 22.999, CONFIG) is Alarm.warning
+    # Release is exclusive, entry inclusive: the band is exactly `release / k`
+    # quiet samples, so a score sitting *on* the release threshold clears.
+    assert next_alarm(Alarm.warning, 11.0, CONFIG) is Alarm.none
+    assert next_alarm(Alarm.critical, 23.5, CONFIG) is Alarm.critical
+    assert next_alarm(Alarm.critical, 23.0, CONFIG) is Alarm.warning
     # Falling straight through both bands skips no state machine step: the
     # score decides, not the distance travelled.
     assert next_alarm(Alarm.critical, 5.0, CONFIG) is Alarm.none
@@ -54,7 +55,7 @@ def test_release_band_is_what_stops_the_chattering() -> None:
     with hysteresis and one per crossing without it — which is what a panel
     and a log reader see as a storm of alarms from a single event.
     """
-    oscillation = [12.0, 11.2, 12.1, 11.3, 12.2, 11.4] * 4
+    oscillation = [12.0, 11.5, 12.1, 11.6, 12.2, 11.7] * 4
     without = AlarmConfig(h=12.0, release=0.0)
     for config, expected in ((CONFIG, 1), (without, len(oscillation) // 2)):
         state = Alarm.none
@@ -83,8 +84,18 @@ def test_default_h_is_the_calibrated_threshold() -> None:
 
 def test_release_defaults_to_two_quiet_samples_of_decay() -> None:
     config = AlarmConfig(h=CusumConfig().h)
-    assert config.release == 2 * CusumConfig().k
+    k = CusumConfig().k
+    assert config.release == 2 * k
     assert (config.warning_off, config.critical_off) == (11.0, 23.0)
+    # The documented count, walked out on a quiet plant: `warning` entered at
+    # exactly h, then one quiet sample per step of decay. Two clear it, which is
+    # what `release / k` says and what the module docstring promises.
+    state, score, quiet = Alarm.warning, config.h, 0
+    while state is Alarm.warning:
+        score -= k
+        quiet += 1
+        state = next_alarm(state, score, config)
+    assert (quiet, state) == (2, Alarm.none)
 
 
 @pytest.mark.parametrize(("h", "release"), [(12.0, 1.0), (2.0, 1.0), (1.0, 0.5), (0.5, 0.25)])
@@ -302,6 +313,58 @@ def test_changing_k_restarts_the_hysteresis_with_the_accumulators(
     restarted = _post(last_t + 60, bias_k=(11.75 * 0.3))
     assert config.warning_off <= restarted["cusum_pos"] < config.warning_on
     assert restarted["alarm"] == "none"
+
+
+def test_reidentification_closes_the_alarm_in_the_log(
+    fresh_twin_store: TwinStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Activating a new fit drops the alarm to `none`, and that has to be logged.
+
+    The previous step's evidence belongs to the revision before the activation,
+    so looking it up under the current one finds nothing and the closure went
+    unrecorded: a consumer of the log was left with an episode still open
+    (review of #95).
+    """
+    ready_t = _settle(fresh_twin_store)
+    with caplog.at_level(logging.WARNING, logger="twin.alarm"):
+        last_t = ready_t
+        for i in range(1, 11):
+            last_t = ready_t + 60 * i
+            body = _post(last_t, bias_k=BIAS_K)
+        assert body["alarm"] == "warning"
+        # A new qualified fit: the settling grace restarts, so the next sample
+        # is not scored at all.
+        _activate_fit(fresh_twin_store, tau_o_s=model.NOMINAL.tau_o_s * 11 / 10)
+        after = _post(last_t + 60, bias_k=BIAS_K)
+        assert not after["detection_eligible"] and after["alarm"] == "none"
+    transitions = [
+        (r.__dict__["alarm_from"], r.__dict__["alarm_to"])
+        for r in caplog.records
+        if r.message == "alarm_transition"
+    ]
+    assert transitions == [("none", "warning"), ("warning", "none")]
+
+
+def test_replay_keeps_alarm_and_score_consistent_after_the_band_changes(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replay never pairs `none` with a score above `h`.
+
+    The recorded state is not reusable under a band it was not measured
+    against, but the score it is reported next to still is: so the alarm is
+    derived from that score again, with no hysteresis memory (review of #95).
+    """
+    ready_t = _settle(fresh_twin_store)
+    last_t = ready_t
+    for i in range(1, 11):
+        last_t = ready_t + 60 * i
+        body = _post(last_t, bias_k=BIAS_K)
+    assert body["alarm"] == "warning"
+
+    monkeypatch.setattr(twin.api, "alarm_config", AlarmConfig(h=12.0, release=0.0))
+    replayed = _post(last_t, bias_k=BIAS_K)
+    assert replayed["cusum_pos"] == body["cusum_pos"] >= twin.api.alarm_config.h
+    assert replayed["detection_eligible"] and replayed["alarm"] == "warning"
 
 
 def test_changing_the_threshold_discards_the_persisted_alarm(

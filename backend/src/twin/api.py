@@ -373,15 +373,30 @@ def _replay_step(session: str, sample: Sample, logged: tuple[Sample, TwinState])
         else None
     )
     scores = None if saved is None else saved.scores_for(cusum_config.k)
-    # The alarm follows the evidence it was derived from, exactly as the scores
-    # and `detection_eligible` do: a replay under another `k` or another
-    # threshold reports no alarm rather than a state the current configuration
-    # cannot justify. Answering `warning` next to `cusum_pos = 0.0` and
-    # `detection_eligible = false` would be a response contradicting itself.
-    alarm = Alarm.none
-    if saved is not None and scores is not None:
-        alarm = saved.alarm_for(alarm_config) or Alarm.none
-    return _respond(*logged, store.load_sigmas(session, sample.t), scores, alarm)
+    return _respond(
+        *logged, store.load_sigmas(session, sample.t), scores, _replayed_alarm(saved, scores)
+    )
+
+
+def _replayed_alarm(saved: CusumStep | None, scores: CusumState | None) -> Alarm:
+    """The alarm a replay reports: the recorded one, or what its score justifies now.
+
+    The recorded state is returned whenever the thresholds that produced it are
+    still in force, which is every replay the firmware can ever cause — it
+    never changes the configuration. Under thresholds changed since, the
+    recorded state is not reusable (its hysteresis was measured against a band
+    that no longer exists), but answering `none` next to a `cusum_pos` above `h`
+    would be a response contradicting itself. So the alarm is derived again from
+    the score that *is* reported, without hysteresis memory. A `k` that
+    invalidates the scores leaves nothing to derive it from, and then the whole
+    triple — alarm, scores, eligibility — reads as no evidence, as it already did.
+    """
+    if saved is None or scores is None:
+        return Alarm.none
+    recorded = saved.alarm_for(alarm_config)
+    if recorded is not None:
+        return recorded
+    return next_alarm(Alarm.none, scores.score, alarm_config)
 
 
 @app.post("/twin/step", response_model=StepResponse)
@@ -413,12 +428,15 @@ def twin_step(request: StepRequest) -> StepResponse:
         # or by a changed threshold unrecorded, and the history would read as
         # two openings in a row.
         previous_alarm = reported_alarm = Alarm.none
+        if prev_t is not None:
+            # Deliberately not restricted to the current revision: an alarm that
+            # a trial or an activation just dropped to `none` still has to be
+            # closed in the log, and its row belongs to the revision before.
+            reported_alarm = store.reported_alarm(session, prev_t) or Alarm.none
         if session_model.detection_eligible:
             revision = session_model.revision
             gap_s = 0.0 if prev_t is None else sample.t - prev_t
             saved = None if prev_t is None else store.load_cusum(session, prev_t, revision)
-            if saved is not None and saved.alarm is not None:
-                reported_alarm = saved.alarm
             if prev_t is None or gap_s > CUSUM_SETTLING_GAP_S:
                 settling_since = sample.t
             elif saved is not None and saved.k is not None:

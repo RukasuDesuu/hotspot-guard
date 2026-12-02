@@ -85,11 +85,17 @@ invisível por construção, e nenhum limiar conserta isso. Mediana `warning`/`c
 | min | 84/104 | 54/74 | 163/181 | 48/63 | 38/54 | 54/75 | 77/337 | 213/225 | 87/100 | **22/30** | 31/47 | 30/40 |
 
 A conta que explica a coluna das 06 h: nos 30 min seguintes à injeção o resíduo de óleo tem média
-de −0,086 K, ou **0,29 σ**. A evidência acumulada na janela inteira é
-`Σz/√n = 1,57 σ` — abaixo do que *qualquer* detector precisa para decidir contra uma taxa de
-falso alarme de 1 em 43.200 amostras. Ou seja: às 06 h o Gate 4 → 5 não é uma questão de
-calibração, é aritmeticamente impossível. Às 18 h a mesma janela vale 5,72 σ, e o gate passa com
-margem (22 min contra 30, 30 min contra 45).
+de −0,086 K, ou **0,29 σ**, e a evidência acumulada na janela inteira é `Σz/√n = 1,57 σ`, contra
+5,72 σ às 18 h.
+
+**O que esse número diz, e o que não diz.** `Σz/√n` é a projeção do resíduo de óleo sobre um viés
+constante, que é a alternativa para a qual o CUSUM de Page é ótimo — por isso ele explica o atraso
+do detector configurado. Ele **não** limita um detector que explore a forma temporal do resíduo
+(a assinatura da F-001 é uma rampa, não um degrau) nem um que combine os dois canais, e portanto
+não é uma prova de impossibilidade. O que está medido, e é o que sustenta a discussão do
+Gate 4 → 5, é mais estreito: **o CUSUM desta tarefa, com `k = 0,5` e `h = 12`, perde o prazo nesse
+cenário — 48 min para `warning` e 63 min para `critical`, contra os 30 e 45 do gate.** Às 18 h o
+mesmo detector passa com margem (22 e 30 min).
 
 **Consequência para o Gate 4 → 5 e para a Fase 5:** o atraso varia de 22 a 213 min conforme a
 hora, e o cenário da spec §9 ("falha injetada em t = 6 h") cai num trecho onde ele é de 48/63 min.

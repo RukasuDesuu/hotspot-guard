@@ -521,6 +521,23 @@ class TwinStore:
             row[8],
         )
 
+    def reported_alarm(self, session_id: str, t: float) -> Alarm | None:
+        """The alarm recorded at ``t``, regardless of the revision that produced it.
+
+        ``load_cusum`` filters by revision, which is right for evidence: scores
+        from a superseded fit must not advance the current one. The transition
+        log needs the opposite, because what it has to close is the alarm the
+        API last *answered* — and a trial starting, or a new model activating,
+        is precisely when the answer drops to ``none`` while the previous row
+        belongs to the revision before it.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT alarm FROM step_cusum WHERE session_id = ? AND t = ?",
+                (session_id, t),
+            ).fetchone()
+        return None if row is None or row[0] is None else Alarm(row[0])
+
     def legacy_cusum_origin(
         self, session_id: str, revision: int, max_gap_s: float, first_t: float | None
     ) -> float | None:

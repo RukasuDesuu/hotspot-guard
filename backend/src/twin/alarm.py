@@ -20,6 +20,17 @@ Two things are not in the spec and are measured, not chosen —
   test or an operator may set (`TWIN_CUSUM_H` under 2.0) the default is half of
   h instead: a default that refuses an h the detector accepts would turn an
   unusual-but-valid configuration into a crash at import.
+
+The two kinds of threshold compare differently, and the difference is the whole
+reason the band is stated in quiet samples:
+
+* **Entry** is inclusive, as spec §8 writes the bands: `h <= warning`, `2h <=
+  critical`.
+* **Release** is exclusive: the state holds while the score is *above*
+  `threshold - release`. After exactly `release / k` quiet samples the score has
+  decayed to that value and the alarm clears, so a band of 2k is two quiet
+  samples and not three. An inclusive release would hold one sample longer than
+  the band says.
 """
 
 import math
@@ -104,15 +115,18 @@ def next_alarm(previous: Alarm, score: float | None, config: AlarmConfig) -> Ala
     evidence, so the alarm clears rather than freezing at its last value: a
     `warning` held through 12 h of settling grace would be read as a live
     fault by whoever is looking at the panel.
+
+    Entry is inclusive and release exclusive (see the module docstring), so
+    `release / k` quiet samples clear the alarm — no more and no less.
     """
     if score is None:
         return Alarm.none
     if score >= config.critical_on:
         return Alarm.critical
-    if previous is Alarm.critical and score >= config.critical_off:
+    if previous is Alarm.critical and score > config.critical_off:
         return Alarm.critical
     if score >= config.warning_on:
         return Alarm.warning
-    if previous is not Alarm.none and score >= config.warning_off:
+    if previous is not Alarm.none and score > config.warning_off:
         return Alarm.warning
     return Alarm.none
