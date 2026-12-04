@@ -10,6 +10,9 @@ que a pasta continha nessa data. As regras de formatação de um edital mudam a 
 própria ficha pede que se confira o edital do evento ou da revista de destino — quando houver
 divergência, **o edital vence este documento**, e este documento é que deve ser corrigido.
 
+O rascunho do artigo e as regras de formato estão em [`artigo/`](artigo/) — veja
+[`artigo/README.md`](artigo/README.md) para o fluxo de conversão para o `.docx` do modelo.
+
 ## O que a pasta do Drive espera
 
 A pasta tem quatro subpastas. Em 2026-12-04, duas estavam vazias:
