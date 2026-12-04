@@ -55,6 +55,12 @@ Distribuição de páginas sugerida pelo modelo, sobre o total de 15 a 25:
 **O edital do evento ou da revista de destino vence estas regras.** O modelo diz isso
 explicitamente, porque as regras mudam a cada edição.
 
+## Dados dos autores
+
+A parte versionável da ficha de dados — identificação do projeto, autoria e estado do checklist —
+está em [`ficha-dados.md`](ficha-dados.md). CPF, celular e e-mail pessoal **não** entram neste
+repositório, que é público: existem só na cópia do Drive.
+
 ## Como editar
 
 - Um parágrafo por linha lógica, sem quebrar frases no meio: o diff fica legível e a revisão por

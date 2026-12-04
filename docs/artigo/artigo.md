@@ -384,10 +384,14 @@ Nomes só na versão final aprovada. Preencher conforme o que cada um de fato ex
 
 | Autor | Papéis CRediT | O que fez no projeto |
 |---|---|---|
-| Autor 1 | [ Conceituação; Metodologia; Software; Escrita – rascunho original ] | [ parte concreta ] |
-| Autor 2 | [ Software; Validação; Visualização ] | [ parte concreta ] |
-| Autor 3 | [ Investigação; Análise formal; Curadoria de dados ] | [ parte concreta ] |
+| Autor 1 | Conceituação; Metodologia; Software; Validação; Administração do projeto; Escrita – rascunho original | Concepção do sistema e organização do repositório e da integração contínua; planta térmica embarcada com integração de Runge-Kutta de passo fixo; camada de sensores com ruído e viés; perfil diário de carga; modelo do gêmeo no serviço; estimador de vida consumida |
+| Autor 2 | Software; Análise formal; Validação; Curadoria de dados; Visualização | Contrato e instrumentação da interface de amostragem; persistência do estado por sessão; cálculo do resíduo; identificação paramétrica completa, da projeção do ensaio aos intervalos simultâneos e à qualificação; propagação de incerteza por Monte Carlo; detector CUSUM; painel embarcado |
+| Autor 3 | Software; Investigação; Validação | Cliente de comunicação embarcado com tempo limite e repetição; buffer circular offline e drenagem do backlog; bancada de ensaio do enlace, com medição de deriva, tempo de ida e volta e registro das amostras |
 | Orientador | Supervisão; Administração do projeto; Escrita – revisão e edição | Orientação técnica, revisão crítica e aprovação da versão final |
+
+<!-- A atribuição acima vem do histórico da main, levantado em docs/artigo/ficha-dados.md.
+A ordem dos autores é decisão do grupo com o orientador; a numeração aqui segue a proposta
+daquele arquivo. O mapeamento de Autor N para nome está lá, fora da versão às cegas. -->
 
 # Declarações finais
 
