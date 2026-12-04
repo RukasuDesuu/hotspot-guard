@@ -30,12 +30,12 @@ que o grupo usa para todos os projetos, e tem de ser corrigido na cópia do Driv
 A ordem abaixo é uma **proposta**, derivada do histórico do repositório; a ordem de autoria é
 decisão do grupo e do orientador. O orientador é sempre o último autor.
 
-| # | Autor | Nome de citação | ORCID | GitHub | Commits na `main` |
-|---|---|---|---|---|---|
-| 1 | Lucas Camargo Ekroth | EKROTH, L. C. | 0009-0004-5589-7860 | `RukasuDesuu` | 13 |
-| 2 | César Kerber | KERBER, C. | 0009-0002-3987-0575 | `Kerbec04` | 20 |
-| 3 | Paulo Rangel | RANGEL, P. | 0009-0008-6492-0339 | `Polol8` | 5 |
-| 4 | Valdeci Donizete Gonçalves | GONÇALVES, V. D. | 0009-0006-0188-4540 | — | — |
+| # | Autor | Nome de citação | ORCID | Lattes | GitHub | Commits na `main` |
+|---|---|---|---|---|---|---|
+| 1 | Lucas Camargo Ekroth | EKROTH, L. C. | 0009-0004-5589-7860 | [3250286243236473](https://busca-cv-lattes.cnpq.br/curriculo/3250286243236473) | `RukasuDesuu` | 13 |
+| 2 | César Kerber | KERBER, C. | 0009-0002-3987-0575 | [8702615252166014](https://busca-cv-lattes.cnpq.br/curriculo/8702615252166014) | `Kerbec04` | 20 |
+| 3 | Paulo Rangel | RANGEL, P. | 0009-0008-6492-0339 | [9284296094660951](https://busca-cv-lattes.cnpq.br/curriculo/9284296094660951) | `Polol8` | 5 |
+| 4 | Valdeci Donizete Gonçalves | GONÇALVES, V. D. | 0009-0006-0188-4540 | [0152260110100348](http://lattes.cnpq.br/0152260110100348) | — | — |
 
 Afiliação dos três alunos: Graduando em Engenharia de Controle e Automação, IFSP, Câmpus São José
 dos Campos. Do orientador: Professor Titular, IFSP, Câmpus São José dos Campos.
@@ -47,9 +47,7 @@ A contagem de commits mede volume, não contribuição: o bootstrap do repositó
 modelo físico e a coordenação do trabalho não aparecem nela. Ela está aqui como evidência, não como
 critério.
 
-Dados do orientador, conforme a ficha oficial: nome de citação GONÇALVES, V. D.;
-e-mail `valdecidgoncalves@ifsp.edu.br`; ORCID 0009-0006-0188-4540; Lattes
-<http://lattes.cnpq.br/0152260110100348>.
+E-mail do orientador, conforme a ficha oficial: `valdecidgoncalves@ifsp.edu.br`.
 
 ### O que cada autor fez
 
@@ -73,7 +71,7 @@ Nenhum item pode ser marcado ainda.
 | 2. Grafia dos nomes conferida | Pendente — depende do nome de citação de cada aluno |
 | 3. Figuras em alta resolução | Pendente — subpasta 02 vazia |
 | 4. Vídeo de até 30 s | Pendente — subpasta 03 vazia |
-| 5. ORCID e Lattes ativos | Parcial — os três ORCID estão informados; falta o Lattes |
+| 5. ORCID e Lattes ativos | Pronto — ORCID e Lattes dos três informados; conferir se cada currículo está atualizado |
 | 6. Dados pessoais completos | Pendente — só na cópia do Drive |
 
 ## 4. O que ainda falta, e de onde vem
@@ -81,7 +79,6 @@ Nenhum item pode ser marcado ainda.
 | Falta | Onde se obtém |
 |---|---|
 | Confirmação do nome completo e do nome de citação | Cada autor; tem de ser igual no artigo, no ORCID e no Lattes |
-| Lattes dos três alunos | <https://lattes.cnpq.br/> |
 | CPF, celular e e-mail institucional | Só na cópia do Drive — não versionar |
 | Evento ou revista de destino | Decisão do grupo com o orientador; define formato e padrão de referências |
 | Ordem de autoria | Decisão do grupo com o orientador |
