@@ -3,6 +3,7 @@
 #include <math.h>
 #include <unity.h>
 
+#include "fault_inject.h"
 #include "trial_control.h"
 #include "twin_client.h"
 
@@ -35,6 +36,15 @@ trial_control::Controller g_test_trial;
 void dashboard_trial_tick(double t_sim_s, trial_signal::Profile& profile) {
   g_test_trial.apply(t_sim_s, profile);
 }
+// Idem para a injeção de falha: o Controller real, chamado do ponto do loop
+// onde a task HTTP publicaria o efeito.
+fault_inject::Controller g_test_fault;
+fault_inject::Effect dashboard_fault_tick(double t_sim_s, bool& activated,
+                                          fault_inject::Status& status) {
+  activated = g_test_fault.apply(t_sim_s);
+  status = g_test_fault.status();
+  return g_test_fault.effect();
+}
 bool twin_client_submit(const TwinSample& sample) {
   ++submitted;
   last_sample = sample;
@@ -52,6 +62,9 @@ void setUp() {
   submitted = 0;
   g_profile = trial_signal::Profile();
   g_test_trial = trial_control::Controller();
+  g_test_fault = fault_inject::Controller();
+  g_fault_effect = fault_inject::kNoFault;
+  TEST_ASSERT_TRUE(g_sensors.setBias(sensors::kHotspot, sensors::kDefaultBiasK));
   g_tick_count = 0;
   g_next_tick_ms = 0;
 }
@@ -117,9 +130,110 @@ void test_backend_request_starts_the_trial_at_the_next_sample_without_reset() {
   TEST_ASSERT_DOUBLE_WITHIN(1e-6, 0.3, last_sample.k_load_before);
 }
 
+void test_injected_overload_reaches_the_plant_and_the_published_sample() {
+  setup();
+  g_profile = trial_signal::Profile();  // Perfil diário, sem o ensaio de boot
+  for (unsigned tick = 1; tick <= 10; ++tick) {
+    clock_ms = tick * 1000U;
+    loop();
+  }
+  const double daily = last_sample.k_load;
+  TEST_ASSERT_EQUAL(fault_inject::Reply::kAccepted,
+                    g_test_fault.request(fault_inject::Type::kCyclicOverload));
+  clock_ms = 11000U;
+  loop();
+  // A sobrecarga vale do instante da ativação em diante: a planta puxa 1.3× o
+  // perfil e a amostra reporta o mesmo 1.3×, senão o twin veria a temperatura
+  // da sobrecarga ao lado de uma carga nominal.
+  TEST_ASSERT_EQUAL_DOUBLE(660.0, last_sample.t_sim_s);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.3 * load_profile::KAt(660.0), last_sample.k_load);
+  TEST_ASSERT_GREATER_THAN_DOUBLE(daily, last_sample.k_load);
+  // Fora do ensaio o perfil diário não tem transição e não há metadado de
+  // intervalo: a escala não inventa um.
+  TEST_ASSERT_FALSE(last_sample.has_load_before);
+  clock_ms = 12000U;
+  loop();
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.3 * load_profile::KAt(720.0), last_sample.k_load);
+}
+
+void test_the_interval_metadata_is_scaled_by_the_fault_that_produced_it() {
+  setup();  // Ensaio de identificação ligado neste arquivo: há transição em 0
+  TEST_ASSERT_EQUAL(fault_inject::Reply::kAccepted,
+                    g_test_fault.request(fault_inject::Type::kCyclicOverload));
+  clock_ms = 1000U;
+  loop();
+  // A falha entra em 60 s, depois de o intervalo [0, 60) ter sido integrado
+  // nominal: o metadado desse intervalo tem de continuar nominal, senão a
+  // primeira amostra sob F-005 diz ao twin que a sobrecarga já valia antes.
+  TEST_ASSERT_TRUE(last_sample.has_load_before);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 0.3, last_sample.k_load_before);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 1.3 * 0.3, last_sample.k_load);
+  clock_ms = 2000U;
+  loop();
+  // Já sob a falha, o intervalo [60, 120) foi integrado em 1.3× e o metadado
+  // acompanha.
+  TEST_ASSERT_TRUE(last_sample.has_load_before);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 1.3 * 0.3, last_sample.k_load_before);
+}
+
+void test_injected_sensor_bias_goes_to_the_sensor_and_not_to_the_ode() {
+  setup();
+  g_profile = trial_signal::Profile();
+  clock_ms = 1000U;
+  loop();
+  const double hotspot = static_cast<double>(last_sample.theta_hs_meas_k);
+  TEST_ASSERT_EQUAL(fault_inject::Reply::kAccepted,
+                    g_test_fault.request(fault_inject::Type::kHotspotBias));
+  clock_ms = 2000U;
+  loop();
+  // O bias entra na leitura — +2 K sobre a verdade, a menos do ruído de
+  // σ = 0.3 K — enquanto a carga publicada e os parâmetros seguem nominais.
+  TEST_ASSERT_EQUAL_FLOAT(2.0f, g_sensors.config(sensors::kHotspot).bias_k);
+  TEST_ASSERT_DOUBLE_WITHIN(1.5, hotspot + 2.0, static_cast<double>(last_sample.theta_hs_meas_k));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, load_profile::KAt(120.0), last_sample.k_load);
+  TEST_ASSERT_EQUAL_FLOAT(sensors::kDefaultBiasK, g_sensors.config(sensors::kOil).bias_k);
+  // E sai quando a falha é removida: a suíte roda o cenário seguinte na mesma
+  // sessão, sem reiniciar o ESP32.
+  TEST_ASSERT_EQUAL(fault_inject::Reply::kAccepted,
+                    g_test_fault.request(fault_inject::Type::kNone));
+  clock_ms = 3000U;
+  loop();
+  TEST_ASSERT_EQUAL_FLOAT(sensors::kDefaultBiasK, g_sensors.config(sensors::kHotspot).bias_k);
+}
+
+void test_the_fan_failure_slows_the_oil_down_without_moving_the_load() {
+  setup();
+  g_profile = trial_signal::Profile();
+  TEST_ASSERT_EQUAL(fault_inject::Reply::kAccepted,
+                    g_test_fault.request(fault_inject::Type::kFanFailure));
+  for (unsigned tick = 1; tick <= 120; ++tick) {
+    clock_ms = tick * 1000U;
+    loop();
+  }
+  const double faulty_oil = plant_state().theta_oil_k;
+  // Mesmo trecho de perfil, planta nominal: τ_o × 1.4 atrasa o óleo, então as
+  // duas trajetórias não podem coincidir. É o efeito que o CUSUM persegue.
+  clock_ms = 0;
+  g_tick_count = 0;
+  g_test_fault = fault_inject::Controller();
+  g_fault_effect = fault_inject::kNoFault;
+  setup();
+  g_profile = trial_signal::Profile();
+  for (unsigned tick = 1; tick <= 120; ++tick) {
+    clock_ms = tick * 1000U;
+    loop();
+  }
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, load_profile::KAt(7200.0), last_sample.k_load);
+  TEST_ASSERT_TRUE(fabs(faulty_oil - plant_state().theta_oil_k) > 0.05);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_backend_request_starts_the_trial_at_the_next_sample_without_reset);
+  RUN_TEST(test_injected_overload_reaches_the_plant_and_the_published_sample);
+  RUN_TEST(test_the_interval_metadata_is_scaled_by_the_fault_that_produced_it);
+  RUN_TEST(test_injected_sensor_bias_goes_to_the_sensor_and_not_to_the_ode);
+  RUN_TEST(test_the_fan_failure_slows_the_oil_down_without_moving_the_load);
   RUN_TEST(test_boot_and_loop_publish_the_active_profile_and_left_limit);
   RUN_TEST(test_main_preserves_input_and_metadata_at_every_trial_transition);
   return UNITY_END();

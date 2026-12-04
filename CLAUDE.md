@@ -62,9 +62,12 @@ firmware/    PlatformIO project (Arduino-ESP32). Thermal plant ODE + RK4 (`plant
              and run on the `native` env against the Arduino stubs in `test/native_stubs/`; `tools/`
              holds host-side helpers (profile generation, the plant trajectory used by the backend
              tests, link and panel harnesses). The identification test signal (step + PRBS) is
-             `trial_signal.cpp`, built in with `-DTWIN_IDENTIFICATION_TRIAL=1`;
-             `POST /fault/inject` arrives in Fase 4 (task 4.5), and the CUSUM/band/hypothesis
-             overlay on the panel in task 4.6.
+             `trial_signal.cpp`, built in with `-DTWIN_IDENTIFICATION_TRIAL=1`. `fault_inject.cpp`
+             is the injectable-fault whitelist of spec §9 plus the controller behind
+             `POST /fault/inject` (task 4.5); the degradation itself is inline in
+             `fault_inject.h` so that the host harness `tools/plant_trajectory.cpp --fault`
+             shares it instead of copying it. The CUSUM/band/hypothesis overlay on the panel is
+             task 4.6.
 backend/     FastAPI. `src/twin/api.py` serves `/health`, `POST /twin/step` (prediction, residual,
              consumed life and the residual σ), `GET /twin/state` and `POST /twin/identify`;
              `model.py` is the IEC ODE on LSODA, `life.py` the
@@ -77,8 +80,8 @@ backend/     FastAPI. `src/twin/api.py` serves `/health`, `POST /twin/step` (pre
              band on the residual (task 4.1). `detect.py` is the bilateral CUSUM (task 4.2),
              `alarm.py` the none/warning/critical state machine with hysteresis (task 4.3) and
              `diagnose.py` the heuristic hypothesis from the residual pattern and the load
-             (task 4.4); what remains of Fase 4 is the firmware's `POST /fault/inject` (4.5) and
-             the panel overlay (4.6). The 20-seed battery that closed
+             (task 4.4); what remains of Fase 4 is the panel overlay (4.6).
+             The 20-seed battery that closed
              Gate 3 → 4 is `tests/test_gate_3_4.py`, marked `slow`.
 wokwi/       diagram.json (ESP32 devkit + SSD1306 OLED + 4 LEDs), wokwi.toml, run_gate_1_2.sh
 suite/       system test suite: README + empty scenarios/;

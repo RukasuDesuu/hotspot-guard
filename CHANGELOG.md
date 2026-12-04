@@ -11,6 +11,21 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **Firmware: injeção de falha `POST /fault/inject` (#27, tarefa 4.5).** O
+  painel passa a servir `GET /fault` e `POST /fault/inject`, autenticados pelo
+  cabeçalho `X-Fault-Token` (401 sem ele ou com valor errado; o token vem de
+  `-DTWIN_FAULT_TOKEN`, default `hotspot-local`, e vazio desregistra as duas
+  rotas). O corpo é `{"type": "F-001".."F-005"|"none"}`: a whitelist é o enum
+  de `fault_inject`, não há caminho que aceite multiplicadores vindos da rede,
+  e cada tipo aplica exatamente os números da tabela da spec §9. Como o ensaio,
+  o pedido é aplicado pelo loop da planta na fronteira de 60 s e antes da
+  amostra, então nenhum intervalo reportado mistura duas plantas; repetir o
+  pedido é idempotente e não desloca o instante da injeção (é dele que sai o
+  atraso que o Gate 4 → 5 mede), uma segunda falha com uma ativa é 409 e
+  `"none"` limpa. A ativação vira uma linha `fault:` no log serial com o tipo,
+  o instante simulado e o efeito inteiro. A F-004 vai para o bias do sensor de
+  hotspot, não para a EDO. `/twin/*` não muda, logo não há bump de versão da
+  API.
 - **API 0.14.0 — hipótese heurística de falha (#26).** `/twin/step` passa a
   popular `fault_hypothesis` (`cooling_loss`, `sensor_bias`, `aging`,
   `overload` ou `null`) a partir do padrão do resíduo e da carga, pela árvore
@@ -289,6 +304,11 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 de versão.
 
 ### Alterado
+- `firmware/tools/plant_trajectory.cpp --fault` passa a usar a degradação de
+  `src/fault_inject.h`, o mesmo header do endpoint `POST /fault/inject`, em vez
+  de uma cópia da aritmética: uma segunda cópia faria a bateria medir uma
+  planta que o ESP32 não roda. A CLI e a trajetória não mudam (saída byte a
+  byte idêntica nos cenários F-001, F-002, F-003, F-005 e no nominal).
 - Firmware: a condição inicial da planta (t_sim = 0) vai como primeira
   amostra, antes do primeiro passo de integração. Sem ela a sessão começava em
   t = 60 s com K(60) e o twin, que inicializa em regime permanente para o K

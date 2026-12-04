@@ -233,6 +233,39 @@ Medições, protocolos e limitações em [`docs/validation/diagnosis-4-4.md`](va
 
 **Gate 4 → 5:** Injetar F-001 (ventilador queimado) manualmente e observar: alarme `warning` < 30 min sim, `critical` < 45 min sim, hipótese classificada corretamente.
 
+### Decisões da 4.5
+
+- **A whitelist é o enum, não uma validação de faixa.** `POST /fault/inject` aceita
+  `{"type": "F-001".."F-005"|"none"}` e nada mais: os multiplicadores saem de uma tabela que é a
+  transcrição da spec §9, e nenhum caminho leva número da rede até a EDO. Um corpo com
+  `mul_tau_o` é recusado inteiro, mesmo trazendo um tipo válido ao lado. Uma planta degradada por
+  números arbitrários produziria um resíduo que nenhum cenário descreve, e as medições de
+  `docs/validation/` deixariam de servir de comparação.
+- **Uma falha por vez.** Trocar de tipo com uma falha pendente ou ativa é 409; para trocar,
+  limpe com `"none"`, que é sempre aceito e devolve a planta ao nominal na fronteira seguinte.
+  A suíte da spec §9 injeta uma falha por run, e somar duas não é cenário de ninguém. Repetir o
+  mesmo tipo é idempotente e **não** desloca `since_s`: é desse instante que sai o atraso de
+  detecção do Gate 4 → 5, e um cliente que perdeu a resposta e reenvia não pode reiniciar a
+  contagem.
+- **A injeção entra na fronteira de 60 s, pelo caminho do ensaio da 3.5.** A task HTTP só
+  enfileira; quem troca os parâmetros é o loop da planta, depois de integrar e antes de montar a
+  amostra. Assim nenhum intervalo reportado mistura duas plantas, e a rede nunca entra no RK4. O
+  metadado `I_load_before`, que descreve o intervalo recém-integrado, é escalado pela falha que
+  valia *nele*, não pela que acabou de entrar.
+- **A F-004 vai ao sensor, não à EDO.** O bias de +2 K é aplicado em
+  `sensors::SensorArray::setBias`, com a planta nominal. É essa diferença — resíduo num canal só,
+  sem assinatura térmica — que o ramo `sensor_bias` da árvore da 4.4 procura; injetá-lo na EDO
+  faria a F-004 virar uma falha térmica de verdade e o teste de classificação medir outra coisa.
+- **Token no cabeçalho `X-Fault-Token`, e o default é público.** O plano §9 reserva autenticação
+  para esta rota; o que o token impede é acidente na rede local (um script, uma aba esquecida),
+  não um atacante, e por isso a regra da spec §5 de não expor a porta à internet continua sendo a
+  proteção real. `-DTWIN_FAULT_TOKEN=""` desregistra as duas rotas, que respondem 404: um firmware
+  que não vai injetar falha não fica com a superfície aberta.
+- **A degradação é uma só, compartilhada com o harness de host.** `fault_inject.h` tem a
+  aritmética inline, e `tools/plant_trajectory.cpp --fault` passou a usá-la em vez da cópia que
+  tinha. As trajetórias dos cenários medidos nas 4.3 e 4.4 seguem byte a byte idênticas à versão
+  anterior, o que é a verificação de que a troca não mexeu em nenhuma medição já registrada.
+
 ### Decisões da 4.3 (medidas, não escolhidas)
 
 Medições, protocolos e limitações em [`docs/validation/alarm-4-3.md`](validation/alarm-4-3.md).

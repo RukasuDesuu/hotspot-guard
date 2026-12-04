@@ -7,6 +7,12 @@
 
 #include "trial_control.h"
 
+// Token de /fault/inject. Default fixo e público: o que ele impede é acidente
+// na rede local, não um atacante (ver dashboard.h). Vazio desliga as rotas.
+#ifndef TWIN_FAULT_TOKEN
+#define TWIN_FAULT_TOKEN "hotspot-local"
+#endif
+
 namespace {
 
 // Task própria, e não handleClient() no loop(): o WebServer espera até 5 s
@@ -32,6 +38,17 @@ char g_data[kDashboardDataMaxLen];
 portMUX_TYPE g_trial_lock = portMUX_INITIALIZER_UNLOCKED;
 trial_control::Controller g_trial;
 char g_trial_json[trial_control::kStatusMaxLen];
+
+// Mesma divisão de tarefas do ensaio: a task HTTP enfileira, o loop da planta
+// aplica. Trava própria para que um POST de falha não espere por um tick que
+// está mexendo no ensaio, e vice-versa.
+portMUX_TYPE g_fault_lock = portMUX_INITIALIZER_UNLOCKED;
+fault_inject::Controller g_fault;
+char g_fault_json[fault_inject::kStatusMaxLen];
+
+constexpr char kFaultToken[] = TWIN_FAULT_TOKEN;
+constexpr bool kFaultEnabled = sizeof(kFaultToken) > 1;
+constexpr char kFaultTokenHeader[] = "X-Fault-Token";
 
 void HandlePage() {
   g_server.send_P(200, "text/html; charset=utf-8", kDashboardPage, kDashboardPageLen);
@@ -98,12 +115,75 @@ void HandleTrialCancel() {
   SendTrial(reply == trial_control::Reply::kAccepted ? 202 : 409);
 }
 
+// Responde o estado da falha com o código dado, sempre lendo status e efeito
+// na mesma seção crítica: um apply() entre as duas leituras devolveria um tipo
+// que não casa com os multiplicadores, que é o oposto do que esta resposta
+// serve para provar.
+void SendFault(int code) {
+  portENTER_CRITICAL(&g_fault_lock);
+  const fault_inject::Status st = g_fault.status();
+  const fault_inject::Effect effect = g_fault.effect();
+  portEXIT_CRITICAL(&g_fault_lock);
+  const size_t n =
+      fault_inject::format_status(st, effect, kTwinSessionId, g_fault_json, sizeof(g_fault_json));
+  if (n == 0) {
+    g_server.send_P(500, "text/plain", "fault buffer too small");
+    return;
+  }
+  g_server.sendHeader("Cache-Control", "no-store");
+  g_server.send_P(code, "application/json", g_fault_json, n);
+}
+
+// Autenticação do /fault/inject. Comparação em tempo constante não entra aqui
+// de propósito: o segredo é público (dashboard.h) e um timing attack contra ele
+// não ganharia nada que ler o build flag não dê.
+bool FaultAuthorized() {
+  if (!g_server.hasHeader(kFaultTokenHeader)) return false;
+  return g_server.header(kFaultTokenHeader) == kFaultToken;
+}
+
+void HandleFaultStatus() {
+  if (!FaultAuthorized()) {
+    g_server.send_P(401, "text/plain", "missing or wrong X-Fault-Token");
+    return;
+  }
+  SendFault(200);
+}
+
+void HandleFaultInject() {
+  if (!FaultAuthorized()) {
+    g_server.send_P(401, "text/plain", "missing or wrong X-Fault-Token");
+    return;
+  }
+  const String& body = g_server.arg("plain");
+  fault_inject::Type type = fault_inject::Type::kNone;
+  if (!fault_inject::parse_inject(body.c_str(), body.length(), type)) {
+    g_server.send_P(400, "text/plain",
+                    "expected {\"type\": \"F-001\"|\"F-002\"|\"F-003\"|\"F-004\"|\"F-005\"|"
+                    "\"none\"}");
+    return;
+  }
+  portENTER_CRITICAL(&g_fault_lock);
+  const fault_inject::Reply reply = g_fault.request(type);
+  portEXIT_CRITICAL(&g_fault_lock);
+  SendFault(reply == fault_inject::Reply::kAccepted ? 202 : 409);
+}
+
 void ServerTask(void*) {
   g_server.on("/", HTTP_GET, HandlePage);
   g_server.on("/data", HTTP_GET, HandleData);
   g_server.on("/trial", HTTP_GET, HandleTrialStatus);
   g_server.on("/trial/start", HTTP_POST, HandleTrialStart);
   g_server.on("/trial/cancel", HTTP_POST, HandleTrialCancel);
+  if (kFaultEnabled) {
+    // O WebServer descarta cabeçalhos não declarados, então o token precisa
+    // ser coletado explicitamente — sem isto hasHeader() é sempre falso e todo
+    // POST legítimo levaria 401.
+    const char* headers[] = {kFaultTokenHeader};
+    g_server.collectHeaders(headers, 1);
+    g_server.on("/fault", HTTP_GET, HandleFaultStatus);
+    g_server.on("/fault/inject", HTTP_POST, HandleFaultInject);
+  }
   g_server.begin();
   for (;;) {
     g_server.handleClient();
@@ -124,4 +204,17 @@ void dashboard_trial_tick(double t_sim_s, trial_signal::Profile& profile) {
   portENTER_CRITICAL(&g_trial_lock);
   g_trial.apply(t_sim_s, profile);
   portEXIT_CRITICAL(&g_trial_lock);
+}
+
+fault_inject::Effect dashboard_fault_tick(double t_sim_s, bool& activated,
+                                          fault_inject::Status& status) {
+  // apply() é aritmética sobre um struct de valores: cabe na seção crítica sem
+  // atrasar a task HTTP. O log fica com o chamador, fora dela, porque Serial
+  // bloqueia.
+  portENTER_CRITICAL(&g_fault_lock);
+  activated = g_fault.apply(t_sim_s);
+  const fault_inject::Effect effect = g_fault.effect();
+  status = g_fault.status();
+  portEXIT_CRITICAL(&g_fault_lock);
+  return effect;
 }

@@ -286,6 +286,34 @@ Início e cancelamento pela API C++ devem ocorrer na grade de 60 s,
 antes de publicar a amostra dessa fronteira. Lacunas por perda de amostras
 continuam sujeitas à aproximação já documentada na #67.
 
+### Injetar falha na planta (tarefa 4.5)
+
+Com a simulação rodando, a planta aceita as falhas da spec §9 pelo próprio
+painel, autenticadas pelo cabeçalho `X-Fault-Token`:
+
+```bash
+curl -X POST localhost:8180/fault/inject -H 'X-Fault-Token: hotspot-local' \
+  -H 'Content-Type: application/json' -d '{"type": "F-001"}'
+curl localhost:8180/fault -H 'X-Fault-Token: hotspot-local'     # estado atual
+curl -X POST localhost:8180/fault/inject -H 'X-Fault-Token: hotspot-local' \
+  -H 'Content-Type: application/json' -d '{"type": "none"}'      # volta ao nominal
+```
+
+Os tipos aceitos são `F-001` (τ_o × 1,4), `F-002` (Δθ_or × 1,15), `F-003`
+(Δθ_or +0,02 K/dia), `F-004` (+2 K no sensor de hotspot), `F-005` (K × 1,3) e
+`none`. Nada fora dessa lista é aceito, e o corpo não leva multiplicadores: eles
+vêm da tabela da spec §9. A resposta é 202 com o estado e o efeito aplicado,
+409 se já houver outra falha ativa (limpe com `none` antes de trocar), 400 para
+tipo fora da lista e 401 sem o token ou com o token errado. Como o ensaio, o
+pedido entra na próxima fronteira de 60 s simulados, e repetir o mesmo tipo não
+desloca o instante da injeção. A ativação sai no log serial como uma linha
+`fault:` com o tipo, o tempo simulado e o efeito.
+
+O token vem do build (`-DTWIN_FAULT_TOKEN=\"...\"`, default `hotspot-local`) e
+não é segredo: ele evita acidente na rede local, e a proteção real continua
+sendo não expor a porta à internet (spec §5). Com `-DTWIN_FAULT_TOKEN=\"\"` as
+duas rotas não são registradas e respondem 404.
+
 ### Stack opcional (InfluxDB + Grafana)
 
 ```bash

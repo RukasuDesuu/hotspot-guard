@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 
+#include "fault_inject.h"
 #include "trial_signal.h"
 #include "twin_client.h"
 #include "twin_wire.h"
@@ -46,10 +47,30 @@ size_t dashboard_format_data(const TwinReply* reply, double t_sim_s, const TwinC
 //   POST /trial/cancel   {"trial_id"}: 202 aceito, 409 não é o ensaio ativo
 // Corpo inválido devolve 400. Sem autenticação: como o painel, é rede local
 // (anti-escopo do plano §9 reserva autenticação para /fault/inject).
+//
+// E a injeção de falha da tarefa 4.5, esta sim autenticada pelo cabeçalho
+// `X-Fault-Token` (401 sem ele ou com valor errado):
+//   GET  /fault          estado atual (fault_inject::format_status)
+//   POST /fault/inject   {"type": "F-001".."F-005"|"none"}: 202 aceito,
+//                        409 outra falha ativa, 400 tipo fora da whitelist
+// O token vem de -DTWIN_FAULT_TOKEN no build e não é segredo nenhum: ele existe
+// para que um script ou um navegador perdido na rede local não degrade a planta
+// por acidente, e não substitui a regra da spec §5 de não expor a porta à
+// internet. Com `-DTWIN_FAULT_TOKEN=""` as duas rotas não são registradas e
+// respondem 404: um firmware que não precisa injetar falha não fica com a
+// superfície aberta.
 void dashboard_begin();
 
 // Aplica no loop da planta o comando pendente da task HTTP. Chamar a cada
 // amostra, com t na grade de 60 s, depois de integrar e antes de SubmitSample.
 void dashboard_trial_tick(double t_sim_s, trial_signal::Profile& profile);
+
+// Idem para a injeção de falha: aplica o pedido pendente e devolve o efeito
+// que vale a partir de `t_sim_s` — o loop integra o tick seguinte com ele e lê
+// os sensores com o seu bias. `activated` sai true no único tick em que o
+// efeito mudou, para o chamador emitir o log de ativação (DoD da 4.5) fora da
+// seção crítica.
+fault_inject::Effect dashboard_fault_tick(double t_sim_s, bool& activated,
+                                          fault_inject::Status& status);
 
 #endif  // DASHBOARD_H_
