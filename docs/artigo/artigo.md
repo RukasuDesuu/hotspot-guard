@@ -13,7 +13,8 @@ Autor 1<sup>1</sup>, Autor 2<sup>2</sup>, Autor 3<sup>3</sup>, Orientador<sup>4<
 <!-- Na versão final aprovada, substituir pelos nomes completos sem abreviações, na ordem de
 contribuição, com o orientador por último, e preencher as notas de rodapé no padrão IFSP:
 curso ou titulação, vínculo de bolsa, instituição, câmpus, e-mail institucional e ORCID.
-Os dados de cada autor estão na ficha, pasta 04 do Drive. -->
+Nome de citação e ORCID de cada autor estão em ficha-dados.md; CPF, celular e e-mail só na
+ficha oficial, pasta 04 do Drive. -->
 
 **Grande área:** Engenharias
 **Área:** Engenharia Elétrica
