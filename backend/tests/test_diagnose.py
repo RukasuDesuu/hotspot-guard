@@ -8,6 +8,9 @@ repeats it on a replay.
 """
 
 import logging
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -306,15 +309,16 @@ def test_a_quiet_step_dates_the_episode_only_after_a_day_of_quiet() -> None:
     assert episode_origin(night, True, origin, alarmed_at) == origin
 
 
-def test_an_alarm_with_no_origin_is_anchored_on_itself() -> None:
-    """Never None while alarmed: an undated episode had no prior window at all.
+def test_an_alarm_with_no_known_start_does_not_claim_aging() -> None:
+    """No origin while alarmed leaves the aging branch off, instead of a guess.
 
-    That happened to an alarm on the first scored step after a reset and to a
-    row migrated in the middle of a `warning`, and F-003 read `cooling_loss`
-    until the alarm closed (review of #96).
+    Anchoring the episode on the step itself was tried (review of #96, round
+    3) and puts the episode's own hours of alarm in the day before it (round
+    4). With dates carried across resets and backfilled on migration, this is
+    only reachable when the revision's log has no quiet step at all.
     """
-    assert episode_origin(70_000.0, True, None, None) == 70_000.0
-    assert episode_origin(70_000.0, True, None, 69_940.0) == 70_000.0
+    assert episode_origin(70_000.0, True, None, None) is None
+    assert episode_origin(70_000.0, True, None, 69_940.0) is None
 
 
 # ---- the route: windows out of SQLite, persistence and replay ---------------
@@ -599,3 +603,142 @@ def test_a_replay_that_turns_into_an_alarm_is_classified(
     assert replayed["fault_hypothesis"] == "sensor_bias"
     live = _post_biased(t + 60.0, oil_bias_k=OIL_BIAS_K)
     assert live["fault_hypothesis"] == replayed["fault_hypothesis"]
+
+
+LOAD = float(SAMPLE["I_load"])
+
+
+def _episode(store: TwinStore, t: float) -> float | None:
+    saved = store.load_cusum("default", t, _revision(store))
+    assert saved is not None
+    return saved.episode_since
+
+
+def test_an_alarm_that_closes_and_reopens_is_not_read_as_aging(
+    fresh_twin_store: TwinStore,
+) -> None:
+    """Through the route, not the offline battery: the defect an operator sees.
+
+    A day of scored steps, an episode on both channels that closes on its
+    own, and the fault back minutes later. The reopened alarm is the same
+    episode, so the day before it is the quiet one before the first alarm; read
+    from the quiet steps between the two, it held the first episode and was
+    named `aging` (review of #96).
+    """
+    t = _settle(fresh_twin_store)
+    for _ in range(400):
+        t += 60.0
+        _post_biased(t)
+    for _ in range(200):
+        t += 60.0
+        body = _post_both(t, bias_k=0.3, load=LOAD)
+    assert body["alarm"] != "none"
+    origin = _episode(fresh_twin_store, t)
+    for _ in range(600):
+        t += 60.0
+        if _post_biased(t)["alarm"] == "none":
+            break
+    else:
+        pytest.fail("the first episode never closed")
+    for _ in range(5):
+        t += 60.0
+        _post_biased(t)
+    assert _episode(fresh_twin_store, t) == pytest.approx(origin)
+    for _ in range(10):
+        t += 60.0
+        body = _post_both(t, bias_k=OIL_BIAS_K, load=LOAD)
+        if body["alarm"] != "none":
+            break
+    assert body["alarm"] != "none"
+    assert body["fault_hypothesis"] == "cooling_loss"
+    assert _episode(fresh_twin_store, t) == pytest.approx(origin)
+
+
+def test_a_gap_inside_an_episode_keeps_its_start(fresh_twin_store: TwinStore) -> None:
+    """A reset discards the scores, not the date of the episode they were in.
+
+    Before, the first quiet step after the gap dated a new episode, and a fault
+    that reopened minutes later read its own hours of alarm as the day before:
+    `aging` (review of #96).
+    """
+    t = _settle(fresh_twin_store)
+    for _ in range(760):
+        t += 60.0
+        body = _post_both(t, bias_k=0.3, load=LOAD)
+    assert body["alarm"] != "none"
+    origin = _episode(fresh_twin_store, t)
+    # Past the reset gap: the accumulators restart and the alarm drops.
+    t += 180.0
+    after = _post_biased(t)
+    assert after["detection_eligible"] and after["alarm"] == "none"
+    for _ in range(10):
+        t += 60.0
+        _post_biased(t)
+    assert _episode(fresh_twin_store, t) == pytest.approx(origin)
+    for _ in range(10):
+        t += 60.0
+        body = _post_both(t, bias_k=OIL_BIAS_K, load=LOAD)
+        if body["alarm"] != "none":
+            break
+    assert body["alarm"] != "none"
+    assert body["fault_hypothesis"] == "cooling_loss"
+
+
+def test_a_day_of_quiet_closes_the_episode(fresh_twin_store: TwinStore) -> None:
+    """After `LONG_SPAN_S` with no alarm, the next quiet step dates a new one."""
+    t = _settle(fresh_twin_store)
+    for _ in range(BIASED_SAMPLES):
+        t += 60.0
+        body = _post_biased(t, oil_bias_k=OIL_BIAS_K)
+    assert body["alarm"] != "none"
+    alarmed_at = t
+    origin = _episode(fresh_twin_store, t)
+    # Less than a day later, across a gap that restarts the detector: the same
+    # episode still.
+    t = alarmed_at + LONG_SPAN_S - 3600.0
+    _post_biased(t)
+    assert _episode(fresh_twin_store, t) == pytest.approx(origin)
+    # A full day after the last alarm: closed, and this step is the new start.
+    t = alarmed_at + LONG_SPAN_S + 60.0
+    _post_biased(t)
+    assert _episode(fresh_twin_store, t) == pytest.approx(t)
+
+
+def test_migration_dates_the_open_episode_from_the_alarm_history(tmp_path: Path) -> None:
+    """A database from before `alarmed_t` does not read "never alarmed".
+
+    Upgraded between two alarms of one fault, a NULL `alarmed_t` let the next
+    quiet step start a new episode (review of #96). The migration fills the
+    latest row of each session from the `alarm` column, which 0.13 already
+    wrote, and an `episode_t` that was never carried as well.
+    """
+    path = tmp_path / "twin.sqlite"
+    store = TwinStore(path)
+    twin.api.store = store
+    try:
+        t = _settle(store)
+        for _ in range(BIASED_SAMPLES):
+            t += 60.0
+            _post_biased(t, oil_bias_k=OIL_BIAS_K)
+        for _ in range(600):
+            alarmed_at = t
+            t += 60.0
+            if _post_biased(t)["alarm"] == "none":
+                break
+        t += 60.0
+        _post_biased(t)
+        expected = store.load_cusum("default", t, _revision(store))
+    finally:
+        store.close()
+    assert expected is not None and expected.episode_since is not None
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("ALTER TABLE step_cusum DROP COLUMN alarmed_t")
+        conn.execute("UPDATE step_cusum SET episode_t = NULL")
+    reopened = TwinStore(path)
+    try:
+        migrated = reopened.load_cusum("default", t, _revision(reopened))
+    finally:
+        reopened.close()
+    assert migrated is not None
+    assert migrated.last_alarmed == pytest.approx(alarmed_at)
+    assert migrated.episode_since == pytest.approx(expected.episode_since)

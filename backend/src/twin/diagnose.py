@@ -83,10 +83,9 @@ def window_bounds(t: float, rise_since: float, episode_since: float | None) -> W
 
     `rise_since` is the `t` of the last step whose score fell or was zero, `t`
     itself when this step is that one. `episode_since` is the origin
-    `episode_origin` carried; None only on a row written before origins were
-    carried, and then the aging branch has nothing to stand on. The prior
-    window never reaches the step at `t` itself, which is part of the episode
-    even when the origin had to be anchored on it.
+    `episode_origin` carried, None when the episode has no known start, and
+    then the aging branch has nothing to stand on. The prior window never
+    reaches the step at `t` itself, which is part of the episode.
     """
     prior_until = (
         None if episode_since is None else min(episode_since, math.nextafter(t, -math.inf))
@@ -101,7 +100,7 @@ def window_bounds(t: float, rise_since: float, episode_since: float | None) -> W
 
 def episode_origin(
     t: float, alarmed: bool, previous_origin: float | None, last_alarmed: float | None
-) -> float:
+) -> float | None:
     """Where the episode the step at `t` belongs to began: the end of its prior window.
 
     The last step whose alarm was `none`, with one exception: alarms separated
@@ -115,13 +114,16 @@ def episode_origin(
     episode, because an aging drift's own early false alarms are part of the
     evidence that it was already there.
 
-    An alarmed step with no origin carried — the first scored step after the
-    accumulators were reset, or a row from before origins existed — is anchored
-    on itself, so the episode is dated from where it was first seen instead of
-    staying undated until it closes.
+    Both dates are carried across a gap that resets the accumulators: they
+    date the episode, they are not evidence accumulated in it. An alarmed step
+    with no origin at all — only possible when the revision's log holds no
+    quiet step to date it by — gets None, and the aging branch stays off: the
+    day before an episode of unknown start may be the episode itself, and
+    anchoring it on the step put 12 h of alarmed residual in that window
+    (review of #96).
     """
     if alarmed:
-        return t if previous_origin is None else previous_origin
+        return previous_origin
     if previous_origin is not None and last_alarmed is not None and t - last_alarmed < LONG_SPAN_S:
         return previous_origin
     return t

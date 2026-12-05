@@ -172,11 +172,11 @@ kelvin, mais o pico de `I_load` da última hora, e segue a árvore da §8:
 - **janela anterior**: as 24 h que terminam no começo do episódio de alarme
   corrente, isto é, o dia antes dele, sem o passo da resposta. O começo é o
   último passo cujo alarme foi `none`, mas alarmes separados por menos de 24 h
-  de silêncio são um episódio só; um alarme sem começo registrado (primeiro
-  passo pontuado depois de um reset) começa o episódio em si mesmo.
+  de silêncio são um episódio só. Sem começo conhecido, a janela fica ausente.
 
 As duas origens são as do detector, gravadas por passo, e um intervalo que
-zera os acumuladores (> 120 s) recomeça as duas. Enquanto a janela de subida
+zera os acumuladores (> 120 s) recomeça a de subida; as datas do episódio
+atravessam qualquer lacuna. Enquanto a janela de subida
 tiver menos de 10 passos, a resposta repete a hipótese do passo anterior do
 mesmo episódio, quando há uma. Com `alarm = "none"` a hipótese é sempre `null`.
 A hipótese é persistida junto da amostra, então um replay devolve a que foi

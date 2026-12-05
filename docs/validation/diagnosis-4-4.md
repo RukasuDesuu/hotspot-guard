@@ -23,16 +23,17 @@ limiares; cada um deles está medido abaixo.
 
 As duas janelas de resíduo **não têm largura fixa**: são ancoradas no que o próprio detector
 registrou, passo a passo, em `step_cusum` (colunas `rise_t`, `episode_t` e `alarmed_t`, levadas
-adiante a cada passo e zeradas pelo mesmo intervalo que descarta os acumuladores). As duas contam **só os passos
+adiante a cada passo; o intervalo que descarta os acumuladores zera só `rise_t`). As duas contam **só os passos
 que o detector pontuou**: a carência tem banda gravada mas não tem escore, e fica de fora.
 
 - **janela de subida** — as amostras desde o último passo em que o score do CUSUM caiu ou esteve
   em zero: a sequência ininterrupta de evidência que está crescendo agora. Lê o viés de sensor.
 - **janela anterior** — as 24 h que terminam no começo do episódio, ou seja, o dia **antes** dele.
   Lê se o viés já existia. O começo é o último passo cujo alarme foi `none`, com uma exceção:
-  **alarmes separados por menos de 24 h de silêncio são um episódio só** (`episode_origin`). Um
-  alarme sem origem levada adiante (o primeiro passo pontuado depois de um reset, ou uma linha
-  migrada no meio de um `warning`) ancora o episódio em si mesmo, nunca o deixa sem data.
+  **alarmes separados por menos de 24 h de silêncio são um episódio só** (`episode_origin`). As
+  datas do episódio (`episode_t`, `alarmed_t`) atravessam lacunas e mudanças de `k` ou dos σ, que
+  zeram os acumuladores mas não mudam quando o episódio começou; a migração as preenche a partir da
+  coluna `alarm`. Um alarme sem começo conhecido deixa o ramo `aging` desligado.
 
 A árvore, na ordem em que decide (`backend/src/twin/diagnose.py`):
 
@@ -258,6 +259,13 @@ tem de livrar o pico, e não a placa. 5 % livra, e a F-005 chega a 1,31.
   A subida pré-alarme continua dentro da janela anterior, e foi medida: na F-001 ela leva o viés
   dessa janela a no máximo 0,079 σ, contra o limiar de 0,10 σ de `aging_long_min`. A margem é essa,
   medida, não estrutural.
+- **Três caminhos ainda davam `aging` a um episódio reaberto** (segunda revisão do Polol8):
+  uma lacuna que zera os acumuladores também zerava as datas do episódio, e o primeiro passo
+  quieto depois dela começava um novo; um alarme sem origem ancorado em si mesmo lia as próprias
+  horas de alarme como "o dia antes"; e um banco migrado sem `alarmed_t` lia "nunca alarmou". As
+  datas agora atravessam o reset, a âncora deu lugar a `aging` desligado e a migração preenche as
+  datas. Os três casos, mais o alarme que fecha e reabre, são testes de rota que saem `aging` sem
+  a correção.
 - **`cooling_loss` é o resto sob alarme, e um falso alarme também cai nele.** Um critério
   positivo foi medido (viés de mesmo sinal nos dois canais na janela de subida, e `null` no resto):
   derruba a F-001 de 100 % para 50,1 % das amostras alarmadas (43 % na F-001 1,1×), porque uma

@@ -503,6 +503,14 @@ def twin_step(request: StepRequest) -> StepResponse:
             revision = session_model.revision
             gap_s = 0.0 if prev_t is None else sample.t - prev_t
             saved = None if prev_t is None else store.load_cusum(session, prev_t, revision)
+            if saved is not None:
+                # Dates, not evidence: they survive any gap or reconfiguration
+                # that discards the accumulators. Dropping them restarted the
+                # episode at the first quiet step after a gap, and a fault that
+                # reopened minutes later read its own hours of alarm as the day
+                # before and was named `aging` (review of #96).
+                previous_episode = saved.episode_since
+                previous_alarmed = saved.last_alarmed
             if prev_t is None or gap_s > CUSUM_SETTLING_GAP_S:
                 settling_since = sample.t
             elif saved is not None and saved.k is not None:
@@ -516,12 +524,11 @@ def twin_step(request: StepRequest) -> StepResponse:
                     # `warning` that no score of its own supports.
                     if previous_scores is not None:
                         previous_alarm = saved.alarm_for(alarm_config) or Alarm.none
-                        # The windows of 4.4 are dated by the same evidence:
-                        # a gap that throws the accumulators away throws away
-                        # the run of samples they were accumulated over.
+                        # The rise window is dated by the same evidence: a gap
+                        # that throws the accumulators away throws away the run
+                        # of samples they were accumulated over. The episode's
+                        # dates are not, and are carried above.
                         previous_rise = saved.rise_since
-                        previous_episode = saved.episode_since
-                        previous_alarmed = saved.last_alarmed
                         previous_hypothesis = saved.hypothesis
             else:
                 legacy_origin = store.legacy_cusum_origin(

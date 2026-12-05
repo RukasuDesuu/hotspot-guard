@@ -35,7 +35,7 @@ import pyarrow.parquet as pq
 
 from twin.alarm import Alarm, AlarmConfig
 from twin.detect import CusumState
-from twin.diagnose import FaultHypothesis, ResidualWindow
+from twin.diagnose import LONG_SPAN_S, FaultHypothesis, ResidualWindow
 from twin.identify import THERMAL_PARAMETER_NAMES, qualify
 from twin.model import NOMINAL, TwinParams
 from twin.uncertainty import Sigmas, checked_covariance
@@ -470,6 +470,8 @@ class TwinStore:
             ):
                 if column.split()[0] not in cusum_columns:
                     self._conn.execute(f"ALTER TABLE step_cusum ADD COLUMN {column}")
+            if "alarmed_t" not in cusum_columns:
+                self._backfill_episode_dates()
             columns = {row[1]: row for row in self._conn.execute("PRAGMA table_info(steps)")}
             if "I_load_before" not in columns:
                 self._conn.execute("ALTER TABLE steps ADD COLUMN I_load_before REAL")
@@ -550,6 +552,34 @@ class TwinStore:
                 (session_id, t, revision, revision, revision),
             ).fetchone()
         return None if row is None else (float(row[0]), float(row[1]))
+
+    def _backfill_episode_dates(self) -> None:
+        """Date the open episode of every session from its own alarm history.
+
+        Run once, when `alarmed_t` is added. Only the latest row of each
+        session is read by the next step, so only it is filled: with the last
+        alarmed `t` of its revision and, where no origin was carried yet, with
+        the origin `diagnose.episode_origin` would have carried — the last quiet
+        step that came a full `LONG_SPAN_S` after the alarm before it. Left
+        NULL, a database upgraded overnight between two alarms of one fault
+        would read "never alarmed" and split the episode (review of #96). A
+        NULL `alarm` is a row from before 0.13, which never alarmed.
+        """
+        self._conn.execute(
+            "UPDATE step_cusum AS r SET"
+            " alarmed_t = (SELECT max(a.t) FROM step_cusum a"
+            "  WHERE a.session_id = r.session_id AND a.revision = r.revision"
+            "  AND a.t <= r.t AND coalesce(a.alarm, 'none') <> 'none'),"
+            " episode_t = coalesce(r.episode_t, (SELECT max(q.t) FROM step_cusum q"
+            "  WHERE q.session_id = r.session_id AND q.revision = r.revision"
+            "  AND q.t <= r.t AND coalesce(q.alarm, 'none') = 'none'"
+            "  AND NOT EXISTS (SELECT 1 FROM step_cusum a"
+            "   WHERE a.session_id = q.session_id AND a.revision = q.revision"
+            "   AND coalesce(a.alarm, 'none') <> 'none'"
+            "   AND a.t < q.t AND a.t > q.t - ?)))"
+            " WHERE r.t = (SELECT max(t) FROM step_cusum m WHERE m.session_id = r.session_id)",
+            (LONG_SPAN_S,),
+        )
 
     def load_cusum(self, session_id: str, t: float, revision: int) -> CusumStep | None:
         with self._lock:

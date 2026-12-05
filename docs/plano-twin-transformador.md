@@ -198,8 +198,8 @@ Medições, protocolos e limitações em [`docs/validation/diagnosis-4-4.md`](va
   fixa dilui um viés que chegou no meio dela (+2 K às 30 h saía `cooling_loss` em 20/20) ou
   alcança a própria falha que deveria anteceder (25,7 % das amostras do episódio da F-001 saíam
   `aging`). As duas origens — última queda do score e último passo sem alarme — são levadas
-  adiante passo a passo em `step_cusum`, sem varredura, e zeradas pelo mesmo intervalo que
-  descarta os acumuladores. As janelas só contam passos que o detector pontuou: a carência tem
+  adiante passo a passo em `step_cusum`, sem varredura; o intervalo que descarta os acumuladores
+  zera a da subida, e as datas do episódio o atravessam. As janelas só contam passos que o detector pontuou: a carência tem
   banda, mas não escore, e uma F-002 injetada nela saía `aging` em 20/20 enquanto contava.
 - **Alarmes a menos de 24 h um do outro são um episódio só** (terceira revisão do #96). Uma
   F-001 com um terço do tamanho (`τ_o × 1,1`) fecha de madrugada e reabre na rampa seguinte, e o
