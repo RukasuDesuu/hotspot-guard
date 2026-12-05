@@ -264,8 +264,12 @@ tem de livrar o pico, e não a placa. 5 % livra, e a F-005 chega a 1,31.
   quieto depois dela começava um novo; um alarme sem origem ancorado em si mesmo lia as próprias
   horas de alarme como "o dia antes"; e um banco migrado sem `alarmed_t` lia "nunca alarmou". As
   datas agora atravessam o reset, a âncora deu lugar a `aging` desligado e a migração preenche as
-  datas. Os três casos, mais o alarme que fecha e reabre, são testes de rota que saem `aging` sem
-  a correção.
+  datas; um episódio sem começo conhecido continua sem data por 24 h depois do último alarme, em
+  vez de ser datado pelo primeiro passo quieto (terceira revisão do Polol8). Cada caso tem um teste
+  que falha sem a sua correção: a lacuna sai `aging` pela rota, e a migração e o episódio sem
+  começo são conferidos nas datas gravadas e em `episode_origin`. O teste de rota do alarme que
+  fecha e reabre guarda a regra das 24 h da rodada anterior, não estas: com `episode_origin`
+  datando cada passo quieto, ele sai `aging`.
 - **`cooling_loss` é o resto sob alarme, e um falso alarme também cai nele.** Um critério
   positivo foi medido (viés de mesmo sinal nos dois canais na janela de subida, e `null` no resto):
   derruba a F-001 de 100 % para 50,1 % das amostras alarmadas (43 % na F-001 1,1×), porque uma

@@ -319,6 +319,11 @@ def test_an_alarm_with_no_known_start_does_not_claim_aging() -> None:
     """
     assert episode_origin(70_000.0, True, None, None) is None
     assert episode_origin(70_000.0, True, None, 69_940.0) is None
+    # Nor is it dated by its first quiet step: it stays undated for a day
+    # after its last alarm, and only then does a quiet step start a new one.
+    assert episode_origin(70_060.0, False, None, 70_000.0) is None
+    assert episode_origin(70_000.0 + LONG_SPAN_S - 60.0, False, None, 70_000.0) is None
+    assert episode_origin(70_000.0 + LONG_SPAN_S, False, None, 70_000.0) == (70_000.0 + LONG_SPAN_S)
 
 
 # ---- the route: windows out of SQLite, persistence and replay ---------------

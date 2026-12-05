@@ -124,7 +124,10 @@ def episode_origin(
     """
     if alarmed:
         return previous_origin
-    if previous_origin is not None and last_alarmed is not None and t - last_alarmed < LONG_SPAN_S:
+    if last_alarmed is not None and t - last_alarmed < LONG_SPAN_S:
+        # Kept even when it is None: an episode of unknown start that closes
+        # is still the same episode for a day, and dating it by its first quiet
+        # step put its own alarmed hours in the day before (review of #96).
         return previous_origin
     return t
 
