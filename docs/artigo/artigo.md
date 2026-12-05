@@ -280,7 +280,10 @@ padrão do sensor.
 
 O resíduo de cada canal é normalizado pelo seu próprio σ_r antes de entrar no CUSUM bilateral, o que
 dispensa um limiar em kelvin: o detector passa a medir desvio em unidades da própria incerteza. A
-folga é k = 0,5 e o limiar h = [ valor fechado na tarefa 4.3 ]. O detector só pontua a partir de
+folga é k = 0,5 e o limiar h = 12, calibrado para menos de um alarme falso por mês simulado —
+0,27 por 30 dias — e não escolhido. O estado de alarme é `none` abaixo de h, `warning` entre h e
+2h e `critical` a partir de 2h, e a volta a um estado mais brando exige que o escore caia uma
+banda abaixo do limiar que o ativou, para o alarme não piscar em torno do limite. O detector só pontua a partir de
 5·max(τ_o, τ_w) após a ativação de um ajuste novo, porque a troca de parâmetros preserva o estado
 térmico instantâneo e produz um degrau transitório no resíduo. Uma lacuna de amostras acima de duas
 cadências zera a evidência acumulada, e acima de 30 min simulados reinicia a carência.
