@@ -140,6 +140,24 @@ gravado coincide com o atual. Nos demais casos, incluindo passos anteriores
 à 0.12.0, devolve os escores em zero e `detection_eligible=false`.
 A predição, os resíduos, os σ e a vida seguem os valores gravados no passo.
 
+A API 0.13.0 preenche `alarm` nas faixas da §8 sobre o maior dos quatro
+acumuladores, e acrescenta duas condições ao parágrafo acima. Primeira: o
+escore gravado também vale só para os σ de sensor que o produziram, porque
+`z = r/σ_r` e `σ_r` é construído a partir deles. Um passo gravado com outros σ,
+**ou sem σ nenhum gravado** — o caso de todo banco anterior à 0.13.0, que não
+tem a coluna —, cai na mesma regra dos demais casos: escores em zero e
+`detection_eligible=false`, mesmo com `k` e revisão coincidentes. Segunda: o
+alarme gravado é devolvido enquanto `h` e a banda de liberação que o
+produziram continuarem valendo; sob limiares mudados, o alarme é derivado do
+escore gravado outra vez, sem histerese, de modo que a resposta nunca traz
+`none` ao lado de um escore acima de `h`.
+
+As transições de alarme vão para o log estruturado como `alarm_transition`,
+emitido depois do commit da amostra e por isso fora da seção crítica: duas
+amostras da mesma sessão em voo ao mesmo tempo podem ser registradas fora de
+ordem. Cada registro traz `session_id` e o `t` simulado, e é por esse `t`, por
+sessão, que um consumidor ordena as transições — não pela ordem de chegada.
+
 # 7. Identificação paramétrica
 
 - Ensaio automatizado: patamar em K = 0.3 por 7 τ_o nominais, degrau para

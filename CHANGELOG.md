@@ -17,7 +17,8 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   tem histerese: cada estado só é deixado quando o escore cai mais de
   `TWIN_ALARM_RELEASE` abaixo do limiar que o ativou. O padrão da banda são
   duas amostras quietas de decaimento ao `k` configurado (`2k`, isto é `1.0`
-  com os padrões), reduzido a `h / 2` quando `2k` chegaria ao limiar; a entrada
+  com os padrões), reduzido a `h / 2` só quando `2k` alcançaria o limiar e
+  deixaria de ser banda — entre `h / 2` e `h` as duas amostras valem; a entrada
   é inclusiva como a spec §8 escreve as faixas, e a liberação é estrita, de
   modo que a banda vale exatamente as amostras que o seu valor diz. Os escores
   persistidos, e com eles a histerese, valem só para o `k` e os σ de sensor que
@@ -30,8 +31,13 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   vez, sem memória de histerese, e nunca aparece `none` ao lado de um escore
   acima de `h`. Sob outro `k` não há escore válido, e então o alarme, os escores
   e a elegibilidade dizem juntos que não há evidência. A evidência acumulada em
-  si não é apagada: o passo seguinte volta a pontuar e recomeça a histerese. Cada transição é
-  registrada no log estruturado como `alarm_transition`.
+  si não é apagada: o passo seguinte volta a pontuar e recomeça a histerese. Um
+  banco anterior à 0.13.0 não grava σ nenhum, e um passo sem σ gravado cai na
+  mesma regra: a evidência é reconquistada, mesmo com `k` e revisão iguais.
+  Cada transição é registrada no log estruturado como `alarm_transition`,
+  emitido depois do commit e por isso fora da seção crítica: duas amostras da
+  mesma sessão em voo ao mesmo tempo podem ser registradas fora de ordem, e um
+  consumidor ordena pelo `t` simulado de cada linha, por sessão.
 - **Limiar `h` calibrado: `12.0` (era `5.0`, #93).** O padrão do plano produz
   ~247 episódios de falso alarme por 30 dias simulados na planta sadia, contra
   o máximo de 1 da spec §12; `h = 12` dá 0,27. No cenário de F-001 medido às

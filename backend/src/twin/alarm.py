@@ -21,8 +21,11 @@ Two things are not in the spec and are measured, not chosen —
   so where `2k` would reach it — a small `TWIN_CUSUM_H`, a large
   `TWIN_CUSUM_K` — the default falls back to `h / 2` and the band is worth
   fewer samples: a default that refuses a configuration the detector accepts
-  would turn it into a crash at import. `AlarmConfig` reports what it got, and
-  `quiet_samples` says how many samples the band is actually worth.
+  would turn it into a crash at import. Below that — any `2k` that is itself a
+  band, which is to say strictly below `h` — the two samples are kept, because
+  they are what the band promises and the cap is only there to keep it a band.
+  `AlarmConfig` reports what it got, and `quiet_samples` says how many samples
+  the band is actually worth.
 
 The two kinds of threshold compare differently, and the difference is the whole
 reason the band is stated in quiet samples:
@@ -94,13 +97,21 @@ class AlarmConfig:
 
 
 def default_release(h: float, k: float) -> float:
-    """The implicit band: `DEFAULT_QUIET_SAMPLES` of decay, capped at half of `h`.
+    """The implicit band: `DEFAULT_QUIET_SAMPLES` of decay, or `h / 2` if that reaches `h`.
+
+    The quiet samples are the promise, so `2k` is kept whenever it is a band at
+    all — anything strictly below `h`. Capping it at `h / 2` unconditionally
+    would silently buy fewer samples than the promise in the whole range
+    `h / 2 <= 2k < h`, where nothing is wrong with the band.
 
     `k = 0` means no deadband in the detector, so the accumulators never decay
-    and no number of quiet samples releases anything; the cap is all that is
+    and no number of quiet samples releases anything; `h / 2` is all that is
     left to go on.
     """
-    return min(DEFAULT_QUIET_SAMPLES * k, h / 2.0) if k > 0.0 else h / 2.0
+    if k <= 0.0:
+        return h / 2.0
+    band = DEFAULT_QUIET_SAMPLES * k
+    return band if band < h else h / 2.0
 
 
 def alarm_config_from_env(h: float, k: float) -> AlarmConfig:

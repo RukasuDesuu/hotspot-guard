@@ -512,6 +512,13 @@ def twin_step(request: StepRequest) -> StepResponse:
         # After the commit, not before it: a transition rolled back by StaleState
         # never happened, and a log line claiming it did would be read as the
         # start of a fault that the stored history does not contain.
+        #
+        # That puts it outside the write lock, so two samples of one session in
+        # flight at once can be logged out of order — the opening of an alarm
+        # after the closing of it. Ordering the emission would mean logging
+        # inside the transaction, which is the rollback problem above, so the
+        # record carries the simulated `t` instead and spec §6 says that a
+        # consumer orders by it per session, not by arrival.
         _alarm_log.warning(
             "alarm_transition",
             extra={

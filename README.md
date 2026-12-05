@@ -166,14 +166,20 @@ banda de liberação abaixo do limiar que o ativou (`TWIN_ALARM_RELEASE`, padrã
 `1.0` com os padrões, isto é `2k`), o que evita oscilação na fronteira. Um passo que o detector não pontuou — ensaio, carência, banda
 ausente — volta a `none`, e cada transição vai para o log estruturado como
 `alarm_transition`, inclusive o fechamento de um alarme que uma lacuna
-descartou. Um replay devolve o alarme gravado enquanto os limiares e o `k` que
+descartou. Esse registro sai depois do commit da amostra, fora da seção
+crítica, então duas amostras da mesma sessão em voo ao mesmo tempo podem ser
+registradas fora de ordem: cada linha traz `session_id` e o `t` simulado, e é
+por esse `t` que um consumidor ordena as transições, não pela ordem de
+chegada. Um replay devolve o alarme gravado enquanto os limiares e o `k` que
 o produziram continuarem valendo, que é o único replay que o firmware provoca.
 Se os limiares mudaram, o escore gravado continua válido e o alarme é derivado
 dele outra vez, sem histerese, de modo que a resposta nunca traz `none` ao lado
 de um escore acima de `h`; se o `k` mudou, não há escore válido e o alarme, os
 escores e a elegibilidade dizem juntos que não há evidência. A banda padrão é
 `2k` — duas amostras quietas de decaimento ao `k` configurado, e não ao 0,5
-travado —, reduzida a `h / 2` quando `2k` chegaria ao próprio limiar. O padrão
+travado —, reduzida a `h / 2` só quando `2k` alcançaria o próprio limiar,
+porque aí ela deixaria de ser banda. Entre `h / 2` e `h` as duas amostras
+valem: com `h = 12` e `k = 4` a banda é 8, e não 6. O padrão
 `h = 12,0` substitui o `5,0` do plano e saiu de medição: 0,27 episódios de
 falso alarme por 30 dias simulados contra 247,22. No único cenário de F-001
 medido dentro da janela do Gate 4 → 5, com a falha injetada às 18 h (o pico do

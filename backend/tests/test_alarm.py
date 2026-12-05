@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +113,14 @@ def test_release_defaults_to_two_quiet_samples_of_decay() -> None:
         (12.0, 0.25, 0.5, 2.0),
         (12.0, 2.0, 4.0, 2.0),
         (3.0, 2.0, 1.5, 0.75),
+        # `h / 2 <= 2k < h`: the band is wider than half of h and still a band,
+        # so the two samples are kept. A cap at h / 2 here would buy 1.5 samples
+        # at k = 4 and 1.2 at k = 5 while the band says two.
+        (12.0, 4.0, 8.0, 2.0),
+        (12.0, 5.0, 10.0, 2.0),
+        # And exactly at h the cap takes over, because a release of h puts the
+        # exit threshold at zero, where no score can fall.
+        (12.0, 6.0, 6.0, 1.0),
         # k = 0 leaves no decay at all: no number of quiet samples releases
         # anything, and only the cap is left to go on.
         (12.0, 0.0, 6.0, float("inf")),
@@ -125,6 +134,28 @@ def test_implicit_band_follows_k_and_stays_below_h(
     assert config == AlarmConfig(h=h, release=release)
     assert default_release(h, k) == release
     assert config.quiet_samples(k) == quiet
+
+
+def test_a_band_wider_than_half_of_h_still_holds_the_alarm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`h / 2 <= 2k < h` is where a cap at h / 2 would release the alarm early.
+
+    At h = 12 and k = 4 the band is 8, so the exit threshold is 4: a score that
+    falls to 5.75 is still one quiet sample away from clearing. Under a band of
+    6 the same drop would clear it, one sample before the two the band promises.
+    """
+    monkeypatch.delenv("TWIN_ALARM_RELEASE", raising=False)
+    h, k = 12.0, 4.0
+    config = alarm_config_from_env(h, k)
+    assert config.release == 8.0 and config.warning_off == 4.0
+    assert next_alarm(Alarm.warning, 5.75, config) is Alarm.warning
+    state, score, quiet = Alarm.warning, h, 0
+    while state is Alarm.warning:
+        score -= k
+        quiet += 1
+        state = next_alarm(state, score, config)
+    assert (quiet, state) == (2, Alarm.none)
 
 
 def test_an_explicit_band_is_still_validated_against_h(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -418,6 +449,75 @@ def test_changing_the_sensor_sigma_restarts_the_evidence(
         assert _post(last_t + 120, bias_k=BIAS_K)["cusum_pos"] == pytest.approx(0.5)
 
 
+def _downgrade_step_cusum_to_0_12(path: Path) -> None:
+    """Rebuild `step_cusum` without the 0.13 columns, as a 0.12 database has it.
+
+    Not a hand-written database: the rows are the ones the current code wrote,
+    with the five columns of 4.3 removed, so reopening the store runs the real
+    `ALTER TABLE` migration over real evidence.
+    """
+    legacy = (
+        "CREATE TABLE step_cusum_0_12 ("
+        "session_id TEXT NOT NULL, t REAL NOT NULL, revision INTEGER NOT NULL,"
+        "first_t REAL NOT NULL,"
+        "oil_pos REAL, oil_neg REAL, hs_pos REAL, hs_neg REAL, k REAL,"
+        "PRIMARY KEY (session_id, t))"
+    )
+    with sqlite3.connect(path) as conn:
+        conn.execute(legacy)
+        conn.execute(
+            "INSERT INTO step_cusum_0_12 SELECT session_id, t, revision, first_t,"
+            " oil_pos, oil_neg, hs_pos, hs_neg, k FROM step_cusum"
+        )
+        conn.execute("DROP TABLE step_cusum")
+        conn.execute("ALTER TABLE step_cusum_0_12 RENAME TO step_cusum")
+    conn.close()
+
+
+def test_a_migrated_0_12_database_re_earns_the_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row with no sigmas recorded is not evidence, even at the same `k` (review of #95).
+
+    Spec §6 states it for 0.13: the score is valid only under the sensor sigmas
+    that produced it, and a row from before the column has none, so it matches
+    no configuration. A replay of such a sample answers zeros and
+    `detection_eligible=false` rather than resuming a `z` that may have been
+    normalized by another sigma.
+    """
+    path = tmp_path / "legacy.db"
+    with TwinStore(path) as store:
+        monkeypatch.setattr(twin.api, "store", store)
+        ready_t = _settle(store)
+        last_t = ready_t
+        for i in range(1, 7):
+            last_t = ready_t + 60 * i
+            body = _post(last_t, bias_k=BIAS_K)
+        assert body["cusum_pos"] == pytest.approx(6 * PER_SAMPLE) == 9.0
+    _downgrade_step_cusum_to_0_12(path)
+
+    with TwinStore(path) as migrated:
+        monkeypatch.setattr(twin.api, "store", migrated)
+        columns = {
+            row[1]
+            for row in migrated._conn.execute("PRAGMA table_info(step_cusum)")  # noqa: SLF001
+        }
+        assert {"alarm", "alarm_h", "alarm_release", "sigma_oil", "sigma_hs"} <= columns
+        # Same k, same revision, a score of 9.0 on disk — and still no evidence,
+        # because the sigmas that produced it were not recorded.
+        assert not _state_eligible()
+        replayed = _post(last_t, bias_k=BIAS_K)
+        assert (replayed["cusum_pos"], replayed["cusum_neg"]) == (0.0, 0.0)
+        assert replayed["alarm"] == "none" and not replayed["detection_eligible"]
+        # The prediction, residuals, sigmas and life still come from the stored
+        # step: only the detector's evidence is discarded.
+        assert replayed["theta_oil_pred"] == pytest.approx(body["theta_oil_pred"])
+        assert replayed["sigma_residual_oil_k"] == pytest.approx(body["sigma_residual_oil_k"])
+        # And the next sample starts the accumulation again from zero, under the
+        # sigmas it does record.
+        assert _post(last_t + 60, bias_k=BIAS_K)["cusum_pos"] == pytest.approx(PER_SAMPLE)
+
+
 def _state_eligible() -> bool:
     response = client.get("/twin/state")
     assert response.status_code == 200
@@ -574,12 +674,18 @@ def test_false_alarm_rate_at_the_calibrated_threshold() -> None:
     rng = np.random.default_rng(11)
     samples = 4_000_000
     state, alarm, episodes, upcrossings = CusumState(), Alarm.none, 0, 0
+    previous_score = 0.0
     for chunk in range(samples // 500_000):
         z = rng.standard_normal((500_000, 2))
         del chunk
         for i in range(z.shape[0]):
             state = state.advance(z[i, 0], z[i, 1], config.k)
-            upcrossings += state.score >= config.h and alarm is Alarm.none
+            # The raw upcrossing is a property of the score alone — the step
+            # where it reaches h from below. Reading it off the alarm instead
+            # would count the entries into `warning`, which is what `episodes`
+            # already counts, and the comparison below would be vacuous.
+            upcrossings += previous_score < config.h <= state.score
+            previous_score = state.score
             nxt = next_alarm(alarm, state.score, alarm_config)
             episodes += nxt is not Alarm.none and alarm is Alarm.none
             alarm = nxt
@@ -591,8 +697,13 @@ def test_false_alarm_rate_at_the_calibrated_threshold() -> None:
     # at 0.27 per 30 days is ~25 episodes.
     assert episodes > 0
     # The band merges episodes, never splits them, so the table in the
-    # validation doc — which counts upcrossings — bounds this from above.
-    assert episodes <= upcrossings
+    # validation doc — which counts upcrossings — bounds this from above. On
+    # this seed it merges two of them: 19 raw crossings of h, 17 alarms. The
+    # inequality is only worth asserting because the two are now counted
+    # independently — the crossings from the score, the alarms from the state
+    # machine (review of #95).
+    assert episodes < upcrossings
+    assert (episodes, upcrossings) == (17, 19)
     # The plan's original h = 5.0 is what this threshold replaced: ~247 per
     # 30 days on the same streams. Guards the direction of the calibration.
     assert CusumConfig(h=5.0).h < config.h
