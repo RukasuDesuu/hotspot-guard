@@ -586,7 +586,7 @@ def test_activation_step_is_not_an_alarm(fresh_twin_store: TwinStore) -> None:
     # first float above it for tau_o_s and would be rejected.
     edge = {
         name: getattr(model.NOMINAL, name) * 11 / 10
-        for name in ("tau_o_s", "dtheta_or_k", "dtheta_hr_k")
+        for name in ("tau_o_s", "tau_w_s", "dtheta_or_k", "dtheta_hr_k")
     }
     _activate_fit(fresh_twin_store, **edge)
     activated = twin.api.store.load_model("default")

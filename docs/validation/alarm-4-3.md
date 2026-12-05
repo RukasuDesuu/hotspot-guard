@@ -44,7 +44,7 @@ As faixas continuam as da spec §8: `none` abaixo de `h`, `warning` em `[h, 2h)`
   carrega erro de identificação: é só a falha. Ruído de sensor σ = 0,3 K por canal, σ_r = 0,3001 K
   (o valor que a banda da 4.1 entrega), 400 sementes de ruído, mediana entre elas.
 
-## 1. Falso alarme por 30 dias simulados (episódios), k = 0,5
+## 1. Falso alarme por 30 dias simulados (subidas brutas acima de `h`), k = 0,5
 
 | `h` | d = 1 (por amostra) | d = 5 | d = 10 |
 |---|---|---|---|

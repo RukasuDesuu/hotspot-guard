@@ -29,9 +29,10 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   porque ele não muda configuração. Sob limiares mudados desde então, o estado
   gravado não é reutilizável, mas o escore é: o alarme é derivado dele outra
   vez, sem memória de histerese, e nunca aparece `none` ao lado de um escore
-  acima de `h`. Sob outro `k` não há escore válido, e então o alarme, os escores
-  e a elegibilidade dizem juntos que não há evidência. A evidência acumulada em
-  si não é apagada: o passo seguinte volta a pontuar e recomeça a histerese. Um
+  acima de `h`; a evidência acumulada em si não é apagada nesse caso, e o passo
+  seguinte volta a pontuar e recomeça a histerese. Sob outro `k` ou outro σ, ao
+  contrário, não há escore válido: os acumuladores são zerados, e o alarme, os
+  escores e a elegibilidade dizem juntos que não há evidência. Um
   banco anterior à 0.13.0 não grava σ nenhum, e um passo sem σ gravado cai na
   mesma regra: a evidência é reconquistada, mesmo com `k` e revisão iguais.
   Cada transição é registrada no log estruturado como `alarm_transition`,
