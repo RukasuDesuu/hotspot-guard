@@ -11,6 +11,42 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **API 0.13.0 — alarme none/warning/critical (#25).** `/twin/step` passa a
+  popular `alarm` a partir do maior dos quatro acumuladores, nas faixas da
+  spec §8 (`none` < `h` ≤ `warning` < `2h` ≤ `critical`). A máquina de estados
+  tem histerese: cada estado só é deixado quando o escore cai mais de
+  `TWIN_ALARM_RELEASE` abaixo do limiar que o ativou. O padrão da banda são
+  duas amostras quietas de decaimento ao `k` configurado (`2k`, isto é `1.0`
+  com os padrões), reduzido a `h / 2` só quando `2k` alcançaria o limiar e
+  deixaria de ser banda — entre `h / 2` e `h` as duas amostras valem; a entrada
+  é inclusiva como a spec §8 escreve as faixas, e a liberação é estrita, de
+  modo que a banda vale exatamente as amostras que o seu valor diz. Os escores
+  persistidos, e com eles a histerese, valem só para o `k` e os σ de sensor que
+  os produziram: mudar qualquer um reinicia a evidência. Um passo sem evidência — ensaio, carência, banda ausente, acumulador
+  fora de faixa — volta a `none`. O estado e os limiares que o produziram são
+  gravados junto da amostra, e um replay devolve o estado gravado enquanto esses
+  limiares e o `k` continuarem valendo — o único replay que o firmware provoca,
+  porque ele não muda configuração. Sob limiares mudados desde então, o estado
+  gravado não é reutilizável, mas o escore é: o alarme é derivado dele outra
+  vez, sem memória de histerese, e nunca aparece `none` ao lado de um escore
+  acima de `h`; a evidência acumulada em si não é apagada nesse caso, e o passo
+  seguinte volta a pontuar e recomeça a histerese. Sob outro `k` ou outro σ, ao
+  contrário, não há escore válido: os acumuladores são zerados, e o alarme, os
+  escores e a elegibilidade dizem juntos que não há evidência. Um
+  banco anterior à 0.13.0 não grava σ nenhum, e um passo sem σ gravado cai na
+  mesma regra: a evidência é reconquistada, mesmo com `k` e revisão iguais.
+  Cada transição é registrada no log estruturado como `alarm_transition`,
+  emitido depois do commit e por isso fora da seção crítica: duas amostras da
+  mesma sessão em voo ao mesmo tempo podem ser registradas fora de ordem, e um
+  consumidor ordena pelo `t` simulado de cada linha, por sessão.
+- **Limiar `h` calibrado: `12.0` (era `5.0`, #93).** O padrão do plano produz
+  ~247 episódios de falso alarme por 30 dias simulados na planta sadia, contra
+  o máximo de 1 da spec §12; `h = 12` dá 0,27. No cenário de F-001 medido às
+  18 h, o pico do perfil diário, o `warning` sai em 22 min e o `critical` em
+  30, dentro da janela do Gate 4 → 5; às 06 h, o instante da suíte, o mesmo
+  detector leva 48 e 63 min. A decimação de
+  amostras foi medida e descartada. Protocolos, tabelas e limitações em
+  `docs/validation/alarm-4-3.md`.
 - **API 0.12.0 — CUSUM bilateral de Page (#24).** `/twin/step` expõe os
   escores por sentido após normalizar o resíduo de cada canal pelo σ local.
   Os escores, a prontidão e o `k` são gravados junto com a amostra.

@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -13,6 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from twin import identification_trial, identify, life, model, uncertainty
+from twin.alarm import Alarm, alarm_config_from_env, next_alarm
 from twin.detect import CusumState, cusum_config_from_env
 from twin.identification_trial import IdentifyError
 from twin.instrumentation import configure_logging, install_instrumentation
@@ -30,6 +32,11 @@ from twin.storage import (
 
 configure_logging()
 
+# Alarm transitions go to the structured log, not only to the response: a
+# `warning` that lasted three samples is invisible to whoever polls the API
+# afterwards (DoD of WBS 4.3).
+_alarm_log = logging.getLogger("twin.alarm")
+
 # Module-level so tests can swap it; None unless TWIN_SAMPLE_LOG is set.
 sample_log: SampleLog | None = sample_log_from_env()
 # Module-level for the same reason; in memory unless TWIN_STATE_DB is set.
@@ -41,6 +48,7 @@ identify_settings = identification_trial.settings_from_env()
 fit_runner: identification_trial.FitRunner = identification_trial.fit_in_process
 observation_sigmas = uncertainty.observation_sigmas_from_env()
 cusum_config = cusum_config_from_env()
+alarm_config = alarm_config_from_env(cusum_config.h, cusum_config.k)
 
 ZERO_CELSIUS_K = 273.15
 
@@ -75,7 +83,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # 0.10.0 adds simultaneous intervals alongside identify's marginal intervals.
 # 0.11.0 exposes the predictive uncertainty of the residuals.
 # 0.12.0 reports persisted CUSUM scores and gates detection on readiness.
-app = FastAPI(title="Twin Trafo Backend", version="0.12.0", lifespan=_lifespan)
+# 0.13.0 populates `alarm` from the CUSUM and raises the calibrated h to 12.
+app = FastAPI(title="Twin Trafo Backend", version="0.13.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -121,14 +130,6 @@ class HealthResponse(BaseModel):
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     return HealthResponse(status="ok")
-
-
-class Alarm(StrEnum):
-    """CUSUM alarm state (spec §8): none < h ≤ warning < 2h ≤ critical."""
-
-    none = "none"
-    warning = "warning"
-    critical = "critical"
 
 
 class FaultHypothesis(StrEnum):
@@ -335,6 +336,7 @@ def _respond(
     state: TwinState,
     sigmas: uncertainty.Sigmas | None,
     scores: CusumState | None,
+    alarm: Alarm = Alarm.none,
 ) -> StepResponse:
     oil_sigma, hs_sigma = sigmas if sigmas is not None else (None, None)
     residual_oil, residual_hs = _residuals(sample, state)
@@ -345,7 +347,7 @@ def _respond(
         residual_hs=residual_hs,
         cusum_pos=0.0 if scores is None else scores.positive,
         cusum_neg=0.0 if scores is None else scores.negative,
-        alarm=Alarm.none,
+        alarm=alarm,
         fault_hypothesis=None,
         life_consumed_h=state.life_consumed_s / life.SECONDS_PER_HOUR,
         detection_eligible=scores is not None,
@@ -370,11 +372,31 @@ def _replay_step(session: str, sample: Sample, logged: tuple[Sample, TwinState])
         if session_model.detection_eligible
         else None
     )
+    scores = None if saved is None else saved.scores_for(cusum_config.k, observation_sigmas)
     return _respond(
-        *logged,
-        store.load_sigmas(session, sample.t),
-        None if saved is None else saved.scores_for(cusum_config.k),
+        *logged, store.load_sigmas(session, sample.t), scores, _replayed_alarm(saved, scores)
     )
+
+
+def _replayed_alarm(saved: CusumStep | None, scores: CusumState | None) -> Alarm:
+    """The alarm a replay reports: the recorded one, or what its score justifies now.
+
+    The recorded state is returned whenever the thresholds that produced it are
+    still in force, which is every replay the firmware can ever cause — it
+    never changes the configuration. Under thresholds changed since, the
+    recorded state is not reusable (its hysteresis was measured against a band
+    that no longer exists), but answering `none` next to a `cusum_pos` above `h`
+    would be a response contradicting itself. So the alarm is derived again from
+    the score that *is* reported, without hysteresis memory. A `k` that
+    invalidates the scores leaves nothing to derive it from, and then the whole
+    triple — alarm, scores, eligibility — reads as no evidence, as it already did.
+    """
+    if saved is None or scores is None:
+        return Alarm.none
+    recorded = saved.alarm_for(alarm_config)
+    if recorded is not None:
+        return recorded
+    return next_alarm(Alarm.none, scores.score, alarm_config)
 
 
 @app.post("/twin/step", response_model=StepResponse)
@@ -399,30 +421,49 @@ def twin_step(request: StepRequest) -> StepResponse:
                 # Restarting from equilibrium here would silently discard consumed life.
                 raise RuntimeError(f"session {session!r} has a state at t={prev_t} but no step")
         settling_since, previous_scores = None, None
+        # `previous_alarm` is what the state machine carries over; `reported_alarm`
+        # is what the previous step actually answered. They differ wherever the
+        # evidence is dropped, and the log needs the second one: comparing
+        # against the carried-over state would leave an alarm cleared by a gap
+        # or by a changed threshold unrecorded, and the history would read as
+        # two openings in a row.
+        previous_alarm = reported_alarm = Alarm.none
+        if prev_t is not None:
+            # Deliberately not restricted to the current revision: an alarm that
+            # a trial or an activation just dropped to `none` still has to be
+            # closed in the log, and its row belongs to the revision before.
+            reported_alarm = store.reported_alarm(session, prev_t) or Alarm.none
         if session_model.detection_eligible:
             revision = session_model.revision
             gap_s = 0.0 if prev_t is None else sample.t - prev_t
+            saved = None if prev_t is None else store.load_cusum(session, prev_t, revision)
             if prev_t is None or gap_s > CUSUM_SETTLING_GAP_S:
                 settling_since = sample.t
+            elif saved is not None and saved.k is not None:
+                settling_since = saved.settling_since
+                if gap_s <= CUSUM_RESET_GAP_S:
+                    previous_scores = saved.scores_for(cusum_config.k, observation_sigmas)
+                    # Hysteresis rides on the evidence that justified it. When
+                    # the accumulators are discarded — by the gap, or by a `k`
+                    # the stored scores were not computed under — the state they
+                    # justified goes with them, or the next step would report a
+                    # `warning` that no score of its own supports.
+                    if previous_scores is not None:
+                        previous_alarm = saved.alarm_for(alarm_config) or Alarm.none
             else:
-                saved = store.load_cusum(session, prev_t, revision)
-                if saved is not None and saved.k is not None:
-                    settling_since = saved.settling_since
-                    if gap_s <= CUSUM_RESET_GAP_S:
-                        previous_scores = saved.scores_for(cusum_config.k)
-                else:
-                    legacy_origin = store.legacy_cusum_origin(
-                        session,
-                        revision,
-                        CUSUM_SETTLING_GAP_S,
-                        None if saved is None else saved.settling_since,
-                    )
-                    settling_since = sample.t if legacy_origin is None else legacy_origin
+                legacy_origin = store.legacy_cusum_origin(
+                    session,
+                    revision,
+                    CUSUM_SETTLING_GAP_S,
+                    None if saved is None else saved.settling_since,
+                )
+                settling_since = sample.t if legacy_origin is None else legacy_origin
 
     new = _advance(prev, sample, session_model.params)
     band = _advance_uncertainty(session, session_model, prev, sample)
     sigmas = None if band is None else band[1]
     scores = None
+    alarm = Alarm.none
     cusum: CusumStep | None = None
     if settling_since is not None:
         params = session_model.params
@@ -435,7 +476,16 @@ def twin_step(request: StepRequest) -> StepResponse:
             if not scores.is_finite:
                 # An unrepresentable score would poison every subsequent step.
                 scores = None
-        cusum = CusumStep(settling_since, cusum_config.k, scores)
+        alarm = next_alarm(previous_alarm, None if scores is None else scores.score, alarm_config)
+        cusum = CusumStep(
+            settling_since,
+            cusum_config.k,
+            scores,
+            alarm,
+            alarm_config.h,
+            alarm_config.release,
+            observation_sigmas,
+        )
     try:
         store.commit(
             session,
@@ -458,7 +508,30 @@ def twin_step(request: StepRequest) -> StepResponse:
             detail=f"session {session!r} moved or was locked while t={request.t}"
             " was integrated; retry",
         ) from None
-    return _respond(sample, new, sigmas, scores)
+    if alarm is not reported_alarm:
+        # After the commit, not before it: a transition rolled back by StaleState
+        # never happened, and a log line claiming it did would be read as the
+        # start of a fault that the stored history does not contain.
+        #
+        # That puts it outside the write lock, so two samples of one session in
+        # flight at once can be logged out of order — the opening of an alarm
+        # after the closing of it. Ordering the emission would mean logging
+        # inside the transaction, which is the rollback problem above, so the
+        # record carries the simulated `t` instead and spec §6 says that a
+        # consumer orders by it per session, not by arrival.
+        _alarm_log.warning(
+            "alarm_transition",
+            extra={
+                "session_id": session,
+                "t": sample.t,
+                "revision": session_model.revision,
+                "alarm_from": str(reported_alarm),
+                "alarm_to": str(alarm),
+                "score": None if scores is None else scores.score,
+                "h": alarm_config.h,
+            },
+        )
+    return _respond(sample, new, sigmas, scores, alarm)
 
 
 class Confidence95(BaseModel):
@@ -567,7 +640,8 @@ def twin_state(
         life_consumed_h=0.0 if state is None else state.life_consumed_s / 3600.0,
         qualification=_qualification(session_model),
         candidate=candidate_response,
-        detection_eligible=cusum is not None and cusum.scores_for(cusum_config.k) is not None,
+        detection_eligible=cusum is not None
+        and cusum.scores_for(cusum_config.k, observation_sigmas) is not None,
     )
 
 

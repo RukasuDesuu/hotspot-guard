@@ -148,12 +148,47 @@ Uma sessão nova ou uma identificação iniciada fica `unidentified`: falha ou
 interrupção do ensaio não significa reprovação dos parâmetros.
 
 A medição do transitório após ativar um novo modelo chegou a 5,5 K no óleo
-e 7,8 K no ponto quente. [Issue #90](https://github.com/RukasuDesuu/hotspot-guard/issues/90)
+e 7,8 K no ponto quente ([issue #90](https://github.com/RukasuDesuu/hotspot-guard/issues/90)).
+Esse transitório **não** é lido como falha: a carência de `5 × max(τ_o, τ_w)`
+descrita abaixo recomeça a cada ativação, então nenhuma amostra é pontuada
+enquanto o estado térmico preservado acomoda ao modelo novo. O teste
+`test_activation_step_is_not_an_alarm` cobre a ativação na borda dos ±10 %
+com K = 1,0.
 
 O CUSUM bilateral acumula os resíduos do óleo e do hotspot, cada um dividido
 pelo σ do seu canal. Configure `TWIN_CUSUM_K` (padrão `0.5`) e `TWIN_CUSUM_H`
-(padrão `5.0`) antes de iniciar o backend. A tarefa #25 aplica o limiar `h`
-à decisão de alarme.
+(padrão `12.0`) antes de iniciar o backend.
+
+**Alarme (API 0.13.0, #25):** `alarm` em `/twin/step` segue a spec §8 sobre o
+maior dos quatro acumuladores: `none` abaixo de `h`, `warning` em `[h, 2h)` e
+`critical` a partir de `2h`. Cada estado só é deixado quando o escore cai uma
+banda de liberação abaixo do limiar que o ativou (`TWIN_ALARM_RELEASE`, padrão
+`1.0` com os padrões, isto é `2k`), o que evita oscilação na fronteira. Um passo que o detector não pontuou — ensaio, carência, banda
+ausente — volta a `none`, e cada transição vai para o log estruturado como
+`alarm_transition`, inclusive o fechamento de um alarme que uma lacuna
+descartou. Esse registro sai depois do commit da amostra, fora da seção
+crítica, então duas amostras da mesma sessão em voo ao mesmo tempo podem ser
+registradas fora de ordem: cada linha traz `session_id` e o `t` simulado, e é
+por esse `t` que um consumidor ordena as transições, não pela ordem de
+chegada. Um replay devolve o alarme gravado enquanto os limiares e o `k` que
+o produziram continuarem valendo, que é o único replay que o firmware provoca.
+Se os limiares mudaram, o escore gravado continua válido e o alarme é derivado
+dele outra vez, sem histerese, de modo que a resposta nunca traz `none` ao lado
+de um escore acima de `h`; se o `k` ou os σ de sensor mudaram, não há escore
+válido e o alarme, os escores e a elegibilidade dizem juntos que não há
+evidência — o mesmo vale para um banco anterior à 0.13.0, que não grava σ
+nenhum. A banda padrão é
+`2k` — duas amostras quietas de decaimento ao `k` configurado, e não ao 0,5
+travado —, reduzida a `h / 2` só quando `2k` alcançaria o próprio limiar,
+porque aí ela deixaria de ser banda. Entre `h / 2` e `h` as duas amostras
+valem: com `h = 12` e `k = 4` a banda é 8, e não 6. O padrão
+`h = 12,0` substitui o `5,0` do plano e saiu de medição: 0,27 episódios de
+falso alarme por 30 dias simulados contra 247,22. No único cenário de F-001
+medido dentro da janela do Gate 4 → 5, com a falha injetada às 18 h (o pico do
+perfil diário), o `warning` sai em 22 min e o `critical` em 30; às 06 h, o
+instante que a spec §9 prescreve para a suíte, o mesmo detector leva 48 e
+63 min. Os números por hora de injeção estão em
+[`docs/validation/alarm-4-3.md`](docs/validation/alarm-4-3.md).
 
 `detection_eligible` em `/twin/step` e `/twin/state` indica que a revisão
 qualificada tem os dois σ e uma amostra gravada após a carência de
@@ -162,9 +197,14 @@ gravada da revisão. Uma lacuna acima de 120 s zera os acumuladores. Acima de
 30 min, a primeira amostra após a lacuna também reinicia a carência para dar
 tempo ao estado térmico de se recuperar. Durante a carência, os escores
 ficam zerados. Com os parâmetros nominais, são 12 h 30 min simulados.
-Alterar `k` reinicia os acumuladores e preserva a contagem da carência.
+Alterar `k` reinicia os acumuladores e preserva a contagem da carência, e
+alterar `TWIN_SENSOR_SIGMA_OIL_K` ou `TWIN_SENSOR_SIGMA_HS_K` faz o mesmo,
+porque `z = resíduo/σ_r` e σ_r é construído a partir deles.
 Replays devolvem a predição, os resíduos e a vida do passo original. Os
-escores gravados exigem a revisão ativa e o mesmo valor de `k`.
+escores gravados exigem a revisão ativa, o mesmo valor de `k` e os mesmos σ de
+sensor; um passo sem σ gravado — todo banco anterior à 0.13.0, que não tem a
+coluna — não é evidência, e o replay devolve zeros com `alarm="none"` e
+`detection_eligible=false`.
 
 Se o banco continuar ocupado ao gravar o ajuste final, o resultado ainda é
 devolvido e registrado no log: `activated=false`, revisão null. A sessão

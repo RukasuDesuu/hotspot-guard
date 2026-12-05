@@ -20,15 +20,15 @@ def test_deadband_and_exact_threshold_keep_unclipped_scores() -> None:
     for z in (0.49, -0.49, config.k, -config.k):
         state = state.advance(z, -z, config.k)
         assert state == CusumState()
-    state = state.advance(5.5, 0.0, config.k)
-    assert state.positive == config.h == 5.0
-    assert state.advance(1.5, 0.0, config.k).positive == 6.0
+    state = state.advance(config.h + config.k, 0.0, config.k)
+    assert state.positive == config.h == 12.0
+    assert state.advance(1.5, 0.0, config.k).positive == 13.0
 
 
 def test_env_overrides_k_and_h(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TWIN_CUSUM_K", raising=False)
     monkeypatch.delenv("TWIN_CUSUM_H", raising=False)
-    assert cusum_config_from_env() == CusumConfig(0.5, 5.0)
+    assert cusum_config_from_env() == CusumConfig(0.5, 12.0)
     monkeypatch.setenv("TWIN_CUSUM_K", "0")
     monkeypatch.setenv("TWIN_CUSUM_H", "2.5")
     assert cusum_config_from_env() == CusumConfig(0.0, 2.5)

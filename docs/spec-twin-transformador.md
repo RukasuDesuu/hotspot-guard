@@ -140,6 +140,24 @@ gravado coincide com o atual. Nos demais casos, incluindo passos anteriores
 à 0.12.0, devolve os escores em zero e `detection_eligible=false`.
 A predição, os resíduos, os σ e a vida seguem os valores gravados no passo.
 
+A API 0.13.0 preenche `alarm` nas faixas da §8 sobre o maior dos quatro
+acumuladores, e acrescenta duas condições ao parágrafo acima. Primeira: o
+escore gravado também vale só para os σ de sensor que o produziram, porque
+`z = r/σ_r` e `σ_r` é construído a partir deles. Um passo gravado com outros σ,
+**ou sem σ nenhum gravado** — o caso de todo banco anterior à 0.13.0, que não
+tem a coluna —, cai na mesma regra dos demais casos: escores em zero e
+`detection_eligible=false`, mesmo com `k` e revisão coincidentes. Segunda: o
+alarme gravado é devolvido enquanto `h` e a banda de liberação que o
+produziram continuarem valendo; sob limiares mudados, o alarme é derivado do
+escore gravado outra vez, sem histerese, de modo que a resposta nunca traz
+`none` ao lado de um escore acima de `h`.
+
+As transições de alarme vão para o log estruturado como `alarm_transition`,
+emitido depois do commit da amostra e por isso fora da seção crítica: duas
+amostras da mesma sessão em voo ao mesmo tempo podem ser registradas fora de
+ordem. Cada registro traz `session_id` e o `t` simulado, e é por esse `t`, por
+sessão, que um consumidor ordena as transições — não pela ordem de chegada.
+
 # 7. Identificação paramétrica
 
 - Ensaio automatizado: patamar em K = 0.3 por 7 τ_o nominais, degrau para
@@ -178,8 +196,10 @@ A predição, os resíduos, os σ e a vida seguem os valores gravados no passo.
   quando o ruído da planta for diferente.
 - CUSUM bilateral de Page por canal. Para z = r̃(t), o acumulador positivo
   avança por P ← max(0, P + z − k) e o negativo por N ← max(0, N − z − k).
-  `TWIN_CUSUM_K` (padrão `0.5`, k ≥ 0) e `TWIN_CUSUM_H` (padrão `5.0`, h > 0)
-  aceitam valores finitos e são lidos ao iniciar o backend. O primeiro passo
+  `TWIN_CUSUM_K` (padrão `0.5`, k ≥ 0) e `TWIN_CUSUM_H` (padrão `12.0`, h > 0)
+  aceitam valores finitos e são lidos ao iniciar o backend. O padrão de `h`
+  saiu de medição da taxa de falso alarme na tarefa 4.3, não de escolha de
+  projeto: ver `docs/validation/alarm-4-3.md`. O primeiro passo
   sob um `k` diferente parte de acumuladores zerados.
 - O CUSUM inicia na primeira amostra com os dois σ positivos e finitos
   gravada a partir de `5 × max(τ_o, τ_w)` segundos simulados após a primeira

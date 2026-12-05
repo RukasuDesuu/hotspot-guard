@@ -175,13 +175,44 @@ dessas amostras finitas demonstra cobertura universal de 95%.
 | ID    | Tarefa                                                       | h  | DoD                                              |
 |-------|--------------------------------------------------------------|----|--------------------------------------------------|
 | 4.1   | Monte Carlo (N=500) → banda de incerteza no resíduo, cache   | 3  | Cache invalidado ao re-identificar               |
-| 4.2   | `detect.py`: CUSUM bilateral, params (k=0.5, h=5.0) config   | 3  | Testes unitários com sequências canônicas Page  |
-| 4.3   | Máquina de estados de alarme (none/warning/critical)         | 2  | Histerese pra evitar chattering                  |
+| 4.2   | `detect.py`: CUSUM bilateral, params (k=0.5, h) config       | 3  | Testes unitários com sequências canônicas Page  |
+| 4.3   | Máquina de estados de alarme (none/warning/critical)         | 2  | Histerese pra evitar chattering; `h` calibrado   |
 | 4.4   | Classificação heurística de hipótese de falha                | 3  | Árvore de decisão simples; ≥ 80 % de acerto      |
 | 4.5   | Endpoint POST `/fault/inject` no ESP32 (local, autenticado)  | 2  | Whitelist de tipos; log de ativação              |
 | 4.6   | Painel: overlay do CUSUM + banda + hipótese ativa            | 3  | Alarme muda cor do card em < 2 s da detecção     |
 
 **Gate 4 → 5:** Injetar F-001 (ventilador queimado) manualmente e observar: alarme `warning` < 30 min sim, `critical` < 45 min sim, hipótese classificada corretamente.
+
+### Decisões da 4.3 (medidas, não escolhidas)
+
+Medições, protocolos e limitações em [`docs/validation/alarm-4-3.md`](validation/alarm-4-3.md).
+
+- **`h = 12,0`, não `5,0`** (issue #93). O padrão original dá ~247 episódios de falso alarme por
+  30 dias simulados na planta sadia — são quatro acumuladores a 60 s, e o ARL₀ de Page em
+  `k = 0,5`, `h = 5` é de 176 amostras. A spec §12 e o cenário N-001 pedem menos de **um** por mês
+  simulado, o que começa em `h = 11` (0,70) e fica com margem em `h = 12` (0,27). `k` segue 0,5.
+- **Sem decimação de amostras.** Medida junto: a média de 5 ou 10 amostras reduz o falso alarme
+  por mais um fator de 7 a 17, mas custa de 30 % a 60 % de atraso. Como `h` sozinho cumpre a
+  §12, a recursão da spec §8 segue por amostra.
+- **Banda de liberação de `2k` = 1,0** (`TWIN_ALARM_RELEASE`). O acumulador decai `k` por amostra
+  quieta, então a banda exige duas amostras quietas antes de liberar o alarme — a menor banda que
+  uma amostra de ruído não desfaz.
+- **O degrau da ativação não vira alarme** (issue #90). A carência de `5 × max(τ_o, τ_w)` que a
+  4.2 criou já recomeça a cada ativação, e nenhuma amostra é pontuada enquanto o estado térmico
+  preservado acomoda ao modelo novo. É a segunda das duas saídas da #90 — manter a elegibilidade
+  fechada — e não exige resemear o estado, que custaria uma descontinuidade declarada. Coberto por
+  `test_activation_step_is_not_an_alarm`, com os quatro parâmetros na borda dos ±10 % e K = 1,0.
+- **A hora da injeção da F-001 muda o atraso por um fator de dez, e isso não é calibrável.**
+  `τ_o` não muda o regime permanente, só o transitório, então a amplitude do resíduo depende de
+  quanto a carga se move depois da falha. Injetada às 06 h — o instante que a spec §9 prescreve
+  para a suíte — a evidência acumulada nos 30 min seguintes vale 1,57 σ, contra 5,72 σ às 18 h; o
+  `warning` sai em 48 min no primeiro caso e em 22 min no segundo, com `h = 12`. A tabela por hora
+  de injeção está em `docs/validation/alarm-4-3.md` §3, e varia de 22 a 213 min.
+  **O critério do Gate 4 → 5 não é alterado aqui**, porque `CONTRIBUTING.md` reserva mudança de
+  gate para um PR próprio, e porque "numa rampa" não é condição verificável: às 06 h o perfil
+  também sobe (0,5200 → 0,5636 em 30 min) e ainda assim o ensaio dá 48/63 min. Definir a condição
+  exata — instante do cenário, ou de onde conta o relógio do gate — é item em aberto na #94, num
+  PR de gate próprio, antes de medir o Gate 4 → 5.
 
 ---
 
