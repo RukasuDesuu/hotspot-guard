@@ -119,8 +119,9 @@ onde o resultado está, ou que ele ainda não existe. -->
    projetado, com intervalos de confiança e verificação de condicionamento. <!-- resultado: 5.3 -->
 4. Propagar a incerteza da identificação para uma banda de confiança sobre o resíduo, por simulação
    de Monte Carlo. <!-- resultado: 5.4 -->
-5. Detectar desvios sustentados do resíduo por CUSUM bilateral e classificar a hipótese de falha
-   pelo padrão do resíduo. <!-- resultado: 5.5, pendente da Fase 5 -->
+5. Detectar desvios sustentados do resíduo por CUSUM bilateral, com limiar calibrado contra a taxa
+   de alarme falso, e classificar a hipótese de falha pelo padrão do resíduo.
+   <!-- resultado: 5.5, pendente da Fase 5 -->
 6. Avaliar o sistema contra um conjunto de falhas injetadas, medindo tempo de detecção, taxa de
    acerto da classificação e taxa de falso alarme. <!-- resultado: 5.6, pendente da Fase 5 -->
 
