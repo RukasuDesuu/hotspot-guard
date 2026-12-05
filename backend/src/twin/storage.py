@@ -265,7 +265,7 @@ CREATE TABLE IF NOT EXISTS step_cusum (
     k REAL,
     alarm TEXT, alarm_h REAL, alarm_release REAL,
     sigma_oil REAL, sigma_hs REAL,
-    hypothesis TEXT, rise_t REAL, episode_t REAL,
+    hypothesis TEXT, rise_t REAL, episode_t REAL, alarmed_t REAL,
     PRIMARY KEY (session_id, t)
 );
 """
@@ -363,6 +363,9 @@ class CusumStep:
     # too: the run of evidence they date did not survive it.
     rise_since: float | None = None
     episode_since: float | None = None
+    # The `t` of the last alarmed step, which `diagnose.episode_origin` needs
+    # to tell a quiet night inside one episode from the end of it.
+    last_alarmed: float | None = None
 
     def scores_for(self, k: float, observation_sigmas: Sigmas) -> CusumState | None:
         """The scores, but only under the `k` and the sensor sigmas that produced them.
@@ -463,6 +466,7 @@ class TwinStore:
                 "hypothesis TEXT",
                 "rise_t REAL",
                 "episode_t REAL",
+                "alarmed_t REAL",
             ):
                 if column.split()[0] not in cusum_columns:
                     self._conn.execute(f"ALTER TABLE step_cusum ADD COLUMN {column}")
@@ -552,7 +556,7 @@ class TwinStore:
             row = self._conn.execute(
                 "SELECT first_t, k, oil_pos, oil_neg, hs_pos, hs_neg,"
                 " alarm, alarm_h, alarm_release, sigma_oil, sigma_hs,"
-                " hypothesis, rise_t, episode_t FROM step_cusum"
+                " hypothesis, rise_t, episode_t, alarmed_t FROM step_cusum"
                 " WHERE session_id = ? AND t = ? AND revision = ?",
                 (session_id, t, revision),
             ).fetchone()
@@ -570,6 +574,7 @@ class TwinStore:
             None if row[11] is None else FaultHypothesis(row[11]),
             row[12],
             row[13],
+            row[14],
         )
 
     def reported_alarm(self, session_id: str, t: float) -> Alarm | None:
@@ -737,8 +742,8 @@ class TwinStore:
                     "INSERT INTO step_cusum"
                     " (session_id, t, revision, first_t, oil_pos, oil_neg, hs_pos, hs_neg, k,"
                     " alarm, alarm_h, alarm_release, sigma_oil, sigma_hs,"
-                    " hypothesis, rise_t, episode_t)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " hypothesis, rise_t, episode_t, alarmed_t)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         session_id,
                         state.t,
@@ -757,6 +762,7 @@ class TwinStore:
                         None if cusum.hypothesis is None else str(cusum.hypothesis),
                         cusum.rise_since,
                         cusum.episode_since,
+                        cusum.last_alarmed,
                     ),
                 )
 

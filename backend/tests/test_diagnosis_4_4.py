@@ -160,6 +160,18 @@ SCENARIOS: Final = (
         Fault(since_s=11 * 3600.0, mul_dtheta_or=1.15),
         grace_s=GRACE_S,
     ),
+    # Not in spec §9: F-001 at a third of its size over six days. It does not
+    # stay alarmed: the residual falls with the load every night, the alarm
+    # closes and reopens on the next ramp. Before the review of #96 the
+    # reopened episode read the first one as "the day before" and was named
+    # `aging` for days — 95.9 % on one seed, 6,123 samples. Episodes closer
+    # than a day are now one episode (`diagnose.episode_origin`).
+    Scenario(
+        "F-001 1,1x 6d",
+        6 * DAY_S,
+        FaultHypothesis.cooling_loss,
+        Fault(since_s=18 * 3600.0, mul_tau_o=1.1),
+    ),
     Scenario(
         "F-005",
         DAY_S,
@@ -366,12 +378,14 @@ def test_the_whole_alarm_episode_keeps_the_same_hypothesis(
     hits = total = 0
     for s in range(len(SEEDS)):
         state, rise_i, episode_i, previous = Alarm.none, 0, -1, 0.0
+        last_alarmed: float | None = None
         held: FaultHypothesis | None = None
         scores = np.zeros(4)
         for i in range(run.t_s.size):
             if i < scored:
                 rise_i = episode_i = i
                 continue
+            t = float(run.t_s[i])
             scores[0] = max(0.0, scores[0] + z[0, s, i] - CUSUM.k)
             scores[1] = max(0.0, scores[1] - z[0, s, i] - CUSUM.k)
             scores[2] = max(0.0, scores[2] + z[1, s, i] - CUSUM.k)
@@ -381,9 +395,17 @@ def test_the_whole_alarm_episode_keeps_the_same_hypothesis(
                 rise_i = i
             previous = score
             state = next_alarm(state, score, ALARM)
-            if state is Alarm.none:
-                episode_i, held = i, None
+            alarmed = state is not Alarm.none
+            # The route's own rule, so a quiet night inside a reopening episode
+            # keeps the episode's origin exactly as `twin_step` keeps it.
+            origin = diagnose.episode_origin(
+                t, alarmed, None if episode_i < 0 else float(run.t_s[episode_i]), last_alarmed
+            )
+            episode_i = int(np.searchsorted(run.t_s, origin, side="left"))
+            if not alarmed:
+                held = None
                 continue
+            last_alarmed = t
             held = _classify_at(z[:, s], run, i, rise_i, episode_i, scored, held)
             if run.t_s[i] < injected_at:
                 continue

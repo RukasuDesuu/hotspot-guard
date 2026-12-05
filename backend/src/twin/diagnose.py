@@ -15,8 +15,16 @@ four patterns, and each one is a branch here:
 The spec's fourth pattern, a rise of σ_r with no bias, has no member in the
 contract's enum and spec §8 calls it "menos aplicável a trafo" (it describes a
 forced-oil pump, which an ONAN unit does not have), so it is deliberately not
-a branch. A pattern that matches none of the four answers `None`: the alarm
-still reports the deviation, with no hypothesis attached to it.
+a branch. `None` is answered only while the alarm is `none`. Under an alarm
+the tree always names something, and what is left after the three tests is
+`cooling_loss`: a deviation on both channels that was not already in the day
+before. A positive criterion for it was measured and rejected (review of #96):
+requiring the same sign on both channels in the rise window, and `None`
+otherwise, drops F-001 from 100 % to 50.1 % of its alarmed samples, because a
+slower plant reads *below* the twin on the way down of each load cycle. What
+the fallback costs is the healthy plant's own false alarm, about one per 600
+seed-days at h = 12, which it names `cooling_loss` instead of nothing —
+`docs/validation/diagnosis-4-4.md` keeps both measurements.
 
 Every threshold below was measured against the plant, not chosen — the six
 scenarios of spec §9 over 20 noise seeds each, in
@@ -74,18 +82,49 @@ def window_bounds(t: float, rise_since: float, episode_since: float | None) -> W
     """The bounds for the step at `t`, given the two origins the detector carries.
 
     `rise_since` is the `t` of the last step whose score fell or was zero, `t`
-    itself when this step is that one. `episode_since` is the `t` of the last
-    step whose alarm was `none`, or None when no such step is on record for
-    this session and revision — the episode then has no dated beginning and
-    the aging branch has nothing to stand on.
+    itself when this step is that one. `episode_since` is the origin
+    `episode_origin` carried; None only on a row written before origins were
+    carried, and then the aging branch has nothing to stand on. The prior
+    window never reaches the step at `t` itself, which is part of the episode
+    even when the origin had to be anchored on it.
     """
-    prior_until = episode_since
+    prior_until = (
+        None if episode_since is None else min(episode_since, math.nextafter(t, -math.inf))
+    )
     return WindowBounds(
         rise_after=max(rise_since, t - SHORT_SPAN_S),
         prior_after=(t if prior_until is None else prior_until) - LONG_SPAN_S,
         prior_until=prior_until,
         load_after=t - LOAD_SPAN_S,
     )
+
+
+def episode_origin(
+    t: float, alarmed: bool, previous_origin: float | None, last_alarmed: float | None
+) -> float:
+    """Where the episode the step at `t` belongs to began: the end of its prior window.
+
+    The last step whose alarm was `none`, with one exception: alarms separated
+    by less than `LONG_SPAN_S` of quiet are one episode. A weak fault does not
+    stay alarmed — F-001 at τ_o × 1.1 closes overnight, when the load falls and
+    the residual with it, and reopens on the next ramp — and dating the
+    reopened alarm by the quiet night put the first one inside the day the
+    aging branch reads, which then named the fault `aging` for days (review of
+    #96: 6,123 samples of one seed). Excluding the alarmed steps from the prior
+    window instead also fixed that, and cost F-003 three quarters of its
+    episode, because an aging drift's own early false alarms are part of the
+    evidence that it was already there.
+
+    An alarmed step with no origin carried — the first scored step after the
+    accumulators were reset, or a row from before origins existed — is anchored
+    on itself, so the episode is dated from where it was first seen instead of
+    staying undated until it closes.
+    """
+    if alarmed:
+        return t if previous_origin is None else previous_origin
+    if previous_origin is not None and last_alarmed is not None and t - last_alarmed < LONG_SPAN_S:
+        return previous_origin
+    return t
 
 
 class FaultHypothesis(StrEnum):
@@ -310,5 +349,7 @@ def classify(
         # seeds happened to alarm on a loud sample and nothing else — it cost
         # F-003 8 of 20 seeds and separated nothing (review of #96).
         return FaultHypothesis.aging
-    # Oil and hotspot drifting together, and only since this episode started.
+    # What is left under an alarm: not one channel alone, and not in the day
+    # before. Deliberately the fallback rather than a branch with a test of its
+    # own; the measured alternative is in the module docstring.
     return FaultHypothesis.cooling_loss

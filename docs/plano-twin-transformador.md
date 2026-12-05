@@ -201,6 +201,13 @@ Medições, protocolos e limitações em [`docs/validation/diagnosis-4-4.md`](va
   adiante passo a passo em `step_cusum`, sem varredura, e zeradas pelo mesmo intervalo que
   descarta os acumuladores. As janelas só contam passos que o detector pontuou: a carência tem
   banda, mas não escore, e uma F-002 injetada nela saía `aging` em 20/20 enquanto contava.
+- **Alarmes a menos de 24 h um do outro são um episódio só** (terceira revisão do #96). Uma
+  F-001 com um terço do tamanho (`τ_o × 1,1`) fecha de madrugada e reabre na rampa seguinte, e o
+  episódio reaberto lia o primeiro como "o dia antes" e saía `aging` (95,9 % de uma semente). Com
+  o começo do episódio mantido durante silêncios de menos de 24 h: 100 %, sem mudar nenhum outro
+  cenário. Tirar os passos alarmados da janela anterior também resolvia, mas derrubava a F-003
+  para 23,2 %. `cooling_loss` segue como o resto sob alarme: exigir viés de mesmo sinal nos dois
+  canais derruba a F-001 para 50 %.
 - **Uma janela curta não desfaz a hipótese do episódio** (segunda revisão do #96). Toda queda do
   score recomeça a janela de subida, e um viés de sensor de 0,7 K saía `cooling_loss` em 16,5 %
   das amostras alarmadas, logo depois de cada queda. Com menos de 10 amostras na janela a

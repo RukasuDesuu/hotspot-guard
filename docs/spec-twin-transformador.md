@@ -169,16 +169,20 @@ kelvin, mais o pico de `I_load` da última hora, e segue a árvore da §8:
   acumuladores caiu ou ficou em zero, até o passo da resposta, inclusive, e no
   máximo 3 h. Fica vazia quando o próprio passo da resposta é o que caiu, e
   pode ter uma única amostra;
-- **janela anterior**: as 24 h que terminam no último passo cujo alarme foi
-  `none`, isto é, o dia antes do episódio de alarme corrente. Ausente quando
-  não há esse passo na revisão.
+- **janela anterior**: as 24 h que terminam no começo do episódio de alarme
+  corrente, isto é, o dia antes dele, sem o passo da resposta. O começo é o
+  último passo cujo alarme foi `none`, mas alarmes separados por menos de 24 h
+  de silêncio são um episódio só; um alarme sem começo registrado (primeiro
+  passo pontuado depois de um reset) começa o episódio em si mesmo.
 
 As duas origens são as do detector, gravadas por passo, e um intervalo que
 zera os acumuladores (> 120 s) recomeça as duas. Enquanto a janela de subida
 tiver menos de 10 passos, a resposta repete a hipótese do passo anterior do
 mesmo episódio, quando há uma. Com `alarm = "none"` a hipótese é sempre `null`.
 A hipótese é persistida junto da amostra, então um replay devolve a que foi
-reportada; um replay cujo alarme resulte `none` devolve `null`. `GET /twin/state` não
+reportada; um replay cujo alarme resulte `none` devolve `null`, e um cujo
+alarme resulte acima de `none` num passo gravado como `none` (limiar alterado
+desde então) é classificado de novo a partir das origens gravadas. `GET /twin/state` não
 muda.
 
 # 7. Identificação paramétrica
@@ -261,10 +265,14 @@ muda.
   3. |viés| ≥ 0,10 σ nas 24 h que terminam no começo do episódio de alarme,
      com ≥ 720 amostras nelas → `aging`: a mesma deriva já estava no resíduo
      antes de o detector a aceitar.
-  4. caso contrário → `cooling_loss`.
+  4. caso contrário → `cooling_loss`: o resto sob alarme, inclusive um falso
+     alarme da planta sã. Um critério positivo (mesmo sinal nos dois canais)
+     foi medido e derruba a F-001 para 50 %, porque uma planta mais lenta fica
+     abaixo do twin na descida de cada ciclo
+     (`docs/validation/diagnosis-4-4.md`).
   O terceiro padrão da lista acima não é um ramo: não tem membro no enum do
-  contrato e descreve bomba de óleo forçado, que a unidade ONAN não tem. Um
-  passo pontuado que não casa com nenhum ramo responde `null`.
+  contrato e descreve bomba de óleo forçado, que a unidade ONAN não tem. A
+  hipótese é `null` só quando o alarme é `none`.
 - Estados de alarme (WBS 4.3): `none` (CUSUM < h), `warning` (h ≤ CUSUM < 2h), `critical` (CUSUM ≥ 2h).
 
 # 9. Suíte de testes (falhas injetáveis)

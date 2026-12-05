@@ -16,8 +16,10 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `overload` ou `null`) a partir do padrão do resíduo e da carga, pela árvore
   da spec §8. Só passos pontuados pelo detector recebem hipótese, e com
   `alarm = "none"` o campo é sempre `null`. A hipótese é gravada junto da amostra (colunas novas
-  em `step_cusum`, com migração: a hipótese e as duas origens das janelas, `rise_t` e
-  `episode_t`), então replays devolvem a que foi reportada, e
+  em `step_cusum`, com migração: a hipótese, as duas origens das janelas, `rise_t` e
+  `episode_t`, e o último passo alarmado, `alarmed_t`, que junta num episódio só os
+  alarmes a menos de 24 h um do outro), então replays devolvem a que foi reportada
+  (ou a reclassificam, se um limiar alterado desde então tirou o passo de `none`), e
   acompanha a linha `alarm_transition` do log estruturado. `/twin/state` não
   muda. Limiares medidos contra os cenários da spec §9 em 20 sementes cada
   (117/120 de acerto na primeira amostra alarmada, contra a barra de 80 % do

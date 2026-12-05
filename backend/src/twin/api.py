@@ -353,8 +353,7 @@ def _diagnose(
     session: str,
     revision: int,
     sample: Sample,
-    residuals: tuple[float, float],
-    normalized: tuple[float, float],
+    pending: tuple[tuple[float, float], tuple[float, float]] | None,
     alarmed: bool,
     rise_since: float,
     episode_since: float | None,
@@ -366,11 +365,14 @@ def _diagnose(
     normalized residual to read a pattern from, and `detection_eligible` is
     already how the contract says so. The two origins come from the detector's
     own carried state, not from a search over the log — see `CusumStep`.
+    `pending` is the step's (residuals, normalized) while it is not committed
+    yet; a replay passes None, because the step is already in the log.
     """
     t = sample.t
     bounds = diagnose.window_bounds(t, rise_since, episode_since)
     rise = store.residual_window(session, revision, bounds.rise_after, t)
-    if bounds.rise_after < t:
+    if pending is not None and bounds.rise_after < t:
+        residuals, normalized = pending
         # This step continues the run, so it belongs to it. When it is the step
         # that broke the run, `rise_after` is its own `t` and the window stays
         # empty: a sample that pushed the score down is not evidence of a
@@ -414,8 +416,28 @@ def _replay_step(session: str, sample: Sample, logged: tuple[Sample, TwinState])
     # repeats the hypothesis recorded, which no threshold went into.
     scores = None if saved is None else saved.scores_for(cusum_config.k, observation_sigmas)
     alarm = _replayed_alarm(saved, scores)
-    hypothesis = None if saved is None or alarm is Alarm.none else saved.hypothesis
-    return _respond(*logged, store.load_sigmas(session, sample.t), scores, alarm, hypothesis)
+    sigmas = store.load_sigmas(session, sample.t)
+    hypothesis = None
+    if saved is not None and alarm is not Alarm.none:
+        hypothesis = saved.hypothesis
+        if saved.alarm in (None, Alarm.none) and saved.rise_since is not None:
+            # The one case where the recorded hypothesis cannot be repeated: a
+            # threshold lowered since turned a recorded `none` into an alarm,
+            # and `none` was recorded with no hypothesis. Classified again from
+            # the origins the step carried, with nothing held: what the live
+            # route would have held depends on alarms that, under this
+            # threshold, were never answered (review of #96).
+            hypothesis = _diagnose(
+                session,
+                session_model.revision,
+                sample,
+                None,
+                True,
+                saved.rise_since,
+                diagnose.episode_origin(sample.t, True, saved.episode_since, None),
+                None,
+            )
+    return _respond(*logged, sigmas, scores, alarm, hypothesis)
 
 
 def _replayed_alarm(saved: CusumStep | None, scores: CusumState | None) -> Alarm:
@@ -475,6 +497,7 @@ def twin_step(request: StepRequest) -> StepResponse:
             reported_alarm = store.reported_alarm(session, prev_t) or Alarm.none
         previous_rise: float | None = None
         previous_episode: float | None = None
+        previous_alarmed: float | None = None
         previous_hypothesis: FaultHypothesis | None = None
         if session_model.detection_eligible:
             revision = session_model.revision
@@ -498,6 +521,7 @@ def twin_step(request: StepRequest) -> StepResponse:
                         # the run of samples they were accumulated over.
                         previous_rise = saved.rise_since
                         previous_episode = saved.episode_since
+                        previous_alarmed = saved.last_alarmed
                         previous_hypothesis = saved.hypothesis
             else:
                 legacy_origin = store.legacy_cusum_origin(
@@ -540,16 +564,18 @@ def twin_step(request: StepRequest) -> StepResponse:
             and scores.score >= previous_scores.score
         ):
             rise_since = previous_rise
-        # The episode is dated by the last step that was not in it.
-        episode_since = sample.t if alarm is Alarm.none else previous_episode
+        alarmed = alarm is not Alarm.none
+        episode_since = diagnose.episode_origin(
+            sample.t, alarmed, previous_episode, previous_alarmed
+        )
+        last_alarmed = sample.t if alarmed else previous_alarmed
         if scores is not None and normalized is not None and residuals is not None:
             hypothesis = _diagnose(
                 session,
                 session_model.revision,
                 sample,
-                residuals,
-                normalized,
-                alarm is not Alarm.none,
+                (residuals, normalized),
+                alarmed,
                 rise_since,
                 episode_since,
                 # Only within the episode: the hypothesis of a step that was not
@@ -567,6 +593,7 @@ def twin_step(request: StepRequest) -> StepResponse:
             hypothesis,
             rise_since,
             episode_since,
+            last_alarmed,
         )
     try:
         store.commit(

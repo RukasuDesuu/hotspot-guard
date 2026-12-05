@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 import twin.api
 from test_alarm import SAMPLE, _activate_fit, _settle
 from twin import model
+from twin.alarm import AlarmConfig
 from twin.diagnose import (
     DEFAULT_CONFIG,
     LONG_SPAN_S,
@@ -24,6 +25,7 @@ from twin.diagnose import (
     FaultHypothesis,
     ResidualWindow,
     classify,
+    episode_origin,
     window_bounds,
 )
 from twin.storage import TwinStore
@@ -275,6 +277,46 @@ def test_window_bounds_follow_the_two_origins_the_detector_carries() -> None:
     assert window_bounds(t, rise_since, None).prior_until is None
 
 
+def test_the_prior_window_never_reaches_the_step_it_is_read_for() -> None:
+    # An episode anchored on its own first step (no origin carried) still
+    # reads the day before that step, not the step itself.
+    t = 100_000.0
+    bounds = window_bounds(t, t, t)
+    assert bounds.prior_until is not None and bounds.prior_until < t
+    assert bounds.prior_after == pytest.approx(t - LONG_SPAN_S)
+
+
+def test_a_quiet_step_dates_the_episode_only_after_a_day_of_quiet() -> None:
+    """Alarms closer than a day are one episode (review of #96).
+
+    A weak cooling loss closes overnight and reopens on the next ramp; dating
+    the reopened alarm by the quiet night would put the first one in the day
+    the aging branch reads.
+    """
+    origin, alarmed_at = 10_000.0, 50_000.0
+    # Never alarmed: every quiet step is the newest origin.
+    assert episode_origin(60_000.0, False, origin, None) == 60_000.0
+    # Quiet, but less than a day after the last alarm: still the same episode.
+    night = alarmed_at + LONG_SPAN_S - 60.0
+    assert episode_origin(night, False, origin, alarmed_at) == origin
+    # A full day of quiet closes it, and the next quiet step dates the next one.
+    day_later = alarmed_at + LONG_SPAN_S
+    assert episode_origin(day_later, False, origin, alarmed_at) == day_later
+    # An alarmed step keeps the origin it was given.
+    assert episode_origin(night, True, origin, alarmed_at) == origin
+
+
+def test_an_alarm_with_no_origin_is_anchored_on_itself() -> None:
+    """Never None while alarmed: an undated episode had no prior window at all.
+
+    That happened to an alarm on the first scored step after a reset and to a
+    row migrated in the middle of a `warning`, and F-003 read `cooling_loss`
+    until the alarm closed (review of #96).
+    """
+    assert episode_origin(70_000.0, True, None, None) == 70_000.0
+    assert episode_origin(70_000.0, True, None, 69_940.0) == 70_000.0
+
+
 # ---- the route: windows out of SQLite, persistence and replay ---------------
 
 
@@ -504,3 +546,56 @@ def test_the_windows_read_only_what_the_detector_scored(fresh_twin_store: TwinSt
     # Only the step that ended the grace was scored.
     window = fresh_twin_store.residual_window("default", revision, start, ready_t)
     assert window.n == 1
+
+
+def test_a_quiet_night_inside_an_episode_keeps_its_origin(
+    fresh_twin_store: TwinStore,
+) -> None:
+    """The alarm closes, and the quiet steps after it still date the episode."""
+    ready_t = _settle(fresh_twin_store)
+    revision = _revision(fresh_twin_store)
+    for i in range(1, BIASED_SAMPLES):
+        last_t = ready_t + 60 * i
+        body = _post_biased(last_t, oil_bias_k=OIL_BIAS_K)
+    assert body["alarm"] != "none"
+    alarmed = fresh_twin_store.load_cusum("default", last_t, revision)
+    assert alarmed is not None and alarmed.episode_since is not None
+    assert alarmed.last_alarmed == pytest.approx(last_t)
+    t = last_t
+    for _ in range(200):
+        t += 60.0
+        if _post_biased(t)["alarm"] == "none":
+            break
+    else:
+        pytest.fail("the alarm never released on an unbiased plant")
+    quiet = fresh_twin_store.load_cusum("default", t, revision)
+    assert quiet is not None
+    # Closed minutes ago, so a reopening would be the same fault: the origin
+    # stays before the first alarm, and the last alarmed step is remembered.
+    assert quiet.episode_since == pytest.approx(alarmed.episode_since)
+    assert quiet.last_alarmed is not None and quiet.last_alarmed < t
+    assert quiet.hypothesis is None
+
+
+def test_a_replay_that_turns_into_an_alarm_is_classified(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recorded `none` replayed under a lower h does not come back unexplained.
+
+    One biased sample scores about 6.2, below h = 12: recorded as `none` with no
+    hypothesis. Restarted with h = 5, a retry of that step derives `warning`
+    from the same score, and repeating the recorded `None` next to it would be
+    an answer the live route never gives (review of #96).
+    """
+    ready_t = _settle(fresh_twin_store)
+    t = ready_t + 60.0
+    body = _post_biased(t, oil_bias_k=OIL_BIAS_K)
+    assert (body["alarm"], body["fault_hypothesis"]) == ("none", None)
+    monkeypatch.setattr(twin.api, "alarm_config", AlarmConfig(h=5.0))
+    replayed = _post_biased(t, oil_bias_k=OIL_BIAS_K)
+    assert replayed["alarm"] != "none"
+    assert replayed["cusum_pos"] == body["cusum_pos"]
+    # The same answer the live route gives to the next step under h = 5.
+    assert replayed["fault_hypothesis"] == "sensor_bias"
+    live = _post_biased(t + 60.0, oil_bias_k=OIL_BIAS_K)
+    assert live["fault_hypothesis"] == replayed["fault_hypothesis"]

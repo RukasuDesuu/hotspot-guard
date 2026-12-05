@@ -22,14 +22,17 @@ limiares; cada um deles está medido abaixo.
 | `rated_load` + `overload_margin` | 1,0 + 0,05 | sobrecarga |
 
 As duas janelas de resíduo **não têm largura fixa**: são ancoradas no que o próprio detector
-registrou, passo a passo, em `step_cusum` (colunas `rise_t` e `episode_t`, levadas adiante a cada
-passo e zeradas pelo mesmo intervalo que descarta os acumuladores). As duas contam **só os passos
+registrou, passo a passo, em `step_cusum` (colunas `rise_t`, `episode_t` e `alarmed_t`, levadas
+adiante a cada passo e zeradas pelo mesmo intervalo que descarta os acumuladores). As duas contam **só os passos
 que o detector pontuou**: a carência tem banda gravada mas não tem escore, e fica de fora.
 
 - **janela de subida** — as amostras desde o último passo em que o score do CUSUM caiu ou esteve
   em zero: a sequência ininterrupta de evidência que está crescendo agora. Lê o viés de sensor.
-- **janela anterior** — as 24 h que terminam no último passo cujo alarme foi `none`, ou seja, o
-  dia **antes** do episódio. Lê se o viés já existia.
+- **janela anterior** — as 24 h que terminam no começo do episódio, ou seja, o dia **antes** dele.
+  Lê se o viés já existia. O começo é o último passo cujo alarme foi `none`, com uma exceção:
+  **alarmes separados por menos de 24 h de silêncio são um episódio só** (`episode_origin`). Um
+  alarme sem origem levada adiante (o primeiro passo pontuado depois de um reset, ou uma linha
+  migrada no meio de um `warning`) ancora o episódio em si mesmo, nunca o deixa sem data.
 
 A árvore, na ordem em que decide (`backend/src/twin/diagnose.py`):
 
@@ -44,7 +47,8 @@ A árvore, na ordem em que decide (`backend/src/twin/diagnose.py`):
 2. **na janela de subida, o canal com maior viés em σ tem ≥ 2 σ, está ≥ 3 erros-padrão acima do
    outro (`(alto − quieto)·√(n/2) ≥ 3`) e é ≥ 3× o outro em σ e em kelvin → `sensor_bias`**.
 3. **na janela anterior, ≥ 720 amostras e viés ≥ 0,10 σ → `aging`**.
-4. **caso contrário → `cooling_loss`**.
+4. **caso contrário → `cooling_loss`**. É o resto sob alarme, não um ramo com teste próprio; o
+   critério positivo medido e rejeitado está em "O que a medição mostrou" abaixo.
 
 O quarto padrão da spec §8 — aumento de σ_r sem viés, folga mecânica — **não** é um ramo: não tem
 membro no enum do contrato (spec §6) e a própria §8 o marca como "menos aplicável a trafo", já
@@ -82,6 +86,7 @@ pontua a partir dela), e um viés de sensor de só **0,7 K** (2,3 σ), perto do 
 | F-004 | +2 K no hotspot @0 | 20/20 | **20/20** `sensor_bias` | 28.790/28.790 (100 %) |
 | F-004 @30 h | +2 K no hotspot @30 h | 20/20 | **19/20** `sensor_bias` (1 × `cooling_loss`) | 21.592/21.597 (100 %) |
 | F-004 0,7 K | +0,7 K no hotspot @0 | 20/20 | **14/20** `sensor_bias` (6 × `cooling_loss`) | 56.549/57.487 (98,4 %) |
+| F-001 1,1× 6 d | `τ_o × 1,1` @18 h, 6 dias | 20/20 | **20/20** `cooling_loss` | 150.314/150.314 (100 %) |
 | F-005 | `K × 1,3` @6 h | **0/20** (ver abaixo) | — | — |
 | N-001 | — | 1/20 alarmes | — | — |
 
@@ -95,6 +100,9 @@ O viés de 0,7 K fica fora da conta do DoD e tem uma barra própria, a medida: 1
 amostra alarmada. É um terço da F-004 da spec, 2,3 σ contra o piso de 2 σ de `sensor_loud`, e a
 subida que cruza `h` tem uma ou duas amostras — com 2,3 σ de diferença, `sensor_gap` exige quatro.
 Depois disso a janela cresce e a hipótese se corrige; é por isso que o episódio fica em 98,4 %.
+
+A F-001 1,1× de seis dias também fica fora da conta do DoD: não é da spec, é o cenário que a
+revisão do #96 pediu para um alarme que fecha e reabre (ver "O que a medição mostrou").
 
 Bateria: `backend/tests/test_diagnosis_4_4.py`, que roda em ~40 s (a trajetória e o traço do twin
 são calculados uma vez por cenário e só o ruído muda por semente), então roda sem marcador `slow`
@@ -234,12 +242,33 @@ tem de livrar o pico, e não a placa. 5 % livra, e a F-005 chega a 1,31.
   alternativa — reportar `overload` com `alarm = "none"`, que torna a F-005 classificável — foi
   implementada, medida e revertida por causa desse DoD; a decisão fica registrada aqui para o
   caso de a Fase 5 querer o contrário junto com a regra de limite de carga.
-- **Um episódio que fecha e reabre com a falha ainda presente lê a si mesmo como `aging`.** A
-  janela anterior termina no último passo sem alarme, então se uma falha térmica derruba o alarme
-  para `none` por um passo e volta, mais de 12 h depois de ter começado, o dia anterior ao novo
-  episódio já contém a falha. Não aconteceu em nenhuma semente da bateria (os episódios da F-001 e
-  da F-002 não fecham nos 2 dias simulados); é uma consequência da regra, declarada, não uma
-  medição. Na F-003 é o comportamento desejado: a deriva continua sendo envelhecimento.
+- **Um episódio que fecha e reabre era lido como `aging` — corrigido na revisão do #96.** A
+  versão anterior desta nota declarava isso como consequência da regra, sem medir. Medido: uma
+  F-001 com um terço do tamanho (`τ_o × 1,1`, 6 dias, injetada às 18 h) fecha de madrugada,
+  quando a carga cai e o resíduo junto, e reabre na rampa seguinte em 3 de 20 sementes; com a
+  janela anterior terminando na madrugada, o primeiro episódio caía dentro do "dia antes" e o
+  segundo saía `aging` — numa semente, 6.123 amostras seguidas (95,9 % do episódio). Duas
+  correções foram medidas:
+  - **episódios a menos de 24 h um do outro são um só** (a adotada): 100 % no episódio, e
+    nenhum outro cenário da bateria muda em uma amostra sequer;
+  - **tirar da janela anterior os passos alarmados**: também resolve a F-001, mas derruba a F-003
+    para 23,2 % no episódio, porque os falsos alarmes iniciais de uma deriva de envelhecimento são
+    parte da evidência de que ela já existia.
+
+  A subida pré-alarme continua dentro da janela anterior, e foi medida: na F-001 ela leva o viés
+  dessa janela a no máximo 0,079 σ, contra o limiar de 0,10 σ de `aging_long_min`. A margem é essa,
+  medida, não estrutural.
+- **`cooling_loss` é o resto sob alarme, e um falso alarme também cai nele.** Um critério
+  positivo foi medido (viés de mesmo sinal nos dois canais na janela de subida, e `null` no resto):
+  derruba a F-001 de 100 % para 50,1 % das amostras alarmadas (43 % na F-001 1,1×), porque uma
+  planta mais lenta fica **abaixo** do twin na descida de cada ciclo de carga, e um resfriamento
+  pior é isso nos dois sentidos. O custo do resto é o falso alarme da planta sã, cerca de um a
+  cada 600 sementes-dia em `h = 12` (o da N-001, semente 5016 às 47,5 h: óleo +0,82 σ, hotspot
+  −1,99 σ), que sai `cooling_loss` em vez de `null`.
+- **Um replay sob outro `h` é reclassificado quando o alarme muda de lado.** Um passo gravado como
+  `none` não tem hipótese; se a configuração baixou `h` e o replay deriva `warning` do mesmo score,
+  a hipótese é calculada de novo a partir das origens que o passo gravou, sem a hipótese mantida
+  (1a), porque os alarmes que a teriam sustentado nunca foram respondidos sob esse `h`.
 - **Nenhum ramo usa a inclinação do resíduo.** Foi a primeira tentativa (a spec §8 fala de "rampa
   positiva no hotspot"), e falhou de duas formas opostas: num janela fixa de 3 h a inclinação da
   F-002 dilui e o acerto cai para 8/20 e 5/20; na janela do episódio, curta, o ruído da própria
