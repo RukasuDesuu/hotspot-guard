@@ -184,6 +184,31 @@ class Controller {
 
 const char* state_name(State state);
 
+// Verdadeiro enquanto há pedido em andamento: é o que o início de um ensaio de
+// identificação consulta para não identificar uma planta degradada.
+bool is_busy(State state);
+
+// Autenticação de `POST /fault/inject`, em funções puras aqui e não inline no
+// handler, para o `pio test -e native` cobrir as duas regras — o handler, que
+// depende de WebServer e FreeRTOS, não roda no host.
+
+// Token do build contra o token do cabeçalho. Um `expected` vazio é "rota
+// desligada" e recusa qualquer coisa, inclusive um `received` vazio: é o
+// default do firmware, de modo que um build que não configurou token não serve
+// injeção de falha.
+//
+// A comparação é em tempo constante no comprimento do esperado. O comprimento
+// do token ainda vaza pelo tempo, e isso é aceito: o que protege a rota é a
+// rede (spec §5), e o token só separa um acidente de um pedido deliberado.
+bool token_matches(const char* expected, const char* received);
+
+// Verdadeiro para os dois primeiros octetos de um IPv4 de loopback, privado
+// (RFC 1918) ou link-local: 127/8, 10/8, 172.16/12, 192.168/16 e 169.254/16.
+// É o "restrito à rede local" da #27 em código, e não só no README; a faixa
+// link-local cobre o gateway que o Wokwi usa. Dois octetos bastam porque
+// nenhuma dessas faixas é mais estreita que /16.
+bool is_local_ipv4(uint8_t first_octet, uint8_t second_octet);
+
 // Corpo de POST /fault/inject: {"type": "F-001"}. Recusa JSON inválido, campo
 // ausente, membro a mais e tipo fora da whitelist.
 bool parse_inject(const char* body, size_t len, Type& type);

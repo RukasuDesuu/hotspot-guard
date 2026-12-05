@@ -12,14 +12,21 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ### Adicionado
 - **Firmware: injeção de falha `POST /fault/inject` (#27, tarefa 4.5).** O
-  painel passa a servir `GET /fault` e `POST /fault/inject`, autenticados pelo
-  cabeçalho `X-Fault-Token` (401 sem ele ou com valor errado; o token vem de
-  `-DTWIN_FAULT_TOKEN`, default `hotspot-local`, e vazio desregistra as duas
-  rotas). O corpo é `{"type": "F-001".."F-005"|"none"}`: a whitelist é o enum
+  painel passa a servir `GET /fault` e `POST /fault/inject`, com as duas
+  condições da #27 em código: cliente na rede local (403 fora de `127/8`,
+  `10/8`, `172.16/12`, `192.168/16` e `169.254/16`) e o token do build no
+  cabeçalho `X-Fault-Token`, comparado em tempo constante (401 sem ele ou com
+  valor errado). O token vem de `-DTWIN_FAULT_TOKEN` e **o default é vazio**,
+  que não registra as duas rotas: nenhum build padrão serve injeção de falha e
+  o repositório não versiona credencial. Injeção e ensaio de identificação são
+  mutuamente exclusivos nos dois sentidos (409), inclusive com o ensaio de
+  boot. O corpo é `{"type": "F-001".."F-005"|"none"}`: a whitelist é o enum
   de `fault_inject`, não há caminho que aceite multiplicadores vindos da rede,
   e cada tipo aplica exatamente os números da tabela da spec §9. Como o ensaio,
   o pedido é aplicado pelo loop da planta na fronteira de 60 s e antes da
-  amostra, então nenhum intervalo reportado mistura duas plantas; repetir o
+  amostra, então nenhum intervalo reportado mistura duas plantas, e as duas
+  fronteiras em que a falha entra ou sai levam `I_load_before` com a carga que
+  o intervalo de fato viu; repetir o
   pedido é idempotente e não desloca o instante da injeção (é dele que sai o
   atraso que o Gate 4 → 5 mede), uma segunda falha com uma ativa é 409 e
   `"none"` limpa. A ativação vira uma linha `fault:` no log serial com o tipo,

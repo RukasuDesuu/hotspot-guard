@@ -7,6 +7,7 @@
 // aplica são os da tabela da spec §9; e nada degrada a planta antes de
 // `since_s`.
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <unity.h>
 
@@ -269,6 +270,93 @@ void test_state_names_are_all_distinct() {
   }
 }
 
+void test_clear_pending_refuses_another_fault_but_accepts_the_clear() {
+  ctl.apply(0.0);
+  TEST_ASSERT_EQUAL(Reply::kAccepted, ctl.request(TypeOf("F-001")));
+  ctl.apply(kStep);
+  TEST_ASSERT_EQUAL(Reply::kAccepted, ctl.request(Type::kNone));
+  TEST_ASSERT_EQUAL(State::kClearPending, ctl.status().state);
+  // A remoção está a caminho da planta: trocar de falha agora atropelaria o
+  // instante em que ela sai.
+  TEST_ASSERT_EQUAL(Reply::kConflict, ctl.request(TypeOf("F-002")));
+  TEST_ASSERT_EQUAL(Reply::kConflict, ctl.request(TypeOf("F-001")));
+  // Repetir a remoção é aceito, para um cliente que perdeu a resposta.
+  TEST_ASSERT_EQUAL(Reply::kAccepted, ctl.request(Type::kNone));
+  TEST_ASSERT_EQUAL(State::kClearPending, ctl.status().state);
+}
+
+void test_is_busy_covers_every_state_with_a_pending_decision() {
+  TEST_ASSERT_FALSE(fault_inject::is_busy(State::kIdle));
+  TEST_ASSERT_TRUE(fault_inject::is_busy(State::kPending));
+  TEST_ASSERT_TRUE(fault_inject::is_busy(State::kActive));
+  TEST_ASSERT_TRUE(fault_inject::is_busy(State::kClearPending));
+  TEST_ASSERT_FALSE(fault_inject::is_busy(State::kCleared));
+}
+
+void test_parse_rejects_wrong_json_types_and_oversized_bodies() {
+  TEST_ASSERT_FALSE(Inject("{\"type\": null}"));
+  TEST_ASSERT_FALSE(Inject("{\"type\": true}"));
+  TEST_ASSERT_FALSE(Inject("{\"type\": [\"F-001\"]}"));
+  TEST_ASSERT_FALSE(Inject("{\"type\": {\"id\": \"F-001\"}}"));
+  // Chave repetida: o ArduinoJson 6 sobrescreve, então o objeto tem um membro
+  // e vale o último valor. Fica assertado para ser decisão, e não surpresa; os
+  // dois valores são da whitelist, então o pior caso é o cliente receber o
+  // segundo tipo — e a resposta 202 diz qual entrou.
+  {
+    const char* duplicated = "{\"type\":\"F-001\",\"type\":\"F-002\"}";
+    Type last = Type::kNone;
+    TEST_ASSERT_TRUE(fault_inject::parse_inject(duplicated, strlen(duplicated), last));
+    TEST_ASSERT_EQUAL(Type::kRadiatorFouling, last);
+  }
+  // Corpo acima da capacidade do StaticJsonDocument: NoMemory, não um tipo
+  // aceito por acidente.
+  char big[512];
+  const int n = snprintf(big, sizeof(big), "{\"type\": \"%s\"}", "F-001                    ");
+  TEST_ASSERT_GREATER_THAN(0, n);
+  TEST_ASSERT_FALSE(Inject(big));
+  char padded[600];
+  memset(padded, ' ', sizeof(padded));
+  padded[sizeof(padded) - 1] = '\0';
+  memcpy(padded, "{\"type\":\"F-001\"}", 17);
+  // Espaços depois do objeto não mudam o veredito: o que não cabe é o conteúdo.
+  TEST_ASSERT_TRUE(Inject(padded));
+}
+
+void test_the_token_of_a_build_without_one_refuses_everything() {
+  // Default do firmware: sem token no build, a rota não autentica ninguém.
+  TEST_ASSERT_FALSE(fault_inject::token_matches("", "hotspot-local"));
+  TEST_ASSERT_FALSE(fault_inject::token_matches("", ""));
+  TEST_ASSERT_FALSE(fault_inject::token_matches(nullptr, "x"));
+  TEST_ASSERT_FALSE(fault_inject::token_matches("bancada-1", nullptr));
+}
+
+void test_the_token_matches_only_the_exact_value() {
+  TEST_ASSERT_TRUE(fault_inject::token_matches("bancada-1", "bancada-1"));
+  TEST_ASSERT_FALSE(fault_inject::token_matches("bancada-1", "bancada-2"));
+  TEST_ASSERT_FALSE(fault_inject::token_matches("bancada-1", "bancada-11"));
+  TEST_ASSERT_FALSE(fault_inject::token_matches("bancada-1", "bancada-"));
+  TEST_ASSERT_FALSE(fault_inject::token_matches("bancada-1", "Bancada-1"));
+  TEST_ASSERT_FALSE(fault_inject::token_matches("bancada-1", ""));
+}
+
+void test_only_local_addresses_are_accepted() {
+  TEST_ASSERT_TRUE(fault_inject::is_local_ipv4(127, 0));
+  TEST_ASSERT_TRUE(fault_inject::is_local_ipv4(10, 0));
+  TEST_ASSERT_TRUE(fault_inject::is_local_ipv4(10, 255));
+  TEST_ASSERT_TRUE(fault_inject::is_local_ipv4(192, 168));
+  TEST_ASSERT_TRUE(fault_inject::is_local_ipv4(169, 254));  // gateway do Wokwi
+  // Bordas do /12 do 172: 172.16 e 172.31 entram, 172.15 e 172.32 não.
+  TEST_ASSERT_TRUE(fault_inject::is_local_ipv4(172, 16));
+  TEST_ASSERT_TRUE(fault_inject::is_local_ipv4(172, 31));
+  TEST_ASSERT_FALSE(fault_inject::is_local_ipv4(172, 15));
+  TEST_ASSERT_FALSE(fault_inject::is_local_ipv4(172, 32));
+  TEST_ASSERT_FALSE(fault_inject::is_local_ipv4(192, 169));
+  TEST_ASSERT_FALSE(fault_inject::is_local_ipv4(169, 253));
+  TEST_ASSERT_FALSE(fault_inject::is_local_ipv4(8, 8));
+  TEST_ASSERT_FALSE(fault_inject::is_local_ipv4(0, 0));
+  TEST_ASSERT_FALSE(fault_inject::is_local_ipv4(11, 0));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_whitelist_accepts_only_the_spec_ids);
@@ -282,6 +370,12 @@ int main() {
   RUN_TEST(test_a_second_fault_is_refused_while_one_is_active);
   RUN_TEST(test_clearing_restores_the_nominal_plant_and_frees_the_slot);
   RUN_TEST(test_clearing_a_pending_fault_never_reaches_the_plant);
+  RUN_TEST(test_clear_pending_refuses_another_fault_but_accepts_the_clear);
+  RUN_TEST(test_is_busy_covers_every_state_with_a_pending_decision);
+  RUN_TEST(test_parse_rejects_wrong_json_types_and_oversized_bodies);
+  RUN_TEST(test_the_token_of_a_build_without_one_refuses_everything);
+  RUN_TEST(test_the_token_matches_only_the_exact_value);
+  RUN_TEST(test_only_local_addresses_are_accepted);
   RUN_TEST(test_status_json_carries_the_whole_effect);
   RUN_TEST(test_status_json_before_any_tick_has_no_time_and_no_fault);
   RUN_TEST(test_state_names_are_all_distinct);

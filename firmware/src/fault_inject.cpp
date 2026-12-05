@@ -129,6 +129,36 @@ const char* state_name(State state) {
   return "idle";
 }
 
+bool is_busy(State state) { return IsActive(state); }
+
+bool token_matches(const char* expected, const char* received) {
+  if (expected == nullptr || received == nullptr || *expected == '\0') return false;
+  const size_t n = strlen(expected);
+  if (strlen(received) != n) return false;
+  unsigned diff = 0;
+  for (size_t i = 0; i < n; ++i) {
+    diff |= static_cast<unsigned>(static_cast<unsigned char>(expected[i])) ^
+            static_cast<unsigned>(static_cast<unsigned char>(received[i]));
+  }
+  return diff == 0;
+}
+
+bool is_local_ipv4(uint8_t first_octet, uint8_t second_octet) {
+  switch (first_octet) {
+    case 127:  // loopback
+    case 10:   // 10/8
+      return true;
+    case 172:  // 172.16/12
+      return second_octet >= 16 && second_octet <= 31;
+    case 192:  // 192.168/16
+      return second_octet == 168;
+    case 169:  // 169.254/16 link-local (gateway do Wokwi)
+      return second_octet == 254;
+    default:
+      return false;
+  }
+}
+
 bool parse_inject(const char* body, size_t len, Type& type) {
   StaticJsonDocument<kRequestDocCapacity> doc;
   if (body == nullptr || deserializeJson(doc, body, len) != DeserializationError::Ok) return false;

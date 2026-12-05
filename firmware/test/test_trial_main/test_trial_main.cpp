@@ -1,6 +1,7 @@
 // Exercita o main real; só a fronteira Arduino/rede é substituída no host.
 #include <Arduino.h>
 #include <math.h>
+#include <string.h>
 #include <unity.h>
 
 #include "fault_inject.h"
@@ -18,10 +19,15 @@ uint32_t clock_ms = 0;
 uint32_t submitted = 0;
 TwinSample last_sample = {};
 struct SerialStub {
+  uint32_t fault_logs = 0;
   void begin(unsigned) {}
   void println(const char*) {}
+  // Conta o log de ativação da 4.5 (DoD da #27): é a única linha com este
+  // prefixo, e sem contá-la o stub engoliria a falta dela.
   template <typename... Args>
-  void printf(const char*, Args...) {}
+  void printf(const char* format, Args...) {
+    if (format != nullptr && strncmp(format, "fault:", 6) == 0) ++fault_logs;
+  }
 } Serial;
 void pinMode(int, int) {}
 void digitalWrite(int, int) {}
@@ -64,6 +70,8 @@ void setUp() {
   g_test_trial = trial_control::Controller();
   g_test_fault = fault_inject::Controller();
   g_fault_effect = fault_inject::kNoFault;
+  g_fault_prev_effect = fault_inject::kNoFault;
+  Serial.fault_logs = 0;
   TEST_ASSERT_TRUE(g_sensors.setBias(sensors::kHotspot, sensors::kDefaultBiasK));
   g_tick_count = 0;
   g_next_tick_ms = 0;
@@ -148,12 +156,42 @@ void test_injected_overload_reaches_the_plant_and_the_published_sample() {
   TEST_ASSERT_EQUAL_DOUBLE(660.0, last_sample.t_sim_s);
   TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.3 * load_profile::KAt(660.0), last_sample.k_load);
   TEST_ASSERT_GREATER_THAN_DOUBLE(daily, last_sample.k_load);
-  // Fora do ensaio o perfil diário não tem transição e não há metadado de
-  // intervalo: a escala não inventa um.
-  TEST_ASSERT_FALSE(last_sample.has_load_before);
+  // O perfil diário não tem transição, mas a entrada da falha é uma: sem o
+  // limite à esquerda o backend integraria [600, 660) rampando até 1.3×, e ele
+  // foi integrado nominal.
+  TEST_ASSERT_TRUE(last_sample.has_load_before);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, load_profile::KAt(660.0), last_sample.k_load_before);
+  TEST_ASSERT_EQUAL_UINT32(1, Serial.fault_logs);
   clock_ms = 12000U;
   loop();
   TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.3 * load_profile::KAt(720.0), last_sample.k_load);
+  // Já em regime de falha não há transição alguma a reportar.
+  TEST_ASSERT_FALSE(last_sample.has_load_before);
+  TEST_ASSERT_EQUAL_UINT32(1, Serial.fault_logs);
+}
+
+void test_removing_the_overload_reports_the_interval_it_was_integrated_under() {
+  setup();
+  g_profile = trial_signal::Profile();  // Perfil diário
+  TEST_ASSERT_EQUAL(fault_inject::Reply::kAccepted,
+                    g_test_fault.request(fault_inject::Type::kCyclicOverload));
+  for (unsigned tick = 1; tick <= 5; ++tick) {
+    clock_ms = tick * 1000U;
+    loop();
+  }
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.3 * load_profile::KAt(300.0), last_sample.k_load);
+  TEST_ASSERT_EQUAL(fault_inject::Reply::kAccepted,
+                    g_test_fault.request(fault_inject::Type::kNone));
+  clock_ms = 6000U;
+  loop();
+  // A amostra de 360 s já reporta carga nominal, e o intervalo [300, 360) foi
+  // integrado em 1.3×: é esse valor que o metadado tem de levar. Ler o efeito
+  // novo aqui dava 1.0 e o twin integrava o intervalo errado.
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, load_profile::KAt(360.0), last_sample.k_load);
+  TEST_ASSERT_TRUE(last_sample.has_load_before);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.3 * load_profile::KAt(360.0), last_sample.k_load_before);
+  // Uma linha de log na entrada e outra na remoção.
+  TEST_ASSERT_EQUAL_UINT32(2, Serial.fault_logs);
 }
 
 void test_the_interval_metadata_is_scaled_by_the_fault_that_produced_it() {
@@ -217,6 +255,8 @@ void test_the_fan_failure_slows_the_oil_down_without_moving_the_load() {
   g_tick_count = 0;
   g_test_fault = fault_inject::Controller();
   g_fault_effect = fault_inject::kNoFault;
+  g_fault_prev_effect = fault_inject::kNoFault;
+  Serial.fault_logs = 0;
   setup();
   g_profile = trial_signal::Profile();
   for (unsigned tick = 1; tick <= 120; ++tick) {
@@ -232,6 +272,7 @@ int main() {
   RUN_TEST(test_backend_request_starts_the_trial_at_the_next_sample_without_reset);
   RUN_TEST(test_injected_overload_reaches_the_plant_and_the_published_sample);
   RUN_TEST(test_the_interval_metadata_is_scaled_by_the_fault_that_produced_it);
+  RUN_TEST(test_removing_the_overload_reports_the_interval_it_was_integrated_under);
   RUN_TEST(test_injected_sensor_bias_goes_to_the_sensor_and_not_to_the_ode);
   RUN_TEST(test_the_fan_failure_slows_the_oil_down_without_moving_the_load);
   RUN_TEST(test_boot_and_loop_publish_the_active_profile_and_left_limit);

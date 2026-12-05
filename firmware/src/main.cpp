@@ -46,6 +46,11 @@ trial_signal::Profile g_profile;
 // integrado e a amostra que o descreve veem a mesma planta.
 fault_inject::Effect g_fault_effect = fault_inject::kNoFault;
 
+// Efeito que valia no tick anterior, isto é durante o intervalo que a próxima
+// amostra descreve. É o que `I_load_before` tem de usar: a amostra da fronteira
+// em que a falha entra ou sai fala de um intervalo que a outra planta integrou.
+fault_inject::Effect g_fault_prev_effect = fault_inject::kNoFault;
+
 // K visto pela planta: perfil diário × escala da falha (F-005 puxa 1.3).
 double LoadAt(double t_sim_s) {
   return static_cast<double>(g_profile.KAt(t_sim_s)) *
@@ -74,13 +79,24 @@ sensors::SensorArray g_sensors;
 void SubmitSample() {
   const PlantState& st = plant_state();
   double before = 0.0;
-  const bool has_before = g_profile.interval_end_load(st.t_sim_s, before);
+  bool has_before = g_profile.interval_end_load(st.t_sim_s, before);
   // `before` descreve o intervalo que acabou de ser integrado, cujo último
-  // passo foi em t − kPlantDtS: a escala é a de lá, não a de t. A diferença
-  // aparece exatamente no tick em que a falha entra, e sem ela a primeira
-  // amostra sob F-005 diria ao twin que a sobrecarga já valia no intervalo
-  // anterior.
-  before *= fault_inject::load_scale(g_fault_effect, st.t_sim_s - kPlantDtS);
+  // passo foi em t − kPlantDtS: a escala é a do efeito que valia *nele*, e não
+  // a do que acabou de entrar. Ler `g_fault_effect` aqui dava 1.0 na remoção
+  // de uma F-005 — o intervalo tinha sido integrado em 1.3× e a amostra
+  // informava carga nominal.
+  const double prev_scale = fault_inject::load_scale(g_fault_prev_effect, st.t_sim_s - kPlantDtS);
+  const double curr_scale = fault_inject::load_scale(g_fault_effect, st.t_sim_s);
+  if (has_before) {
+    before *= prev_scale;
+  } else if (prev_scale != curr_scale && st.t_sim_s > 0.0) {
+    // Entrar e sair de uma F-005 é uma descontinuidade de carga como as do
+    // ensaio, e o perfil diário sozinho não tem nenhuma para reportar. Sem o
+    // limite à esquerda o twin integra o intervalo anterior rampando até a
+    // carga nova (`_intervals` no backend) quando ele foi integrado na antiga.
+    before = static_cast<double>(g_profile.KAt(st.t_sim_s)) * prev_scale;
+    has_before = true;
+  }
   const TwinSample sample = {
       st.t_sim_s,
       LoadAt(st.t_sim_s),
@@ -170,6 +186,7 @@ void loop() {
     bool activated = false;
     fault_inject::Status st{};
     const double t_sim_s = plant_state().t_sim_s;
+    g_fault_prev_effect = g_fault_effect;
     g_fault_effect = dashboard_fault_tick(t_sim_s, activated, st);
     if (activated) {
       // O bias da F-004 não é da EDO: mente no sensor, e é o que separa o ramo
@@ -181,12 +198,12 @@ void loop() {
       // Log de ativação (DoD da 4.5): é por esta linha que a análise offline
       // sabe em que tempo simulado a planta deixou de ser a nominal.
       Serial.printf(
-          "fault: type=%s state=%s t_sim=%.0f s mul_tau_o=%.3f mul_dtheta_or=%.3f "
+          "fault: session=%s type=%s state=%s t_sim=%.0f s mul_tau_o=%.3f mul_dtheta_or=%.3f "
           "mul_dtheta_hr=%.3f drift_dtheta_or=%.4f K/dia k_scale=%.3f bias_hs=%.3f K\n",
-          fault_inject::type_id(st.type), fault_inject::state_name(st.state), t_sim_s,
-          g_fault_effect.mul_tau_o, g_fault_effect.mul_dtheta_or, g_fault_effect.mul_dtheta_hr,
-          g_fault_effect.drift_dtheta_or_k_per_day, g_fault_effect.k_scale,
-          static_cast<double>(bias));
+          kTwinSessionId, fault_inject::type_id(st.type), fault_inject::state_name(st.state),
+          t_sim_s, g_fault_effect.mul_tau_o, g_fault_effect.mul_dtheta_or,
+          g_fault_effect.mul_dtheta_hr, g_fault_effect.drift_dtheta_or_k_per_day,
+          g_fault_effect.k_scale, static_cast<double>(bias));
     }
   }
 

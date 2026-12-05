@@ -256,11 +256,32 @@ Medições, protocolos e limitações em [`docs/validation/diagnosis-4-4.md`](va
   `sensors::SensorArray::setBias`, com a planta nominal. É essa diferença — resíduo num canal só,
   sem assinatura térmica — que o ramo `sensor_bias` da árvore da 4.4 procura; injetá-lo na EDO
   faria a F-004 virar uma falha térmica de verdade e o teste de classificação medir outra coisa.
-- **Token no cabeçalho `X-Fault-Token`, e o default é público.** O plano §9 reserva autenticação
-  para esta rota; o que o token impede é acidente na rede local (um script, uma aba esquecida),
-  não um atacante, e por isso a regra da spec §5 de não expor a porta à internet continua sendo a
-  proteção real. `-DTWIN_FAULT_TOKEN=""` desregistra as duas rotas, que respondem 404: um firmware
-  que não vai injetar falha não fica com a superfície aberta.
+- **As duas condições da #27 ficam em código, não no README: rede local e token.** Fora de
+  `127/8`, `10/8`, `172.16/12`, `192.168/16` e `169.254/16` (a última é o gateway do Wokwi) a
+  resposta é 403; sem o cabeçalho `X-Fault-Token`, ou com valor errado, 401. A comparação do token
+  é em tempo constante no comprimento do esperado. As duas decisões são funções puras em
+  `fault_inject` (`is_local_ipv4`, `token_matches`), e não predicados dentro do handler, porque o
+  handler depende de WebServer e FreeRTOS e não roda no `pio test -e native`: é a única forma de a
+  autenticação ter cobertura automatizada. A restrição de rede é a segunda linha; a primeira segue
+  sendo a regra da spec §5 de não expor a porta.
+- **O default do token é vazio, e vazio desliga as rotas (404).** Um default público versionado
+  deixaria todo build padrão servindo injeção de falha com credencial conhecida, que é o oposto do
+  "autenticado" da #27. Quem precisa injetar compila com `-DTWIN_FAULT_TOKEN="..."`; o repositório
+  não carrega credencial nenhuma.
+- **Injeção e ensaio de identificação são mutuamente exclusivos, sob a mesma trava.** Identificar
+  uma planta degradada atribuiria à placa o que é da falha, e a qualificação de ±10 % da 3.6
+  aceitaria esses parâmetros; injetar no meio de uma janela de ensaio corromperia o ajuste, e sob
+  F-002 + F-005 o PRBS chegaria a `1,15 × 1,3`. Então `/fault/inject` (menos `"none"`) responde 409
+  durante ensaio pendente ou ativo, e `/trial/start` responde 409 com falha pendente, ativa ou
+  sendo removida. O ensaio ativado no boot por `-DTWIN_IDENTIFICATION_TRIAL=1` não passa pelo
+  controlador do ensaio, então o loop publica o estágio do próprio `Profile` para a task HTTP ver
+  também esse caso.
+- **`I_load_before` é escalado pelo efeito que valia no intervalo, não pelo que acabou de entrar.**
+  A amostra da fronteira descreve um intervalo integrado na planta anterior, e entrar ou sair de
+  uma F-005 é uma descontinuidade de carga como as do ensaio — mas o perfil diário não tem
+  transição para reportar, então nessas duas fronteiras o firmware informa o limite à esquerda
+  mesmo assim. Sem isso o backend integra o intervalo anterior rampando até a carga nova
+  (`_intervals`), e a remoção reportava carga nominal para um intervalo integrado em 1,3×.
 - **A degradação é uma só, compartilhada com o harness de host.** `fault_inject.h` tem a
   aritmética inline, e `tools/plant_trajectory.cpp --fault` passou a usá-la em vez da cópia que
   tinha. As trajetórias dos cenários medidos nas 4.3 e 4.4 seguem byte a byte idênticas à versão

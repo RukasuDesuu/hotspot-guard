@@ -48,17 +48,23 @@ size_t dashboard_format_data(const TwinReply* reply, double t_sim_s, const TwinC
 // Corpo inválido devolve 400. Sem autenticação: como o painel, é rede local
 // (anti-escopo do plano §9 reserva autenticação para /fault/inject).
 //
-// E a injeção de falha da tarefa 4.5, esta sim autenticada pelo cabeçalho
-// `X-Fault-Token` (401 sem ele ou com valor errado):
+// E a injeção de falha da tarefa 4.5, esta sim autenticada:
 //   GET  /fault          estado atual (fault_inject::format_status)
 //   POST /fault/inject   {"type": "F-001".."F-005"|"none"}: 202 aceito,
-//                        409 outra falha ativa, 400 tipo fora da whitelist
-// O token vem de -DTWIN_FAULT_TOKEN no build e não é segredo nenhum: ele existe
-// para que um script ou um navegador perdido na rede local não degrade a planta
-// por acidente, e não substitui a regra da spec §5 de não expor a porta à
-// internet. Com `-DTWIN_FAULT_TOKEN=""` as duas rotas não são registradas e
-// respondem 404: um firmware que não precisa injetar falha não fica com a
-// superfície aberta.
+//                        409 outra falha ativa ou ensaio em andamento,
+//                        400 tipo fora da whitelist
+// As duas pedem as duas condições da #27: cliente na rede local (403 fora de
+// 127/8, 10/8, 172.16/12, 192.168/16 e 169.254/16) e o token do build no
+// cabeçalho `X-Fault-Token` (401 sem ele ou com valor errado). O token vem de
+// -DTWIN_FAULT_TOKEN e **o default é vazio**, que não registra as duas rotas:
+// elas respondem 404 até o build definir um token, de modo que nenhum firmware
+// padrão serve injeção de falha e o repositório não versiona credencial. A
+// restrição de rede não substitui a regra da spec §5 de não expor a porta à
+// internet; ela é a segunda linha, para o caso de a porta vazar.
+//
+// Injeção e ensaio de identificação são mutuamente exclusivos, sob a mesma
+// trava: identificar uma planta degradada atribuiria à placa o que é da falha,
+// e degradar a planta no meio de uma janela de ensaio corromperia o ajuste.
 void dashboard_begin();
 
 // Aplica no loop da planta o comando pendente da task HTTP. Chamar a cada
