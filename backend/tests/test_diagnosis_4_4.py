@@ -401,7 +401,7 @@ def test_the_whole_alarm_episode_keeps_the_same_hypothesis(
             origin = diagnose.episode_origin(
                 t, alarmed, None if episode_i < 0 else float(run.t_s[episode_i]), last_alarmed
             )
-            episode_i = int(np.searchsorted(run.t_s, origin, side="left"))
+            episode_i = -1 if origin is None else int(np.searchsorted(run.t_s, origin, side="left"))
             if not alarmed:
                 held = None
                 continue

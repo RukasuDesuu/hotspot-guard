@@ -333,7 +333,11 @@ def classify(
     # inferred — it comes from the plant's own `I_load`.
     if peak_load >= config.overload_on:
         return FaultHypothesis.overload
-    if held is not None and rise.n < config.hold_samples:
+    # `overload` is not held: it was never read from the rise window, it is
+    # read from the load, and the load is already held for LOAD_SPAN_S. Held
+    # here too, it outlived the peak by hours whenever the score kept dipping
+    # (review of #96: a median of 2.9 h at peak_load 0.80).
+    if held is not None and held is not FaultHypothesis.overload and rise.n < config.hold_samples:
         # A window this short says little either way, so it does not get to
         # overturn what a longer one already said in this episode. Held whatever
         # it is, not only `sensor_bias`: holding one answer and re-deciding the

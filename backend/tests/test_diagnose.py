@@ -531,7 +531,9 @@ def test_a_gap_that_reset_the_detector_also_resets_the_window(
     after = _post_both(gap_t, bias_k=0.3, load=float(SAMPLE["I_load"]))
     assert after["detection_eligible"]
     restarted = fresh_twin_store.load_cusum("default", gap_t, _revision(fresh_twin_store))
-    assert restarted is not None and restarted.rise_since == pytest.approx(gap_t)
+    # The run restarts at the gap: dated by the step right before it, so its
+    # window holds the first step after the gap and nothing from before.
+    assert restarted is not None and restarted.rise_since == pytest.approx(last_t)
     for i in range(1, 28):
         body = _post_both(gap_t + 60 * i, bias_k=0.3, load=float(SAMPLE["I_load"]))
     assert body["fault_hypothesis"] != "sensor_bias"
@@ -747,3 +749,60 @@ def test_migration_dates_the_open_episode_from_the_alarm_history(tmp_path: Path)
     assert migrated is not None
     assert migrated.last_alarmed == pytest.approx(alarmed_at)
     assert migrated.episode_since == pytest.approx(expected.episode_since)
+
+
+def test_a_held_overload_does_not_outlive_the_load() -> None:
+    """The hold keeps answers read from the residual, not one read from the load."""
+    short = ResidualWindow(3, 3.0, 3.0)
+    assert classify(short, QUIET, 0.80, True, held=FaultHypothesis.overload) is (
+        FaultHypothesis.cooling_loss
+    )
+    # Every other held answer is still kept over a short window.
+    assert classify(short, QUIET, 0.80, True, held=FaultHypothesis.sensor_bias) is (
+        FaultHypothesis.sensor_bias
+    )
+
+
+def test_the_first_step_after_a_gap_is_in_its_own_rise_window(
+    fresh_twin_store: TwinStore,
+) -> None:
+    """One loud sample right after a reset is read, not skipped (review of #96).
+
+    4 K on the oil channel is 13 sigma: one sample crosses h on fresh
+    accumulators. Its own rise window was empty, the tree fell through to
+    `cooling_loss`, and the hold kept that for ten steps.
+    """
+    t = _settle(fresh_twin_store)
+    for _ in range(5):
+        t += 60.0
+        _post_biased(t)
+    t += 180.0
+    body = _post_biased(t, oil_bias_k=4.0)
+    assert body["alarm"] != "none"
+    assert body["fault_hypothesis"] == "sensor_bias"
+
+
+def test_a_changed_threshold_drops_the_hypothesis_with_the_alarm(
+    fresh_twin_store: TwinStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hypothesis explained an alarm; under an `h` that dropped it, it is not held."""
+    monkeypatch.setattr(twin.api, "alarm_config", AlarmConfig(h=5.0))
+    t = _settle(fresh_twin_store)
+    # 3 sigma on both channels: a two-step rise to h = 5, read as the plant.
+    for _ in range(5):
+        t += 60.0
+        body = _post_both(t, bias_k=0.9, load=LOAD)
+        if body["alarm"] != "none":
+            break
+    assert body["fault_hypothesis"] == "cooling_loss"
+    # Under h = 12 the alarm is dropped, the scores are not: the next steps
+    # continue the same short rise, where the hold would have kept the old
+    # answer over a window that now reads one channel alone.
+    monkeypatch.setattr(twin.api, "alarm_config", AlarmConfig(h=12.0))
+    for _ in range(5):
+        t += 60.0
+        body = _post_biased(t, oil_bias_k=4.0)
+        if body["alarm"] != "none":
+            break
+    assert body["alarm"] != "none"
+    assert body["fault_hypothesis"] == "sensor_bias"

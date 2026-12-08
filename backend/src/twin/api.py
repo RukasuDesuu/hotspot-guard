@@ -529,7 +529,12 @@ def twin_step(request: StepRequest) -> StepResponse:
                         # of samples they were accumulated over. The episode's
                         # dates are not, and are carried above.
                         previous_rise = saved.rise_since
-                        previous_hypothesis = saved.hypothesis
+                        # And the hypothesis rides on the alarm it explained:
+                        # under an `h` or release that dropped that alarm, it
+                        # explains nothing the next step will answer (review
+                        # of #96).
+                        if previous_alarm is not Alarm.none:
+                            previous_hypothesis = saved.hypothesis
             else:
                 legacy_origin = store.legacy_cusum_origin(
                     session,
@@ -563,20 +568,25 @@ def twin_step(request: StepRequest) -> StepResponse:
         # above zero from a step that is comparable to this one; anything else
         # starts a new run here.
         rise_since = sample.t
-        if (
-            scores is not None
-            and previous_scores is not None
-            and previous_rise is not None
-            and scores.score > 0.0
-            and scores.score >= previous_scores.score
-        ):
-            rise_since = previous_rise
+        if scores is not None and scores.score > 0.0:
+            if previous_scores is None:
+                # The first step of fresh accumulators that already scored
+                # starts the run, so it belongs to it: dated just before itself,
+                # not on itself, or its own window is empty and a single loud
+                # sample after a gap or the grace read `cooling_loss` for the
+                # ten steps the hold keeps it (review of #96). `prev_t` is the
+                # step right before, so nothing from across the gap comes in.
+                rise_since = math.nextafter(sample.t, -math.inf) if prev_t is None else prev_t
+            elif previous_rise is not None and scores.score >= previous_scores.score:
+                rise_since = previous_rise
         alarmed = alarm is not Alarm.none
         episode_since = diagnose.episode_origin(
             sample.t, alarmed, previous_episode, previous_alarmed
         )
         last_alarmed = sample.t if alarmed else previous_alarmed
-        if scores is not None and normalized is not None and residuals is not None:
+        # Not called while quiet: the tree answers None without an alarm, and
+        # its three window queries are the whole cost of a step (review of #96).
+        if alarmed and scores is not None and normalized is not None and residuals is not None:
             hypothesis = _diagnose(
                 session,
                 session_model.revision,

@@ -270,6 +270,12 @@ tem de livrar o pico, e não a placa. 5 % livra, e a F-005 chega a 1,31.
   começo são conferidos nas datas gravadas e em `episode_origin`. O teste de rota do alarme que
   fecha e reabre guarda a regra das 24 h da rodada anterior, não estas: com `episode_origin`
   datando cada passo quieto, ele sai `aging`.
+- **Quarta revisão do Cesar (três P2).** O primeiro passo pontuado depois da carência ou de uma
+  lacuna ficava fora da própria janela de subida, e um viés de sensor isolado saía `cooling_loss`
+  pelos 10 passos da regra 1a; agora a corrida começa logo antes dele. A regra 1a não mantém
+  `overload`, que vem da carga (já retida por uma hora) e não da janela: mantido, durava horas
+  depois do pico. E a hipótese só é levada adiante com o alarme que explicava: um `h` alterado que
+  derruba o alarme derruba a hipótese junto.
 - **`cooling_loss` é o resto sob alarme, e um falso alarme também cai nele.** Um critério
   positivo foi medido (viés de mesmo sinal nos dois canais na janela de subida, e `null` no resto):
   derruba a F-001 de 100 % para 50,1 % das amostras alarmadas (43 % na F-001 1,1×), porque uma
