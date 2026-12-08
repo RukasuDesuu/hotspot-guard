@@ -28,24 +28,23 @@ contexto → problema → objetivo → método → resultado principal com núme
 Escrever por último. Este é um rascunho: o resultado de detecção depende da Fase 5. -->
 
 A falha de um transformador de potência raramente é súbita: ela é precedida por semanas ou meses de
-degradação térmica da isolação, que a proteção elétrica convencional não observa. O monitoramento
-baseado em limiares fixos de temperatura também não a observa, porque o limiar só dispara quando o
-dano já está feito. Este trabalho apresenta o projeto e a validação de um gêmeo digital de um
-transformador de distribuição ONAN de 25 MVA, modelado conforme a IEC 60076-7, capaz de detectar
-falhas incipientes de refrigeração e de instrumentação a partir do desvio entre a temperatura medida
-e a prevista. O sistema é composto por uma planta térmica simulada em um microcontrolador ESP32,
-integrada por Runge-Kutta de quarta ordem com passo fixo de 1 s, e por um gêmeo nominal executado
-em um serviço Python independente, que recebe cada amostra por HTTP e devolve previsão, resíduo e
-estado do detector. Os quatro parâmetros térmicos são identificados por mínimos quadrados
-não lineares sobre um ensaio de degrau combinado com sinal binário pseudoaleatório, com intervalos
-de confiança simultâneos de 95 % derivados da matriz de covariância. Em uma bateria de 20 sementes
+degradação térmica da isolação, que nem a proteção elétrica convencional nem o monitoramento por
+limiar fixo de temperatura observam, porque o limiar só dispara quando o dano já está feito. Este
+trabalho apresenta um gêmeo digital de transformador de distribuição ONAN de 25 MVA, modelado
+conforme a IEC 60076-7, que detecta falhas incipientes de refrigeração e de instrumentação pelo
+desvio entre a temperatura medida e a prevista. Uma
+planta térmica simulada em um microcontrolador ESP32, integrada por Runge-Kutta de quarta ordem com
+passo fixo de 1 s, envia cada amostra por HTTP a um gêmeo nominal em serviço Python independente,
+que devolve previsão, resíduo e estado do detector. Os quatro parâmetros térmicos são identificados
+por mínimos quadrados não lineares sobre um ensaio de degrau combinado com sinal binário
+pseudoaleatório, com intervalos de confiança simultâneos de 95 % derivados da matriz de covariância. Em uma bateria de 20 sementes
 de ruído, os quatro parâmetros foram recuperados conjuntamente dentro dos intervalos em 20 de 20
 execuções, com número de condicionamento entre 3,79·10⁶ e 4,38·10⁶, e o desvio quadrático médio do
-ajuste ficou entre 0,296 K e 0,305 K, contra os 0,300 K de ruído injetado. [ Resultado de detecção:
+ajuste, de 0,296 K a 0,305 K, coincidiu com os 0,300 K de ruído injetado. [ Resultado de detecção:
 tempos de detecção de F-001 a F-005 e taxa de falso alarme de N-001, pendentes da Fase 5. ]
 Conclui-se que [ conclusão em uma frase, com o número principal ].
 
-**PALAVRAS-CHAVE:** detecção de falhas; gêmeo digital; identificação de parâmetros; sistemas embarcados; transformador de potência.
+**PALAVRAS-CHAVE:** controle estatístico de processo; diagnóstico térmico; identificação de parâmetros; IEC 60076-7; sistemas embarcados.
 
 ## TÍTULO EM INGLÊS
 
@@ -55,7 +54,7 @@ DIGITAL TWIN OF AN ONAN POWER TRANSFORMER FOR INCIPIENT FAULT DETECTION BY CUSUM
 
 **ABSTRACT:** [ Tradução do resumo para o inglês, com o mesmo conteúdo e a mesma ordem de frases. ]
 
-**KEYWORDS:** digital twin; embedded systems; fault detection; parameter identification; power transformer.
+**KEYWORDS:** embedded systems; IEC 60076-7; parameter identification; statistical process control; thermal diagnosis.
 
 ## DESTAQUES
 
@@ -124,6 +123,8 @@ onde o resultado está, ou que ele ainda não existe. -->
    <!-- resultado: 5.5, pendente da Fase 5 -->
 6. Avaliar o sistema contra um conjunto de falhas injetadas, medindo tempo de detecção, taxa de
    acerto da classificação e taxa de falso alarme. <!-- resultado: 5.6, pendente da Fase 5 -->
+7. Estimar a vida consumida da isolação pela integração da taxa de envelhecimento sobre a
+   temperatura de ponto quente prevista. <!-- resultado: 5.7 -->
 
 # 3 Fundamentação teórica
 
@@ -150,7 +151,9 @@ A taxa relativa de envelhecimento da isolação celulósica dobra a cada 6 K aci
 98 °C, conforme a lei de Arrhenius na forma simplificada adotada pela norma, e a vida consumida é a
 integral dessa taxa no tempo.
 
-<!-- Equação (3): V = 2^((θ_h - 98)/6); Equação (4): L(t) = ∫ V dτ -->
+<!-- Equação (3): V = 2^((θ_h - 98)/6), com θ_h em °C — é a única equação do artigo em que a
+     temperatura não é diferença, então a unidade precisa estar explícita ao lado da equação;
+     Equação (4): L(t) = ∫ V dτ -->
 
 ## 3.3 Identificação de parâmetros e condicionamento
 
@@ -212,8 +215,8 @@ placa da unidade de referência, um transformador ONAN de 25 MVA, são os da Tab
 
 | Símbolo | Valor | Descrição |
 |---|---|---|
-| τ_o | 150 min | Constante de tempo do óleo |
-| τ_w | 7 min | Constante de tempo do enrolamento |
+| τ_o | 9 000 s (150 min) | Constante de tempo do óleo |
+| τ_w | 420 s (7 min) | Constante de tempo do enrolamento |
 | Δθ_or | 55 K | Elevação nominal do óleo |
 | Δθ_hr | 23 K | Gradiente nominal ponto quente–óleo |
 | R | 6 | Razão perdas em carga / perdas em vazio |
@@ -221,16 +224,19 @@ placa da unidade de referência, um transformador ONAN de 25 MVA, são os da Tab
 | y | 1,3 | Expoente do enrolamento (ONAN) |
 | K | 0 a 1,5 | Fator de carga instantâneo |
 
-Fonte: IEC (2018) e elaborado pelos autores (ano).
+Fonte: IEC (2018) e elaborado pelos autores (ano). Nota: os valores entre parênteses são os de
+placa em minutos; o código usa o SI, e é o valor em segundos que aparece nos registros de ensaio.
 <!-- fonte: docs/spec-twin-transformador.md §4 -->
 
 ## 4.3 Sensores simulados e injeção de falhas
 
 Cada canal de temperatura recebe ruído gaussiano de desvio padrão 0,300 K, gerado por PCG32 com
 transformação de Box-Muller e semente explícita, de modo que qualquer ensaio é reproduzível. A
-injeção de falha altera parâmetros da planta — e somente da planta — por um endpoint HTTP local do
-próprio microcontrolador, não exposto à rede externa. O gêmeo nunca sabe que parâmetro mudou: é essa
-assimetria que torna a detecção um teste honesto.
+injeção de falha altera parâmetros da planta — e somente da planta —, e o gêmeo nunca sabe que
+parâmetro mudou: é essa assimetria que torna a detecção um teste honesto. Hoje a injeção existe
+apenas como ajuste interno dos módulos de planta e de sensores; [ ] o endpoint HTTP local do próprio
+microcontrolador, não exposto à rede externa, é tarefa pendente da Fase 4 (4.5) e precisa estar
+implementado antes dos ensaios da Fase 5.
 
 <!-- fonte: docs/spec-twin-transformador.md §5; firmware/src/sensors.cpp -->
 
@@ -244,7 +250,8 @@ ensaio de enlace: ver relatório do Gate 1 → 2. ]
 ## 4.5 Gêmeo nominal
 
 O gêmeo foi implementado em Python com FastAPI e integra as mesmas equações com
-`scipy.integrate.solve_ivp` no método LSODA, escolhido pela rigidez do sistema. A cada amostra
+`scipy.integrate.solve_ivp` no método LSODA (VIRTANEN et al., 2020), escolhido pela rigidez do
+sistema. A cada amostra
 recebida o serviço integra o modelo até o instante da amostra, calcula o resíduo por canal, atualiza
 o detector e o estimador de vida consumida, persiste o passo em SQLite e devolve a previsão. Todas as
 grandezas internas estão no SI; a conversão para unidade de engenharia ocorre só na interface.
@@ -283,16 +290,20 @@ dispensa um limiar em kelvin: o detector passa a medir desvio em unidades da pr�
 folga é k = 0,5 e o limiar h = 12, calibrado para menos de um alarme falso por mês simulado —
 0,27 por 30 dias — e não escolhido. O estado de alarme é `none` abaixo de h, `warning` entre h e
 2h e `critical` a partir de 2h, e a volta a um estado mais brando exige que o escore caia uma
-banda abaixo do limiar que o ativou, para o alarme não piscar em torno do limite. O detector só pontua a partir de
+banda abaixo do limiar que o ativou, para o alarme não piscar em torno do limite. A banda é 2k = 1,0,
+ou seja, duas amostras quietas, que é a menor largura que um pico de ruído não desfaz. O detector só pontua a partir de
 5·max(τ_o, τ_w) após a ativação de um ajuste novo, porque a troca de parâmetros preserva o estado
 térmico instantâneo e produz um degrau transitório no resíduo. Uma lacuna de amostras acima de duas
 cadências zera a evidência acumulada, e acima de 30 min simulados reinicia a carência.
 
-A hipótese de falha é classificada pelo padrão do resíduo: viés constante no óleo sugere deriva de
-sensor; rampa positiva no ponto quente com carga estável sugere perda parcial de refrigeração;
-deriva lenta do ganho estático sugere envelhecimento do óleo.
+[ ] A classificação heurística da hipótese de falha é tarefa pendente da Fase 4 (4.4): o serviço
+ainda devolve hipótese nula em todo passo. O desenho previsto classifica pelo padrão do resíduo —
+viés constante no óleo sugere deriva de sensor; rampa positiva no ponto quente com carga estável
+sugere perda parcial de refrigeração; deriva lenta do ganho estático sugere envelhecimento do óleo —,
+mas as regras finais da árvore de decisão só se fecham nessa tarefa.
 
-<!-- fonte: docs/spec-twin-transformador.md §8; docs/validation/cusum-4-2.md -->
+<!-- fonte: docs/spec-twin-transformador.md §8; docs/validation/cusum-4-2.md;
+     docs/validation/alarm-4-3.md -->
 
 ## 4.9 Procedimento dos ensaios
 
@@ -331,11 +342,13 @@ intervalos simultâneos de 95 % em 20 de 20 casos. O número de condicionamento 
 20 de 20. O desvio quadrático médio do ajuste ficou entre 0,296 K e 0,305 K, coerente com os 0,300 K
 de ruído injetado nos sensores — ou seja, o ajuste explica a trajetória até o piso imposto pela
 instrumentação, e não há erro sistemático residual aproveitável.
-<!-- fonte: docs/validation/gate-3-4.md -->
+<!-- fonte: medição aprovada do Gate 3 → 4 em CLAUDE.md (PR #84, 0ef064a);
+     docs/validation/gate-3-4.md guarda a revisão de protocolo e a medição
+     reprovada de 17/20 nos intervalos marginais -->
 
-Vale registrar o que o número de condicionamento diz sobre o ensaio: três ordens de grandeza de
-folga contra o teto indicam que o degrau e o sinal pseudoaleatório excitam as duas escalas de tempo
-de forma suficientemente independente. Uma versão anterior do critério usava os intervalos marginais
+Vale registrar o que o número de condicionamento diz sobre o ensaio: uma folga de cerca de 23 vezes
+contra o teto — pouco mais de uma ordem de grandeza — indica que o degrau e o sinal pseudoaleatório
+excitam as duas escalas de tempo de forma suficientemente independente. Uma versão anterior do critério usava os intervalos marginais
 e foi reprovada, porque quatro intervalos marginais de 95 % não cobrem conjuntamente 95 %. A
 reprovação está preservada no registro de validação, e a correção foi no critério, não nos dados.
 
@@ -372,12 +385,15 @@ Sem informação nova e sem citações. -->
 [ Este trabalho desenvolveu um gêmeo digital de transformador ONAN conforme a IEC 60076-7 e
 [ atingiu / atingiu parcialmente ] o objetivo proposto. A identificação recuperou os quatro
 parâmetros térmicos dentro dos intervalos simultâneos de 95 % em 20 de 20 execuções, com
-condicionamento três ordens de grandeza abaixo do teto adotado, e o resíduo do ajuste ficou no piso
+condicionamento cerca de 23 vezes abaixo do teto adotado, e o resíduo do ajuste ficou no piso
 do ruído de instrumentação. [ Resultado de detecção, pendente da Fase 5. ] ]
 
 [ Limitações: a planta é simulada, e o modelo que gera os dados é o mesmo que o gêmeo integra, com
 parâmetros diferentes — o que não captura erro de estrutura de modelo, apenas de parâmetro. A
-unidade de referência é única, e não há validação contra medição de campo. ]
+unidade de referência é única, e não há validação contra medição de campo. O prazo de detecção
+depende de quanto a carga se move depois da falha: a medição da calibração do limiar dá 48 min para
+o primeiro aviso de F-001 injetada às 06 h, contra 22 min às 18 h, de modo que a hora de injeção
+prescrita pela suíte, e não só o limiar, decide se o critério de 30 min é cumprido. ]
 
 [ Trabalhos futuros: ensaio em transformador de bancada com sensor de temperatura real, estimação
 recursiva dos parâmetros em serviço, e discriminação entre falhas simultâneas. ]
@@ -390,7 +406,7 @@ Nomes só na versão final aprovada. Preencher conforme o que cada um de fato ex
 | Autor | Papéis CRediT | O que fez no projeto |
 |---|---|---|
 | Autor 1 | Software; Investigação; Validação | Cliente de comunicação embarcado com tempo limite e repetição; buffer circular offline e drenagem do backlog; bancada de ensaio do enlace, com medição de deriva, tempo de ida e volta e registro das amostras |
-| Autor 2 | Conceituação; Metodologia; Software; Validação; Administração do projeto; Escrita – rascunho original | Concepção do sistema e organização do repositório e da integração contínua; planta térmica embarcada com integração de Runge-Kutta de passo fixo; camada de sensores com ruído e viés; perfil diário de carga; modelo do gêmeo no serviço; estimador de vida consumida |
+| Autor 2 | Conceituação; Metodologia; Software; Validação; Administração do projeto; Escrita – rascunho original | Concepção do sistema e organização do repositório e da integração contínua; planta térmica embarcada com integração de Runge-Kutta de passo fixo; camada de sensores com ruído e viés; perfil diário de carga; modelo do gêmeo no serviço; estimador de vida consumida; máquina de estados de alarme com histerese e calibração do limiar do CUSUM |
 | Autor 3 | Software; Análise formal; Validação; Curadoria de dados; Visualização | Contrato e instrumentação da interface de amostragem; persistência do estado por sessão; cálculo do resíduo; identificação paramétrica completa, da projeção do ensaio aos intervalos simultâneos e à qualificação; propagação de incerteza por Monte Carlo; detector CUSUM; painel embarcado |
 | Orientador | Supervisão; Administração do projeto; Escrita – revisão e edição | Orientação técnica, revisão crítica e aprovação da versão final |
 
@@ -416,11 +432,9 @@ assistência de IA. Preencher a ferramenta e a finalidade com o que de fato foi 
 
 # Referências
 
-<!-- Mínimo de 10, ABNT NBR 6023, ordem alfabética, metade de livros e periódicos dos últimos
-10 anos. Normas e datasheets contam. Completar os campos entre colchetes. -->
-
-ASSOCIAÇÃO BRASILEIRA DE NORMAS TÉCNICAS. **NBR 6023:** informação e documentação — referências —
-elaboração. Rio de Janeiro: ABNT, 2018.
+<!-- Mínimo de 10, formatadas pela ABNT NBR 6023, ordem alfabética, metade de livros e periódicos
+dos últimos 10 anos. Normas e datasheets contam. Completar os campos entre colchetes. A norma de
+formatação em si não entra na lista: só entra referência citada no corpo do texto. -->
 
 INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-7:** power transformers — part 7: loading
 guide for mineral-oil-immersed power transformers. 2. ed. Genebra: IEC, 2018.
@@ -431,7 +445,7 @@ DOI: 10.1093/biomet/41.1-2.100.
 VIRTANEN, P. et al. SciPy 1.0: fundamental algorithms for scientific computing in Python.
 **Nature Methods**, v. 17, n. 3, p. 261-272, 2020. DOI: 10.1038/s41592-019-0686-2.
 
-[ + 6 referências: um livro de estimação de parâmetros ou identificação de sistemas; um livro ou
+[ + 7 referências: um livro de estimação de parâmetros ou identificação de sistemas; um livro ou
 norma de manutenção de transformadores; três artigos de periódico dos últimos 10 anos sobre gêmeo
 digital, monitoramento térmico ou detecção por resíduo em ativos elétricos; e o guia de controle
 estatístico de processo ou o verbete do NIST usado na Seção 3.4. ]

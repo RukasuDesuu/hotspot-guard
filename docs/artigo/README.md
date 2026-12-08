@@ -63,8 +63,9 @@ repositório, que é público: existem só na cópia do Drive.
 
 ## Como editar
 
-- Um parágrafo por linha lógica, sem quebrar frases no meio: o diff fica legível e a revisão por
-  comentário funciona.
+- Um parágrafo por bloco, com as linhas quebradas em torno de 100 colunas: o diff fica legível e
+  o comentário de revisão aponta uma linha curta o bastante para localizar a frase. Não insira
+  quebra de linha com valor semântico — a quebra é só de largura.
 - `[ ]` marca lacuna. Nenhum colchete pode sobrar no `.docx` final.
 - Todo número que entra no texto vem de um arquivo do repositório, citado no comentário
   `<!-- fonte: ... -->` ao lado. Se o número mudar no repositório, o comentário diz onde conferir.
