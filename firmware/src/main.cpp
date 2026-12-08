@@ -174,20 +174,18 @@ void loop() {
     plant_step(fault_inject::params_at(kPlantNominal, g_fault_effect, t_sim_s), u, kPlantDtS);
   }
 
-  // Comando de ensaio pedido pelo backend (POST /twin/identify) entra aqui, na
-  // fronteira de 60 s e antes da amostra: o intervalo que acabou de ser
-  // integrado nunca muda de carga, e a amostra de t já sai com o perfil novo.
-  dashboard_trial_tick(plant_state().t_sim_s, g_profile);
-
-  // Injeção de falha pedida por POST /fault/inject, na mesma fronteira e pelo
-  // mesmo motivo: a planta degradada vale a partir deste instante, e o
-  // intervalo já integrado continua sendo o que a amostra abaixo descreve.
+  // Comandos pedidos pela rede — o ensaio de identificação do backend
+  // (POST /twin/identify) e a injeção de falha (POST /fault/inject) — entram
+  // aqui, na fronteira de 60 s e antes da amostra: o intervalo que acabou de
+  // ser integrado nunca muda de carga nem de planta, e a amostra de t já sai
+  // com o perfil e a planta novos. Os dois na mesma chamada porque decidir um
+  // sem o outro deixava uma falha entrar no tick em que o ensaio encerra.
   {
     bool activated = false;
     fault_inject::Status st{};
     const double t_sim_s = plant_state().t_sim_s;
     g_fault_prev_effect = g_fault_effect;
-    g_fault_effect = dashboard_fault_tick(t_sim_s, activated, st);
+    g_fault_effect = dashboard_control_tick(t_sim_s, g_profile, activated, st);
     if (activated) {
       // O bias da F-004 não é da EDO: mente no sensor, e é o que separa o ramo
       // `sensor_bias` da árvore de diagnóstico de uma falha térmica real.

@@ -308,12 +308,19 @@ void test_parse_rejects_wrong_json_types_and_oversized_bodies() {
     TEST_ASSERT_TRUE(fault_inject::parse_inject(duplicated, strlen(duplicated), last));
     TEST_ASSERT_EQUAL(Type::kRadiatorFouling, last);
   }
-  // Corpo acima da capacidade do StaticJsonDocument: NoMemory, não um tipo
-  // aceito por acidente.
-  char big[512];
-  const int n = snprintf(big, sizeof(big), "{\"type\": \"%s\"}", "F-001                    ");
-  TEST_ASSERT_GREATER_THAN(0, n);
+  // Valor mais longo que o pool do StaticJsonDocument (64 B além do objeto):
+  // é o caminho de NoMemory do deserializeJson, e não a whitelist, porque o
+  // documento nem chega a ser montado. 200 bytes passam de qualquer folga.
+  char big[256];
+  char value[201];
+  memset(value, 'A', sizeof(value) - 1);
+  value[sizeof(value) - 1] = '\0';
+  const int n = snprintf(big, sizeof(big), "{\"type\": \"%s\"}", value);
+  TEST_ASSERT_GREATER_THAN(200, n);
   TEST_ASSERT_FALSE(Inject(big));
+  // E um valor que cabe no pool mas não está na lista continua recusado pela
+  // whitelist — os dois caminhos de recusa, não um no lugar do outro.
+  TEST_ASSERT_FALSE(Inject("{\"type\": \"F-001   \"}"));
   char padded[600];
   memset(padded, ' ', sizeof(padded));
   padded[sizeof(padded) - 1] = '\0';

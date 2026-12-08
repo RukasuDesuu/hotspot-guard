@@ -247,26 +247,22 @@ void dashboard_begin() {
                                 g_task_stack, &g_task_tcb, kTaskCore);
 }
 
-void dashboard_trial_tick(double t_sim_s, trial_signal::Profile& profile) {
-  // start/cancel do Profile são aritmética sobre três doubles: cabem na seção
-  // crítica sem atrasar a task HTTP de forma perceptível.
+fault_inject::Effect dashboard_control_tick(double t_sim_s, trial_signal::Profile& profile,
+                                            bool& fault_activated,
+                                            fault_inject::Status& fault_status) {
+  // Os dois apply() são aritmética sobre poucos doubles e um struct de
+  // valores: cabem na mesma seção crítica sem atrasar a task HTTP de forma
+  // perceptível, e é ela que garante que o instante em que o ensaio encerra e
+  // o instante em que uma falha entra sejam decididos juntos. O log fica com o
+  // chamador, fora dela, porque Serial bloqueia.
   portENTER_CRITICAL(&g_control_lock);
   g_trial.apply(t_sim_s, profile);
   // Publica o ensaio de fato ativo no Profile, para a injeção de falha ver
   // também o ensaio de boot, que não passa pelo Controller.
   g_trial_signal_active = profile.stage(t_sim_s) != trial_signal::Stage::kNormal;
-  portEXIT_CRITICAL(&g_control_lock);
-}
-
-fault_inject::Effect dashboard_fault_tick(double t_sim_s, bool& activated,
-                                          fault_inject::Status& status) {
-  // apply() é aritmética sobre um struct de valores: cabe na seção crítica sem
-  // atrasar a task HTTP. O log fica com o chamador, fora dela, porque Serial
-  // bloqueia.
-  portENTER_CRITICAL(&g_control_lock);
-  activated = g_fault.apply(t_sim_s);
+  fault_activated = g_fault.apply(t_sim_s);
   const fault_inject::Effect effect = g_fault.effect();
-  status = g_fault.status();
+  fault_status = g_fault.status();
   portEXIT_CRITICAL(&g_control_lock);
   return effect;
 }

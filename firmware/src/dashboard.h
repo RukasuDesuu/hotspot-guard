@@ -67,16 +67,21 @@ size_t dashboard_format_data(const TwinReply* reply, double t_sim_s, const TwinC
 // e degradar a planta no meio de uma janela de ensaio corromperia o ajuste.
 void dashboard_begin();
 
-// Aplica no loop da planta o comando pendente da task HTTP. Chamar a cada
-// amostra, com t na grade de 60 s, depois de integrar e antes de SubmitSample.
-void dashboard_trial_tick(double t_sim_s, trial_signal::Profile& profile);
-
-// Idem para a injeção de falha: aplica o pedido pendente e devolve o efeito
-// que vale a partir de `t_sim_s` — o loop integra o tick seguinte com ele e lê
-// os sensores com o seu bias. `activated` sai true no único tick em que o
-// efeito mudou, para o chamador emitir o log de ativação (DoD da 4.5) fora da
-// seção crítica.
-fault_inject::Effect dashboard_fault_tick(double t_sim_s, bool& activated,
-                                          fault_inject::Status& status);
+// Aplica no loop da planta os comandos pendentes da task HTTP — o do ensaio e
+// o da injeção de falha. Chamar a cada amostra, com t na grade de 60 s, depois
+// de integrar e antes de SubmitSample.
+//
+// Os dois numa chamada, e não em duas, porque os dois `apply()` precisam da
+// mesma seção crítica: aplicados em travas separadas, um pedido de falha que
+// chegasse entre as duas entraria no tick em que o ensaio encerra, e a última
+// amostra da janela de identificação sairia já degradada.
+//
+// Devolve o efeito de falha que vale a partir de `t_sim_s` — o loop integra o
+// tick seguinte com ele e lê os sensores com o seu bias. `fault_activated` sai
+// true no único tick em que o efeito mudou, para o chamador emitir o log de
+// ativação (DoD da 4.5) fora da seção crítica.
+fault_inject::Effect dashboard_control_tick(double t_sim_s, trial_signal::Profile& profile,
+                                            bool& fault_activated,
+                                            fault_inject::Status& fault_status);
 
 #endif  // DASHBOARD_H_

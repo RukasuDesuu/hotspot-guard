@@ -270,12 +270,15 @@ Medições, protocolos e limitações em [`docs/validation/diagnosis-4-4.md`](va
   não carrega credencial nenhuma.
 - **Injeção e ensaio de identificação são mutuamente exclusivos, sob a mesma trava.** Identificar
   uma planta degradada atribuiria à placa o que é da falha, e a qualificação de ±10 % da 3.6
-  aceitaria esses parâmetros; injetar no meio de uma janela de ensaio corromperia o ajuste, e sob
-  F-002 + F-005 o PRBS chegaria a `1,15 × 1,3`. Então `/fault/inject` (menos `"none"`) responde 409
+  aceitaria esses parâmetros; injetar no meio de uma janela de ensaio corromperia o ajuste, e com
+  uma F-005 ativa a carga do ensaio inteiro — degrau e PRBS — sairia multiplicada por 1,3. Então
+  `/fault/inject` (menos `"none"`) responde 409
   durante ensaio pendente ou ativo, e `/trial/start` responde 409 com falha pendente, ativa ou
   sendo removida. O ensaio ativado no boot por `-DTWIN_IDENTIFICATION_TRIAL=1` não passa pelo
   controlador do ensaio, então o loop publica o estágio do próprio `Profile` para a task HTTP ver
-  também esse caso.
+  também esse caso. Os dois `apply()` ficam na mesma seção crítica: em travas separadas, um pedido
+  de falha que chegasse entre elas entrava no tick em que o ensaio encerra, e a última amostra da
+  janela saía degradada.
 - **`I_load_before` é escalado pelo efeito que valia no intervalo, não pelo que acabou de entrar.**
   A amostra da fronteira descreve um intervalo integrado na planta anterior, e entrar ou sair de
   uma F-005 é uma descontinuidade de carga como as do ensaio — mas o perfil diário não tem

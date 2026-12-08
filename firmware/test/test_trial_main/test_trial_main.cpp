@@ -36,19 +36,16 @@ uint32_t millis() { return clock_ms; }
 
 void twin_client_begin(const char*, const char*, const char*) {}
 void dashboard_begin() {}
-// A trava FreeRTOS fica em dashboard.cpp; aqui o Controller real é chamado
-// direto, do mesmo ponto do loop.
+// A trava FreeRTOS fica em dashboard.cpp; aqui os Controllers reais são
+// chamados direto, do mesmo ponto do loop e na mesma ordem.
 trial_control::Controller g_test_trial;
-void dashboard_trial_tick(double t_sim_s, trial_signal::Profile& profile) {
-  g_test_trial.apply(t_sim_s, profile);
-}
-// Idem para a injeção de falha: o Controller real, chamado do ponto do loop
-// onde a task HTTP publicaria o efeito.
 fault_inject::Controller g_test_fault;
-fault_inject::Effect dashboard_fault_tick(double t_sim_s, bool& activated,
-                                          fault_inject::Status& status) {
-  activated = g_test_fault.apply(t_sim_s);
-  status = g_test_fault.status();
+fault_inject::Effect dashboard_control_tick(double t_sim_s, trial_signal::Profile& profile,
+                                            bool& fault_activated,
+                                            fault_inject::Status& fault_status) {
+  g_test_trial.apply(t_sim_s, profile);
+  fault_activated = g_test_fault.apply(t_sim_s);
+  fault_status = g_test_fault.status();
   return g_test_fault.effect();
 }
 bool twin_client_submit(const TwinSample& sample) {
