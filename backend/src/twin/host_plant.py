@@ -1,4 +1,10 @@
-"""The firmware's plant, reachable from pytest.
+"""The firmware's plant, reachable from Python.
+
+Lives in `src` rather than in `tests` because the system suite needs it too:
+`twin.suite_run`'s host driver feeds the twin exactly this trajectory (tarefa
+5.2). Nothing the API serves imports it, and importing it does read the
+firmware sources — it is a harness over the C++ in `firmware/`, not part of the
+twin, and it needs that checkout next to the backend.
 
 The plant lives in the firmware (`firmware/src/plant.cpp`, `load_profile.cpp`,
 driven by `main.cpp`) and the twin lives in `twin.model`. Tarefa 2.6 — the one
@@ -42,7 +48,7 @@ import numpy.typing as npt
 
 FloatArray = npt.NDArray[np.float64]
 
-_FIRMWARE: Final = Path(__file__).resolve().parents[2] / "firmware"
+_FIRMWARE: Final = Path(__file__).resolve().parents[3] / "firmware"
 _PLANT_H: Final = _FIRMWARE / "src" / "plant.h"
 _MAIN_CPP: Final = _FIRMWARE / "src" / "main.cpp"
 _HARNESS: Final = _FIRMWARE / "tools" / "plant_trajectory.cpp"

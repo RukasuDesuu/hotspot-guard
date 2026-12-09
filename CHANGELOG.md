@@ -11,6 +11,27 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **Suíte: runner headless `suite/run_suite.py` (#30, tarefa 5.2).** Roda os cenários da
+  spec §9 de ponta a ponta, escreve um log estruturado JSONL (uma linha por cenário, por semente e
+  por critério) e sai `0` só com tudo verde, `1` com critério reprovado e `2` quando a suíte não
+  pôde rodar — a diferença existe para o nightly da 5.5 distinguir detector vermelho de checkout
+  quebrado. O runner é `twin.suite_run` e o que cada critério conta é `twin.criteria`; o arquivo em
+  `suite/` é só o ponto de entrada, para o código ficar onde ruff, `mypy --strict` e o pytest
+  chegam. Dois drivers, um avaliador: `host` dirige a planta C++ do firmware compilada na máquina
+  (0,79 ms por passo pela rota real, a suíte inteira em ~6 min contra as ~76 h que seriam 191 dias
+  simulados a 60× no ESP32 — e a semente do sensor é fixa em build, então cada semente seria um
+  build) e `recorded` julga uma sessão já gravada num backend com `TWIN_STATE_DB`, que é o caminho
+  do ensaio no Wokwi. Cada run leva **um dia simulado de condicionamento** antes do cenário: a
+  carência do detector é 5·τ_o ≈ 12,5 h e a injeção às 6 h da spec cairia dentro dela, invisível por
+  construção; o dia inteiro mantém a hora do perfil diário, que é o que manda no atraso. Critério
+  sem evidência reprova em vez de passar calado (frequência sobre menos sementes do que o cenário
+  define, `life_ratio` sem baseline, taxa por 30 dias com menos de 30 dias pontuados). **A suíte
+  hoje reprova em dois critérios já conhecidos**: F-001 detecta em 54 min de mediana (31–69) contra
+  os 45 min da spec §9, e F-005 não alarma porque planta e twin integram a mesma EDO a partir do
+  mesmo K reportado; os dois estão na #94. Passam F-002 (24 min no pior caso contra 90), F-003
+  (5,7 dias contra 30), F-004 (20/20 de `sensor_bias`), o `life_ratio` da F-005 (19,96× o nominal) e
+  a N-001 (0 episódios em 100 dias pontuados). Medições e protocolo em
+  `docs/validation/suite-5-2.md`. `/twin/*` não muda, logo não há bump de versão da API.
 - **Firmware: painel v1 com overlay de detecção (#28, tarefa 4.6).** O painel
   servido pelo ESP32 passa a mostrar a detecção da mesma amostra que já plota:
   a banda ±1,96 σ_r por canal centrada em zero (spec §8) e os dois

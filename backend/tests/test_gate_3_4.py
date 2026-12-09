@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import scipy
 
-from plant_mirror import AMBIENT_K, _plant_binary
+from twin.host_plant import AMBIENT_K, _plant_binary
 from twin.identification_trial import window_from_samples
 from twin.identify import THERMAL_PARAMETER_NAMES, fit, qualify
 from twin.model import NOMINAL, FloatArray, TwinParams
