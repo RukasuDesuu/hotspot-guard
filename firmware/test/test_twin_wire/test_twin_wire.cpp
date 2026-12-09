@@ -90,6 +90,93 @@ void test_decode_contract_example() {
   TEST_ASSERT_EQUAL_DOUBLE(0.0142, r.life_consumed_h);
   TEST_ASSERT_EQUAL_STRING("none", r.alarm);
   TEST_ASSERT_EQUAL_STRING("", r.fault_hypothesis);
+  // Campos de detecção que o painel da 4.6 consome, da mesma resposta.
+  TEST_ASSERT_TRUE(r.detection_eligible);
+  TEST_ASSERT_TRUE(r.has_sigma_oil);
+  TEST_ASSERT_TRUE(r.has_sigma_hs);
+  TEST_ASSERT_EQUAL_DOUBLE(0.32, r.sigma_residual_oil_k);
+  TEST_ASSERT_EQUAL_DOUBLE(0.36, r.sigma_residual_hs_k);
+}
+
+// Os três campos de detecção são os únicos opcionais na decodificação: sem
+// eles o passo é inelegível e sem banda, e as curvas térmicas seguem valendo.
+void test_decode_without_detection_fields_keeps_the_thermal_reply() {
+  const char body[] =
+      "{\"theta_oil_pred\":67.9,\"theta_hs_pred\":83.7,\"residual_oil\":0.5,"
+      "\"residual_hs\":0.5,\"cusum_pos\":0.0,\"cusum_neg\":0.0,\"alarm\":\"none\","
+      "\"fault_hypothesis\":null,\"life_consumed_h\":0.0142}";
+  TwinReply r;
+  r.detection_eligible = true;
+  r.has_sigma_oil = r.has_sigma_hs = true;
+  r.sigma_residual_oil_k = r.sigma_residual_hs_k = 9.0;
+  TEST_ASSERT_TRUE(twin_wire_decode(body, strlen(body), r));
+  TEST_ASSERT_EQUAL_DOUBLE(67.9, r.theta_oil_pred_c);
+  TEST_ASSERT_FALSE(r.detection_eligible);
+  TEST_ASSERT_FALSE(r.has_sigma_oil);
+  TEST_ASSERT_FALSE(r.has_sigma_hs);
+  // Sem banda, o σ não fica com o valor da resposta anterior.
+  TEST_ASSERT_EQUAL_DOUBLE(0.0, r.sigma_residual_oil_k);
+  TEST_ASSERT_EQUAL_DOUBLE(0.0, r.sigma_residual_hs_k);
+}
+
+// `null`, zero e negativo são os três jeitos de o contrato não entregar σ > 0.
+void test_decode_rejects_sigma_outside_the_contract_range() {
+  // +8: trocar `0.32` por `-0.32` acrescenta um caractere, e um buffer do
+  // tamanho exato da resposta deixaria o NUL do strcat fora dele.
+  char body[sizeof(kReply) + 8];
+  TwinReply r;
+  const char* bad_sigmas[] = {"null", "0", "-0.32"};
+  for (const char* bad : bad_sigmas) {
+    strcpy(body, kReply);
+    char* p = strstr(body, "0.32");
+    char tail[sizeof(body)];
+    strcpy(tail, p + strlen("0.32"));
+    strcpy(p, bad);
+    strcat(body, tail);
+    TEST_ASSERT_TRUE(twin_wire_decode(body, strlen(body), r));
+    TEST_ASSERT_FALSE(r.has_sigma_oil);
+    // Um canal sem banda não tira a do outro: os dois σ são independentes.
+    TEST_ASSERT_TRUE(r.has_sigma_hs);
+  }
+}
+
+void test_decode_reads_detection_ineligible() {
+  char body[sizeof(kReply) + 8];
+  strcpy(body, kReply);
+  char* p = strstr(body, "true");
+  char tail[sizeof(body)];
+  strcpy(tail, p + strlen("true"));
+  strcpy(p, "false");
+  strcat(body, tail);
+  TwinReply r;
+  TEST_ASSERT_TRUE(twin_wire_decode(body, strlen(body), r));
+  TEST_ASSERT_FALSE(r.detection_eligible);
+  // O valor numérico dos acumuladores segue vindo: quem decide não desenhar é
+  // o painel, com o sinalizador, e não um zero que não se distingue de medida.
+  TEST_ASSERT_EQUAL_DOUBLE(2.1, r.cusum_pos);
+}
+
+// O corpo mais longo que o backend pode emitir (floats de 17 dígitos
+// significativos com expoente, `critical` e `cooling_loss`) tem de caber no
+// buffer de leitura do twin_client e no pool do ArduinoJson: medido em
+// 447 bytes contra os 511 utilizáveis de kReplyMaxLen.
+void test_decode_worst_case_response_fits_the_document_pool() {
+  const char worst[] =
+      "{\"sigma_residual_oil_k\":1.2345678901234567e+100,"
+      "\"sigma_residual_hs_k\":1.2345678901234567e+100,"
+      "\"theta_oil_pred\":-1.2345678901234567e+100,"
+      "\"theta_hs_pred\":1.2345678901234567e+100,"
+      "\"residual_oil\":-1.2345678901234567e+100,"
+      "\"residual_hs\":1.2345678901234567e+100,"
+      "\"cusum_pos\":1.2345678901234567e+100,\"cusum_neg\":1.2345678901234567e+100,"
+      "\"alarm\":\"critical\",\"fault_hypothesis\":\"cooling_loss\","
+      "\"life_consumed_h\":1.2345678901234567e+100,\"detection_eligible\":true}";
+  TEST_ASSERT_LESS_THAN(512, sizeof(worst));
+  TwinReply r;
+  TEST_ASSERT_TRUE(twin_wire_decode(worst, strlen(worst), r));
+  TEST_ASSERT_EQUAL_STRING("critical", r.alarm);
+  TEST_ASSERT_EQUAL_STRING("cooling_loss", r.fault_hypothesis);
+  TEST_ASSERT_TRUE(r.detection_eligible);
 }
 
 void test_decode_fault_hypothesis_string() {
@@ -175,6 +262,10 @@ int main() {
   RUN_TEST(test_encode_fits_the_worst_case_in_the_request_buffer);
   RUN_TEST(test_encode_refuses_short_buffer);
   RUN_TEST(test_decode_contract_example);
+  RUN_TEST(test_decode_without_detection_fields_keeps_the_thermal_reply);
+  RUN_TEST(test_decode_rejects_sigma_outside_the_contract_range);
+  RUN_TEST(test_decode_reads_detection_ineligible);
+  RUN_TEST(test_decode_worst_case_response_fits_the_document_pool);
   RUN_TEST(test_decode_fault_hypothesis_string);
   RUN_TEST(test_decode_rejects_missing_field_and_garbage);
   RUN_TEST(test_backoff_doubles_from_base);

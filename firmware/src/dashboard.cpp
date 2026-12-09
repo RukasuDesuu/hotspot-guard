@@ -25,8 +25,8 @@ namespace {
 constexpr uint32_t kTaskStackWords = 8192 / sizeof(StackType_t);
 constexpr BaseType_t kTaskCore = 0;
 constexpr UBaseType_t kTaskPriority = 1;
-// Intervalo entre polls do servidor. Um fetch a cada 2 s não precisa de mais, e
-// a task não disputa o core com o WiFi.
+// Intervalo entre polls do servidor. Um fetch a cada 750 ms (tarefa 4.6) não
+// precisa de menos, e a task não disputa o core com o WiFi.
 constexpr uint32_t kPollMs = 10;
 
 WebServer g_server(80);
@@ -78,7 +78,7 @@ void HandleData() {
     g_server.send_P(500, "text/plain", "data buffer too small");
     return;
   }
-  // Sem cache: o mesmo GET a cada 2 s precisa sempre do valor de agora.
+  // Sem cache: o GET que a página repete precisa sempre do valor de agora.
   g_server.sendHeader("Cache-Control", "no-store");
   g_server.send_P(200, "application/json", g_data, n);
 }

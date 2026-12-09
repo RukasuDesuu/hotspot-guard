@@ -321,6 +321,62 @@ Medições, protocolos e limitações em [`docs/validation/alarm-4-3.md`](valida
   exata — instante do cenário, ou de onde conta o relógio do gate — é item em aberto na #94, num
   PR de gate próprio, antes de medir o Gate 4 → 5.
 
+### Decisões da 4.6 (medidas, não escolhidas)
+
+Medições e protocolo em [`docs/validation/panel-4-6.md`](validation/panel-4-6.md).
+
+- **Polling de 750 ms, reagendado em cadeia, e `STALE` desacoplado dele.** Medida, em Chromium
+  pelo Playwright contra a página servida, a latência entre a resposta que muda o estado de
+  detecção e a mudança da classe do card: mediana de 337 ms e **máximo de 751 ms** em 60
+  transições de fase aleatória dentro do período, com o histórico dos dois gráficos cheio nos 300
+  pontos. Com os 2 s da tarefa 2.7 o máximo é 1 970 ms — isto é, **30 ms** do requisito de 2 s da
+  DoD, antes de somar o round-trip planta → backend, que sozinho tem 200 ms de orçamento no
+  Gate 1 → 2. O teto é um período mais o round-trip de `/data` porque o card é atualizado no
+  primeiro retorno novo, **antes** de qualquer `chart.update()`: o render dos gráficos não entra
+  no caminho crítico, e por isso o histórico cheio não muda o máximo. A página reagenda cada busca
+  ao fim da anterior (`setTimeout` em cadeia) em vez de usar `setInterval`: com intervalo fixo, um
+  `/data` mais longo que o resto do período cai no guarda de um fetch em voo e perde um tick
+  inteiro, e o pior caso seria `2 × PERIOD`. Medido com um `/data` artificialmente lento de
+  600 ms: máximo de 1 326 ms, isto é `PERIOD + atraso`, contra os 2 100 ms do intervalo fixo.
+  `STALE` fica fixo em 6 s em vez de `3 × PERIOD`: o que marca a resposta como velha é a idade do
+  dado do twin, não a cadência com que a página pergunta.
+- **Ausência de medida é lacuna, não zero.** Um passo inelegível tem acumuladores zerados *no
+  contrato*, e um canal sem σ não tem banda. Os dois saem de `/data` como `null`, e a página
+  deixa buraco na curva em vez de desenhar zero: zero no eixo do CUSUM afirmaria ausência de
+  desvio onde não houve medida. O card, pelo mesmo motivo, mostra "detecção indisponível" em vez
+  da cor do último alarme — e quando a resposta passa de `STALE` ele perde a cor e passa a dizer
+  "último estado", porque um card congelado no crítico é indistinguível de um crítico vivo.
+- **Quatro razões para o estado não ser o de agora, e um texto para cada** (revisão do #100). O
+  navegador sem o ESP32, o ESP32 respondendo sem resposta utilizável do twin, a resposta que
+  envelheceu e o dreno do backlog mandam o operador para componentes diferentes; um texto só para
+  os quatro mandava para o errado. O dreno é o caso que `reply_age_ms` não pega: a resposta chega
+  nova e pontua uma amostra de minutos atrás. O limite é **duas cadências de atraso no envio**,
+  o mesmo que a spec §8 usa para uma lacuna — abaixo disso a amostra respondida é a de agora.
+- **O par de uma banda liga e desliga junto** (revisão do #100). Cada banda são dois datasets, e o
+  limite de baixo entra sem rótulo, fora da legenda e do tooltip. Sem um `onClick` que alterne o
+  par, um clique em "±1,96 σ óleo" escondia metade da banda e deixava a linha de baixo no gráfico
+  com cara de limiar sem rótulo, impossível de esconder.
+- **Os dois σ são independentes na decodificação, e os três campos de detecção são opcionais.** O
+  contrato declara `sigma_residual_oil_k` e `sigma_residual_hs_k` como `float | null` separados,
+  então um canal sem banda não apaga a do outro. E uma resposta sem os três campos é decodificada
+  como passo inelegível e sem banda, em vez de recusada: recusá-la custaria também as curvas
+  térmicas, que não dependem da detecção.
+- **O teto do corpo de `/data` subiu de 384 B para 544 B, por medição.** Com todo double na
+  largura máxima que o ArduinoJson escreve (mantissa de um dígito com nove decimais e expoente de
+  três casas), os contadores e a idade saturados e os nomes mais longos do enum (`critical`,
+  `cooling_loss`), o pior caso é **505 B** — os sete campos novos do overlay estouram o teto da
+  2.7. Na outra ponta o pior caso de `/twin/step` é 447 B, dentro dos 511 B utilizáveis de
+  `kReplyMaxLen` e do pool do documento, que não precisou crescer.
+- **A carga do polling no ESP32 não foi medida** (revisão do #100). A taxa de `GET /data` por aba
+  aberta sobe ~2,7×, numa task que divide o core 0 com o WiFi e com o envio de `/twin/step`, e não
+  há medição no dispositivo do efeito no round-trip do Gate 1 → 2; o harness do painel substitui o
+  ESP32, então não pode produzi-la. Fica para o ensaio do Gate 4 → 5, que já emite o relatório de
+  link com o RTT p50. O que mitiga: o handler serializa 505 B no pior caso de um buffer estático,
+  e o reagendamento em cadeia faz um `/data` lento reduzir a taxa de pedidos em vez de empilhá-los.
+- **O Gate 4 → 5 não é medido aqui.** O ensaio manual no Wokwi com a F-001, com build e sessão
+  limpos, é PR próprio, pela mesma separação que a 4.3 respeitou; e a condição sob a qual ele é
+  medido segue item em aberto na #94 (ver a última decisão da 4.3).
+
 ---
 
 ## Fase 5 — Suíte de testes automatizada (14 h)

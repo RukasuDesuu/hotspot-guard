@@ -1,7 +1,9 @@
 // Painel local v0 (tarefa 2.7, spec §5): servido pelo próprio ESP32.
 //
 // `/` devolve uma página estática (HTML cru + Chart.js via CDN, sem framework,
-// plano §9), e a página busca `/data` a cada 2 s. O histórico das curvas fica
+// plano §9), e a página busca `/data` a cada 750 ms — o período saiu da
+// medição da tarefa 4.6 (`docs/validation/panel-4-6.md`), e a página reagenda
+// cada busca ao fim da anterior em vez de usar um intervalo fixo. O histórico das curvas fica
 // no navegador: o ESP32 só expõe o último par medido/previsto, então o painel
 // não custa RAM proporcional à janela plotada.
 //
@@ -22,8 +24,12 @@ extern const char kDashboardPage[];
 extern const size_t kDashboardPageLen;
 
 // ArduinoJson usa notação científica para números grandes; o teste cobre
-// doubles extremos e contadores de 10 dígitos sem truncamento.
-constexpr size_t kDashboardDataMaxLen = 384;
+// doubles extremos e contadores de 10 dígitos sem truncamento. O pior caso
+// medido com o overlay da 4.6 (os onze doubles com a mantissa de um dígito e 9
+// decimais e expoente de três casas que ArduinoJson escreve, os quatro
+// contadores saturados, `critical` e `cooling_loss`) dá 505 bytes; o teto
+// deixa folga para um nome de hipótese novo no enum do contrato.
+constexpr size_t kDashboardDataMaxLen = 544;
 
 // Serializa o JSON de `/data` no buffer do chamador. `reply` é a última
 // resposta do twin (nullptr se ainda não houve) e `t_sim_s` o tempo da amostra

@@ -245,10 +245,11 @@ pio run -t upload # flash (hardware físico — fora do escopo V1)
 ```
 
 Simulação: abra `wokwi/diagram.json` na extensão Wokwi do VS Code, ou via `wokwi-cli`.
-Com a simulação rodando, o painel do ESP32 (curvas medido vs. previsto e resíduo)
+Com a simulação rodando, o painel do ESP32 (curvas medido vs. previsto, resíduo
+com a banda ±1,96 σ e o CUSUM, e o card de alarme com a hipótese ativa)
 fica em <http://localhost:8180/>. O navegador precisa de internet para carregar o Chart.js do CDN.
 
-O painel v0 mostra uma visão parcial: busca somente a última resposta a cada 2 s,
+O painel v1 mostra uma visão parcial: busca somente a última resposta a cada 0,75 s,
 enquanto a planta envia uma amostra por segundo de relógio. Amostras intermediárias
 podem não aparecer, sobretudo durante a drenagem do backlog; uma excursão curta do
 resíduo pode ficar fora do gráfico. As linhas apenas ligam os pontos recebidos.
@@ -257,6 +258,13 @@ Para analisar todas as amostras aceitas, use o log Parquet do backend
 e mostra RTT “—” até existir uma medição. Números grandes são serializados em
 notação científica; valores não finitos, inclusive na reconstrução do medido,
 deixam a resposta indisponível no painel, preservando o estado do link.
+
+No overlay de detecção, buraco é ausência de medida, não zero: um passo que o
+detector não pontuou (ensaio, carência ou banda ausente) não desenha CUSUM, e um
+canal sem σ não desenha banda — e o card diz "detecção indisponível" em vez de
+mostrar a cor do último alarme. Passados os 6 s de desatualização, o card perde a
+cor e passa a dizer "último estado", para não ficar congelado num crítico que já
+não é de agora.
 
 Para iniciar o ensaio de identificação no boot, compile com
 `PLATFORMIO_BUILD_FLAGS=-DTWIN_IDENTIFICATION_TRIAL=1 pio run` em `firmware/`.

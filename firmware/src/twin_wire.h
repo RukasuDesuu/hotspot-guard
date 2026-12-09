@@ -39,6 +39,21 @@ struct TwinReply {
   double life_consumed_h;
   char alarm[12];             // "none" | "warning" | "critical"
   char fault_hypothesis[16];  // "" quando null
+  // Campos de detecção (spec §8). Os dois σ do contrato são `float | null`
+  // independentes, e um σ sem o outro desenha a banda de um canal só; por isso
+  // cada um tem o seu `has_`, em vez de um sinalizador para o par. Null, ausente,
+  // não-finito ou ≤ 0 (o contrato declara σ > 0) deixa o canal sem banda, não a
+  // resposta inteira inválida: o painel térmico continua valendo.
+  double sigma_residual_oil_k;
+  double sigma_residual_hs_k;
+  bool has_sigma_oil;
+  bool has_sigma_hs;
+  // False também quando o campo não vem na resposta: um backend anterior à
+  // tarefa 4.1 não pontua nada, e "inelegível" é exatamente o que o painel
+  // precisa mostrar. Os acumuladores de um passo inelegível valem zero no
+  // contrato, e o painel não os desenha — zero ali é ausência de evidência,
+  // não evidência de que não há desvio.
+  bool detection_eligible;
 };
 
 // Sessão do twin a que esta planta posta (StepRequest.session_id no backend).
