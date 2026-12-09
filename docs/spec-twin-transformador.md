@@ -158,6 +158,33 @@ amostras da mesma sessão em voo ao mesmo tempo podem ser registradas fora de
 ordem. Cada registro traz `session_id` e o `t` simulado, e é por esse `t`, por
 sessão, que um consumidor ordena as transições — não pela ordem de chegada.
 
+A API 0.14.0 preenche `fault_hypothesis` em `POST /twin/step`. O valor é um
+dos quatro do enum ou `null`, e descreve o passo da resposta. Só passos que o
+detector pontuou recebem hipótese; os demais vêm `null`, como os escores. A
+classificação lê, da própria sessão e revisão e só entre os passos que o
+detector pontuou (a carência fica de fora), duas janelas do resíduo, em σ e em
+kelvin, mais o pico de `I_load` da última hora, e segue a árvore da §8:
+
+- **janela de subida**: os passos depois do último em que o maior dos quatro
+  acumuladores caiu ou ficou em zero, até o passo da resposta, inclusive, e no
+  máximo 3 h. Fica vazia quando o próprio passo da resposta é o que caiu, e
+  pode ter uma única amostra;
+- **janela anterior**: as 24 h que terminam no começo do episódio de alarme
+  corrente, isto é, o dia antes dele, sem o passo da resposta. O começo é o
+  último passo cujo alarme foi `none`, mas alarmes separados por menos de 24 h
+  de silêncio são um episódio só. Sem começo conhecido, a janela fica ausente.
+
+As duas origens são as do detector, gravadas por passo, e um intervalo que
+zera os acumuladores (> 120 s) recomeça a de subida; as datas do episódio
+atravessam qualquer lacuna. Enquanto a janela de subida
+tiver menos de 10 passos, a resposta repete a hipótese do passo anterior do
+mesmo episódio, quando há uma. Com `alarm = "none"` a hipótese é sempre `null`.
+A hipótese é persistida junto da amostra, então um replay devolve a que foi
+reportada; um replay cujo alarme resulte `none` devolve `null`, e um cujo
+alarme resulte acima de `none` num passo gravado como `none` (limiar alterado
+desde então) é classificado de novo a partir das origens gravadas. `GET /twin/state` não
+muda.
+
 # 7. Identificação paramétrica
 
 - Ensaio automatizado: patamar em K = 0.3 por 7 τ_o nominais, degrau para
@@ -217,6 +244,35 @@ sessão, que um consumidor ordena as transições — não pela ordem de chegada
   - Rampa positiva no hotspot com carga estável → perda parcial de refrigeração
   - Aumento de σ_r sem bias → folga mecânica / cavitação (menos aplicável a trafo, mais a bomba forçada)
   - Deriva lenta do ganho estático → envelhecimento do óleo
+- Árvore de decisão (WBS 4.4), na ordem em que decide, com os limiares medidos
+  em `docs/validation/diagnosis-4-4.md`:
+  0. `alarm = "none"` → `null`. Um padrão de resíduo abaixo do limiar é ruído
+     com forma.
+  1. pico de `I_load` da última hora ≥ 1,05 → `overload`. Primeiro dos ramos de
+     padrão: acima da carga nominal o twin extrapola um modelo ajustado em
+     K ≤ 1. Note que a F-005 não chega aqui sob parâmetros nominais — planta e
+     twin recebem o mesmo K e integram a mesma EDO, então o resíduo de uma
+     sobrecarga é zero e o CUSUM não a vê; o alarme crítico que a §9 pede para
+     ela precisa de uma regra de limite de carga, que não é do detector.
+  1a. janela de subida com menos de 10 passos e uma hipótese já reportada no
+     passo anterior do mesmo episódio → a mesma hipótese. Uma janela tão curta
+     não tem evidência para desfazer o que uma mais longa disse.
+  2. na janela de subida, o canal com maior |viés| em σ tem ≥ 2 σ, é ao menos
+     3× o outro em σ **e** em kelvin, e está separado dele por ≥ 3
+     erros-padrão (`(alto − quieto)·√(n/2) ≥ 3`) → `sensor_bias`. Nenhuma falha
+     térmica move um canal sem o outro, porque o hotspot é o óleo mais um
+     gradiente.
+  3. |viés| ≥ 0,10 σ nas 24 h que terminam no começo do episódio de alarme,
+     com ≥ 720 amostras nelas → `aging`: a mesma deriva já estava no resíduo
+     antes de o detector a aceitar.
+  4. caso contrário → `cooling_loss`: o resto sob alarme, inclusive um falso
+     alarme da planta sã. Um critério positivo (mesmo sinal nos dois canais)
+     foi medido e derruba a F-001 para 50 %, porque uma planta mais lenta fica
+     abaixo do twin na descida de cada ciclo
+     (`docs/validation/diagnosis-4-4.md`).
+  O terceiro padrão da lista acima não é um ramo: não tem membro no enum do
+  contrato e descreve bomba de óleo forçado, que a unidade ONAN não tem. A
+  hipótese é `null` só quando o alarme é `none`.
 - Estados de alarme (WBS 4.3): `none` (CUSUM < h), `warning` (h ≤ CUSUM < 2h), `critical` (CUSUM ≥ 2h).
 
 # 9. Suíte de testes (falhas injetáveis)
