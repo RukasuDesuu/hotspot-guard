@@ -1,8 +1,11 @@
 # Spec §9: bias de +2 K constante no sensor de hotspot (a planta segue nominal).
+# Acerto contado na primeira amostra alarmada, como a DoD da 4.4
+# (docs/validation/diagnosis-4-4.md).
 id: F-004
 name: Bias no sensor de hotspot
 fault:
   type: F-004
   effect: {bias_hotspot_k: 2.0}
+seeds: 20
 criteria:
-  - {kind: classification, hypothesis: sensor_bias, min_accuracy: 0.80}
+  - {kind: classification, hypothesis: sensor_bias, min_accuracy: 0.80, over: first_alarm}

@@ -1,10 +1,11 @@
 """Declarative fault scenarios of the system suite (WBS 5.1, spec §9).
 
-Each `suite/scenarios/<ID>.yaml` describes one run: which whitelisted fault the
-plant receives, when, for how long the run lasts, and which criteria decide
-that it passed. The schema is strict (`extra="forbid"`, frozen) so a typo in a
-YAML fails at load time with the file and the field in the message, instead of
-silently becoming a default halfway through a 30-day run.
+Each `suite/scenarios/<ID>.yaml` describes one scenario: which whitelisted
+fault the plant receives, when, how long each run lasts, how many noise seeds
+it is repeated over, and which criteria decide that it passed. The schema is
+strict (`extra="forbid"`, frozen) so a typo in a YAML fails at load time with
+the file and the field in the message, instead of silently becoming a default
+halfway through a 30-day run.
 
 The fault itself is *not* parameterizable here. `POST /fault/inject` accepts
 only an identifier from the whitelist (task 4.5) and the firmware owns the
@@ -17,8 +18,9 @@ the firmware describes a run that cannot be executed.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final, Literal, get_args
 
+# pyyaml is the optional `suite` extra: the twin API never loads scenarios.
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -26,12 +28,13 @@ from twin.alarm import Alarm
 from twin.diagnose import FaultHypothesis
 
 FaultId = Literal["F-001", "F-002", "F-003", "F-004", "F-005"]
-ScenarioId = Literal["F-001", "F-002", "F-003", "F-004", "F-005", "N-001"]
+ScenarioId = FaultId | Literal["N-001"]
+ALL_SCENARIO_IDS: Final[frozenset[str]] = frozenset(get_args(FaultId)) | {"N-001"}
 
 # Spec §9: "Cada teste roda 24 h simuladas ... falha injetada em t = 6 h".
 DEFAULT_DURATION_S: Final = 86_400.0
 DEFAULT_INJECT_AT_S: Final = 21_600.0
-_DAY_S: Final = 86_400.0
+_30_DAYS_S: Final = 30 * 86_400.0
 
 
 class _Strict(BaseModel):
@@ -93,6 +96,11 @@ class Timeline(_Strict):
 # Success criteria (spec §9, column "Métrica de sucesso"). A tagged union so the
 # YAML says which metric it means and task 5.3 dispatches on `kind`.
 
+# Which alarmed samples a classification accuracy is counted over. Task 4.4 measured that the
+# choice moves the number (117/120 at the first alarmed sample against
+# >= 98.4 % over every alarmed sample of an episode), so the YAML must say it.
+RatePopulation = Literal["first_alarm", "alarmed_samples"]
+
 
 class DetectionDelay(_Strict):
     kind: Literal["detection_delay"]
@@ -101,6 +109,8 @@ class DetectionDelay(_Strict):
 
 
 class TruePositiveRate(_Strict):
+    """Fraction of seeds whose run raises an alarm after the injection."""
+
     kind: Literal["true_positive_rate"]
     min_rate: Annotated[float, Field(gt=0, le=1)]
 
@@ -109,17 +119,22 @@ class Classification(_Strict):
     kind: Literal["classification"]
     hypothesis: FaultHypothesis
     min_accuracy: Annotated[float, Field(gt=0, le=1)]
+    over: RatePopulation
 
 
-class FalseAlarms(_Strict):
-    """Alarms raised on a healthy plant, counted over the whole run.
+class FalseAlarmRate(_Strict):
+    """False alarms on a healthy plant, pooled over every seed of the scenario.
 
-    Spec §9 says "< 1 in 30 simulated days"; as a count over a 30-day run that
-    is `max_count: 0`, with no rate to extrapolate from a shorter one.
+    Spec §9 says "< 1 in 30 simulated days". A single 30-day run cannot test
+    that: the detector was calibrated at 0.27 false alarms per 30 days
+    (`docs/validation/alarm-4-3.md` §1), so demanding zero in one run fails a
+    correct detector ~24 % of the time. The rate is total alarms over the
+    pooled simulated time of all seeds, which is what task 5.4 asks for, and it
+    must stay strictly below `max_per_30_days` (the spec's "< 1").
     """
 
-    kind: Literal["false_alarms"]
-    max_count: Annotated[int, Field(ge=0)]
+    kind: Literal["false_alarm_rate"]
+    max_per_30_days: Annotated[float, Field(gt=0)]
 
 
 class AlarmReached(_Strict):
@@ -128,16 +143,24 @@ class AlarmReached(_Strict):
 
 
 class LifeRatio(_Strict):
-    """Insulation life consumed relative to the nominal run, over the same span."""
+    """Insulation life consumed relative to a nominal baseline over the same span.
+
+    The suite has no nominal run of the faulted scenario's length, so the
+    baseline is the life the twin's model integrates over the nominal daily
+    load profile: deterministic, and computed rather than sampled.
+    """
 
     kind: Literal["life_ratio"]
     min_ratio: Annotated[float, Field(gt=0)]
+    baseline: Literal["nominal_profile"]
 
 
 Criterion = Annotated[
-    DetectionDelay | TruePositiveRate | Classification | FalseAlarms | AlarmReached | LifeRatio,
+    DetectionDelay | TruePositiveRate | Classification | FalseAlarmRate | AlarmReached | LifeRatio,
     Field(discriminator="kind"),
 ]
+
+_FREQUENCY_CRITERIA: Final = (TruePositiveRate, Classification, FalseAlarmRate)
 
 
 class Scenario(_Strict):
@@ -145,6 +168,9 @@ class Scenario(_Strict):
     name: Annotated[str, Field(min_length=1)]
     fault: Fault | None
     timeline: Timeline = Timeline()
+    # Independent sensor-noise seeds the scenario is run over. Frequency
+    # criteria are measured across them; the others must hold on every seed.
+    seeds: Annotated[int, Field(ge=1)] = 1
     criteria: Annotated[list[Criterion], Field(min_length=1)]
 
     @model_validator(mode="after")
@@ -157,15 +183,20 @@ class Scenario(_Strict):
                 raise ValueError(f"scenario {self.id} must inject fault type {self.id}")
             if self.timeline.inject_at_s is None:
                 raise ValueError(f"scenario {self.id} needs inject_at_s")
+        kinds = [c.kind for c in self.criteria]
+        if len(set(kinds)) != len(kinds):
+            # Two criteria of one kind are almost always an editing slip, and
+            # the report would have to pick one of them.
+            raise ValueError(f"criteria kinds must be unique, got {kinds}")
         for c in self.criteria:
-            if isinstance(c, DetectionDelay) and c.alarm is Alarm.none:
-                raise ValueError("detection_delay needs alarm warning or critical")
-            if isinstance(c, AlarmReached) and c.alarm is Alarm.none:
-                raise ValueError("alarm_reached needs alarm warning or critical")
-            if isinstance(c, FalseAlarms) and self.timeline.duration_s < 30 * _DAY_S:
-                # A rate "per 30 days" measured over less than 30 days cannot
-                # tell 0 from 1 false alarm, which is the whole criterion.
-                raise ValueError("false_alarms needs duration_s >= 30 days")
+            if isinstance(c, DetectionDelay | AlarmReached) and c.alarm is Alarm.none:
+                raise ValueError(f"{c.kind} needs alarm warning or critical")
+            if isinstance(c, _FREQUENCY_CRITERIA) and self.seeds < 2:
+                raise ValueError(f"{c.kind} is a frequency and needs seeds >= 2")
+            if isinstance(c, FalseAlarmRate) and self.seeds * self.timeline.duration_s < _30_DAYS_S:
+                # Under 30 pooled days a "per 30 days" rate is extrapolated
+                # from less evidence than the unit it is stated in.
+                raise ValueError("false_alarm_rate needs seeds * duration_s >= 30 days")
         return self
 
 
@@ -191,8 +222,14 @@ def load_scenario(path: Path) -> Scenario:
 
 
 def load_suite(directory: Path) -> list[Scenario]:
-    """All scenarios in `directory`, sorted by id; ids are unique by file name."""
+    """The six spec §9 scenarios in `directory`, sorted by id.
+
+    Refuses an incomplete suite: a deleted YAML would otherwise run as a suite
+    of five that reports green.
+    """
     paths = sorted(directory.glob("*.yaml"))
-    if not paths:
-        raise ScenarioError(f"{directory}: no *.yaml scenarios")
-    return [load_scenario(p) for p in paths]
+    suite = [load_scenario(p) for p in paths]
+    missing = ALL_SCENARIO_IDS - {s.id for s in suite}
+    if missing:
+        raise ScenarioError(f"{directory}: missing scenarios {sorted(missing)}")
+    return suite

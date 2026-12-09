@@ -55,6 +55,7 @@ def test_long_scenarios_cover_their_30_day_criteria() -> None:
     assert f003.timeline.duration_s - DEFAULT_INJECT_AT_S == 30 * 86_400
     n001 = load_scenario(_SCENARIOS / "N-001.yaml")
     assert n001.fault is None and n001.timeline.inject_at_s is None
+    assert n001.seeds * n001.timeline.duration_s >= 30 * 86_400
 
 
 def test_f004_expects_sensor_bias() -> None:
@@ -63,22 +64,40 @@ def test_f004_expects_sensor_bias() -> None:
     assert criterion.hypothesis is FaultHypothesis.sensor_bias
 
 
-def _firmware_effects() -> dict[str, dict[str, float]]:
-    # Parses the `case ... e.field = value;  // F-00x` lines of effect_of. If the
-    # firmware changes a fault, this test is what tells the YAMLs to follow.
-    text = _FAULT_HEADER.read_text(encoding="utf-8")
-    pairs = re.findall(r"e\.(\w+)\s*=\s*([0-9.]+)f?;\s*//\s*(F-00\d)", text)
+_NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+
+
+def _firmware_effects(header: str) -> dict[str, dict[str, float]]:
+    """Every `e.<field> = <value>` inside each `case` of `effect_of`, by fault id.
+
+    Reads whole case blocks rather than commented lines, so an assignment added
+    without the `// F-00x` comment still shows up and breaks the mirror test.
+    """
+    ids = dict(re.findall(r"(k\w+),\s*//\s*(F-00\d)", header))
+    body = header[header.index("inline Effect effect_of(") :]
+    body = body[: body.index("return e;")]
     out: dict[str, dict[str, float]] = {}
-    for field, value, fid in pairs:
-        out.setdefault(fid, {})[field] = float(value)
+    for enum, block in re.findall(r"case Type::(k\w+):(.*?)break;", body, re.S):
+        assigned = re.findall(rf"e\.(\w+)\s*=\s*({_NUMBER})f?\s*;", block)
+        if enum in ids:
+            out[ids[enum]] = {field: float(value) for field, value in assigned}
+        else:
+            assert enum == "kNone" and not assigned, f"unmapped case {enum}"
     return out
 
 
 def test_fault_effects_mirror_the_firmware_whitelist() -> None:
-    firmware = _firmware_effects()
+    firmware = _firmware_effects(_FAULT_HEADER.read_text(encoding="utf-8"))
     assert set(firmware) == set(FAULT_EFFECTS)
     for fid, fields in firmware.items():
         assert FAULT_EFFECTS[fid] == FaultEffect(**fields), fid  # type: ignore[index]
+
+
+def test_mirror_parser_sees_uncommented_and_signed_assignments() -> None:
+    header = _FAULT_HEADER.read_text(encoding="utf-8").replace(
+        "e.mul_tau_o = 1.4;", "e.mul_tau_o = 1.4;\n      e.mul_dtheta_hr = -1.2e0;"
+    )
+    assert _firmware_effects(header)["F-001"] == {"mul_tau_o": 1.4, "mul_dtheta_hr": -1.2}
 
 
 # --- invalid files fail early, naming the file and the field ---------------
@@ -133,9 +152,9 @@ def test_control_scenario_cannot_inject(tmp_path: Path) -> None:
         load_scenario(_write(tmp_path, "N-001", data))
 
 
-def test_false_alarms_need_30_days(tmp_path: Path) -> None:
+def test_false_alarm_rate_needs_30_pooled_days(tmp_path: Path) -> None:
     data = yaml.safe_load((_SCENARIOS / "N-001.yaml").read_text(encoding="utf-8"))
-    data["timeline"]["duration_s"] = 86_400
+    data["seeds"] = 29
     with pytest.raises(ScenarioError, match="30 days"):
         load_scenario(_write(tmp_path, "N-001", data))
 
@@ -173,6 +192,30 @@ def test_non_mapping_and_bad_yaml_are_refused(tmp_path: Path) -> None:
         load_scenario(listing)
 
 
-def test_empty_directory_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ScenarioError, match="no \\*.yaml"):
+def test_incomplete_suite_is_refused(tmp_path: Path) -> None:
+    for path in _SCENARIOS.glob("*.yaml"):
+        if path.stem != "F-003":
+            (tmp_path / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    with pytest.raises(ScenarioError, match=r"missing scenarios \['F-003'\]"):
         load_suite(tmp_path)
+
+
+def test_duplicate_criterion_kind_is_refused(tmp_path: Path) -> None:
+    data = _f001()
+    data["criteria"].append({"kind": "true_positive_rate", "min_rate": 0.5})
+    with pytest.raises(ScenarioError, match="unique"):
+        load_scenario(_write(tmp_path, "F-001", data))
+
+
+def test_frequency_criterion_needs_several_seeds(tmp_path: Path) -> None:
+    data = _f001()
+    data["seeds"] = 1
+    with pytest.raises(ScenarioError, match="needs seeds >= 2"):
+        load_scenario(_write(tmp_path, "F-001", data))
+
+
+def test_classification_must_name_its_population(tmp_path: Path) -> None:
+    data = yaml.safe_load((_SCENARIOS / "F-004.yaml").read_text(encoding="utf-8"))
+    del data["criteria"][0]["over"]
+    with pytest.raises(ScenarioError, match="over"):
+        load_scenario(_write(tmp_path, "F-004", data))

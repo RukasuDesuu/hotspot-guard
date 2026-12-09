@@ -1205,9 +1205,13 @@ dependencies = [
     { name = "prometheus-client" },
     { name = "pyarrow" },
     { name = "pydantic" },
-    { name = "pyyaml" },
     { name = "scipy" },
     { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.optional-dependencies]
+suite = [
+    { name = "pyyaml" },
 ]
 
 [package.dev-dependencies]
@@ -1216,6 +1220,7 @@ dev = [
     { name = "hypothesis" },
     { name = "mypy" },
     { name = "pytest" },
+    { name = "pyyaml" },
     { name = "ruff" },
     { name = "scipy-stubs", version = "1.17.1.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy-stubs", version = "1.18.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -1229,10 +1234,11 @@ requires-dist = [
     { name = "prometheus-client", specifier = ">=0.21" },
     { name = "pyarrow", specifier = ">=17" },
     { name = "pydantic", specifier = ">=2" },
-    { name = "pyyaml", specifier = ">=6" },
+    { name = "pyyaml", marker = "extra == 'suite'", specifier = ">=6" },
     { name = "scipy", specifier = ">=1.13,<1.17" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.52.4" },
 ]
+provides-extras = ["suite"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1240,6 +1246,7 @@ dev = [
     { name = "hypothesis", specifier = ">=6.167.1" },
     { name = "mypy", specifier = ">=2.3.1" },
     { name = "pytest", specifier = ">=9.1.1" },
+    { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.16.5" },
     { name = "scipy-stubs", specifier = ">=1.13" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20261206" },

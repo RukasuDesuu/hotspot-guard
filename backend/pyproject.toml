@@ -14,9 +14,13 @@ dependencies = [
     "pyarrow>=17",
     "pydantic>=2",
     # shortcut: LSODA leaks on SciPy >=1.17; lift after scipy/scipy#26375 ships.
-    "pyyaml>=6",
     "scipy>=1.13,<1.17",
     "uvicorn[standard]>=0.52.4",
+]
+
+[project.optional-dependencies]
+suite = [
+    "pyyaml>=6",
 ]
 
 [build-system]
@@ -29,6 +33,7 @@ dev = [
     "hypothesis>=6.167.1",
     "mypy>=2.3.1",
     "pytest>=9.1.1",
+    "pyyaml>=6",
     "ruff>=0.16.5",
     "scipy-stubs>=1.13",
     "types-pyyaml>=6.0.12.20261206",

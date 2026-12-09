@@ -4,6 +4,7 @@ name: Radiador parcialmente obstruído
 fault:
   type: F-002
   effect: {mul_dtheta_or: 1.15}
+seeds: 20
 criteria:
   - {kind: detection_delay, alarm: warning, max_delay_s: 5400}  # < 90 min
   - {kind: true_positive_rate, min_rate: 0.90}

@@ -1,10 +1,13 @@
-# Spec §9: controle sem falha. "Falso alarme < 1 em 30 dias sim" pede 30 dias
-# de run, não as 24 h padrão.
+# Spec §9: controle sem falha, "falso alarme < 1 em 30 dias sim".
+# É taxa sobre sementes, não contagem numa run: o detector foi calibrado em
+# 0,27 falso alarme / 30 dias (docs/validation/alarm-4-3.md §1), então exigir
+# zero numa run de 30 dias reprovaria ~24 % das execuções com o detector certo.
+# 100 sementes × 24 h = 100 dias somados, como pede a 5.4.
 id: N-001
 name: Sem falha (controle)
 fault: null
 timeline:
-  duration_s: 2592000  # 30 dias
   inject_at_s: null
+seeds: 100
 criteria:
-  - {kind: false_alarms, max_count: 0}  # "< 1 em 30 dias" numa run de 30 dias
+  - {kind: false_alarm_rate, max_per_30_days: 1.0}
