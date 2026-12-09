@@ -32,7 +32,7 @@ A ordem de autoria foi definida pelo grupo em 2026-12-04. O orientador é o últ
 | # | Autor | Nome de citação | ORCID | Lattes | GitHub | Commits na `main` |
 |---|---|---|---|---|---|---|
 | 1 | Paulo Ricardo Rotband Rangel | RANGEL, P. R. R. | 0009-0008-6492-0339 | [9284296094660951](https://busca-cv-lattes.cnpq.br/curriculo/9284296094660951) | `Polol8` | 5 |
-| 2 | Lucas Camargo Ekroth | EKROTH, L. C. | 0009-0004-5589-7860 | [3250286243236473](https://busca-cv-lattes.cnpq.br/curriculo/3250286243236473) | `RukasuDesuu` | 14 |
+| 2 | Lucas Camargo Ekroth | EKROTH, L. C. | 0009-0004-5589-7860 | [3250286243236473](https://busca-cv-lattes.cnpq.br/curriculo/3250286243236473) | `RukasuDesuu` | 15 |
 | 3 | César Henrique Almeida Kerber | KERBER, C. H. A. | 0009-0002-3987-0575 | [8702615252166014](https://busca-cv-lattes.cnpq.br/curriculo/8702615252166014) | `Kerbec04` | 20 |
 | 4 | Valdeci Donizete Gonçalves | GONÇALVES, V. D. | 0009-0006-0188-4540 | [0152260110100348](http://lattes.cnpq.br/0152260110100348) | — | — |
 
@@ -52,13 +52,13 @@ como os outros dados de contato, fica só na cópia do Drive.
 
 ### O que cada autor fez
 
-Levantado do histórico da `main` em 2026-12-08 (`af41ef1`), por arquivos tocados e por título de PR. É esta
+Levantado do histórico da `main` em 2026-12-09 (`e6241d4`), por arquivos tocados e por título de PR. É esta
 tabela que alimenta a seção "Contribuição dos autores" do artigo.
 
 | Autor | Trabalho |
 |---|---|
 | Paulo Ricardo Rotband Rangel | Cliente HTTP embarcado com tempo limite e repetição exponencial; buffer circular offline de 300 amostras e drenagem do backlog; harness do Gate 1 → 2 com 3 600 amostras, log Parquet, medição de deriva e tempo de ida e volta |
-| Lucas Camargo Ekroth | Bootstrap do repositório e da integração contínua; planta térmica IEC 60076-7 com RK4 de passo fixo no firmware; camada de sensores com ruído gaussiano e viés; perfil diário de carga embarcado em memória de programa; modelo do gêmeo no backend (`model.py`, LSODA); estimador de vida consumida por integração de V(θ_h); Gate 2 → 3; máquina de estados de alarme com histerese e calibração do limiar do CUSUM (`alarm.py`, [`validation/alarm-4-3.md`](../validation/alarm-4-3.md)); documentação de processo e de estado do projeto |
+| Lucas Camargo Ekroth | Bootstrap do repositório e da integração contínua; planta térmica IEC 60076-7 com RK4 de passo fixo no firmware; camada de sensores com ruído gaussiano e viés; perfil diário de carga embarcado em memória de programa; modelo do gêmeo no backend (`model.py`, LSODA); estimador de vida consumida por integração de V(θ_h); Gate 2 → 3; máquina de estados de alarme com histerese e calibração do limiar do CUSUM (`alarm.py`, [`validation/alarm-4-3.md`](../validation/alarm-4-3.md)); árvore de decisão da hipótese de falha e calibração dos seus limiares (`diagnose.py`, [`validation/diagnosis-4-4.md`](../validation/diagnosis-4-4.md)); documentação de processo e de estado do projeto |
 | César Henrique Almeida Kerber | Contrato de `POST /twin/step` e instrumentação (log JSON e `/metrics`); persistência do estado por sessão em SQLite; ligação do gêmeo ao passo e cálculo do resíduo; `GET /twin/state`; painel HTML embarcado; toda a identificação paramétrica (ensaio degrau + PRBS, mínimos quadrados TRF, limites físicos, covariância e IC, `POST /twin/identify`, qualificação ±10 %, bateria de 20 sementes do Gate 3 → 4 e intervalos simultâneos); banda de incerteza por Monte Carlo e CUSUM bilateral |
 | Valdeci Donizete Gonçalves | Orientação técnica, revisão crítica e aprovação da versão final |
 
@@ -66,7 +66,7 @@ tabela que alimenta a seção "Contribuição dos autores" do artigo.
 
 Três dos seis itens já estão fechados; os outros três dependem de material que ainda não existe.
 
-| Item | Estado em 2026-12-08 |
+| Item | Estado em 2026-12-09 |
 |---|---|
 | 1. Artigo no template (15 a 25 páginas) | Em andamento — rascunho em [`artigo.md`](artigo.md) |
 | 2. Grafia dos nomes conferida | Pronto — nome completo e nome de citação confirmados pelos três |

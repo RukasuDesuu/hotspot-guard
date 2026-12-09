@@ -113,18 +113,17 @@ onde o resultado está, ou que ele ainda não existe. -->
 1. Implementar a planta térmica de referência em microcontrolador, com integração numérica estável e
    sensores com ruído caracterizado. <!-- resultado: 5.1 -->
 2. Implementar o gêmeo nominal IEC 60076-7 em serviço independente, comunicando-se com a planta por
-   HTTP, e medir o resíduo em regime sem falha. <!-- resultado: 5.2 -->
+   HTTP, medir o resíduo em regime sem falha e estimar a vida consumida da isolação pela integração
+   da taxa de envelhecimento sobre a temperatura de ponto quente prevista.
+   <!-- resultado: 5.2 e 5.7 -->
 3. Identificar os quatro parâmetros térmicos da unidade por mínimos quadrados sobre um ensaio
    projetado, com intervalos de confiança e verificação de condicionamento. <!-- resultado: 5.3 -->
 4. Propagar a incerteza da identificação para uma banda de confiança sobre o resíduo, por simulação
    de Monte Carlo. <!-- resultado: 5.4 -->
 5. Detectar desvios sustentados do resíduo por CUSUM bilateral, com limiar calibrado contra a taxa
-   de alarme falso, e classificar a hipótese de falha pelo padrão do resíduo.
-   <!-- resultado: 5.5, pendente da Fase 5 -->
+   de alarme falso, e classificar a hipótese de falha pelo padrão do resíduo. <!-- resultado: 5.5 -->
 6. Avaliar o sistema contra um conjunto de falhas injetadas, medindo tempo de detecção, taxa de
    acerto da classificação e taxa de falso alarme. <!-- resultado: 5.6, pendente da Fase 5 -->
-7. Estimar a vida consumida da isolação pela integração da taxa de envelhecimento sobre a
-   temperatura de ponto quente prevista. <!-- resultado: 5.7 -->
 
 # 3 Fundamentação teórica
 
@@ -296,14 +295,19 @@ ou seja, duas amostras quietas, que é a menor largura que um pico de ruído nã
 térmico instantâneo e produz um degrau transitório no resíduo. Uma lacuna de amostras acima de duas
 cadências zera a evidência acumulada, e acima de 30 min simulados reinicia a carência.
 
-[ ] A classificação heurística da hipótese de falha é tarefa pendente da Fase 4 (4.4): o serviço
-ainda devolve hipótese nula em todo passo. O desenho previsto classifica pelo padrão do resíduo —
-viés constante no óleo sugere deriva de sensor; rampa positiva no ponto quente com carga estável
-sugere perda parcial de refrigeração; deriva lenta do ganho estático sugere envelhecimento do óleo —,
-mas as regras finais da árvore de decisão só se fecham nessa tarefa.
+Sob alarme, a hipótese de falha é nomeada por uma árvore de decisão sobre duas janelas do resíduo
+normalizado e o pico de carga da última hora, e fora do alarme não é nomeada. A ordem em que a
+árvore decide é a ordem do que é verificável sem o resíduo: pico de carga acima de 1,05 da placa
+indica sobrecarga; um canal com viés de pelo menos 2 σ enquanto o outro fica ao menos três vezes
+mais quieto indica deriva de sensor, porque nenhuma falha térmica move um canal sem o outro; um viés
+que já estava na média das 24 h anteriores ao episódio indica envelhecimento do óleo; e o que resta
+é perda de refrigeração. As duas janelas não têm largura fixa: são ancoradas no que o detector
+registrou passo a passo, de modo que uma lacuna estreita a janela em vez de alcançar além do
+intervalo calibrado. Todos os limiares foram medidos em conjunto contra os cenários da suíte, e não
+escolhidos.
 
 <!-- fonte: docs/spec-twin-transformador.md §8; docs/validation/cusum-4-2.md;
-     docs/validation/alarm-4-3.md -->
+     docs/validation/alarm-4-3.md; docs/validation/diagnosis-4-4.md -->
 
 ## 4.9 Procedimento dos ensaios
 
@@ -406,7 +410,7 @@ Nomes só na versão final aprovada. Preencher conforme o que cada um de fato ex
 | Autor | Papéis CRediT | O que fez no projeto |
 |---|---|---|
 | Autor 1 | Software; Investigação; Validação | Cliente de comunicação embarcado com tempo limite e repetição; buffer circular offline e drenagem do backlog; bancada de ensaio do enlace, com medição de deriva, tempo de ida e volta e registro das amostras |
-| Autor 2 | Conceituação; Metodologia; Software; Validação; Administração do projeto; Escrita – rascunho original | Concepção do sistema e organização do repositório e da integração contínua; planta térmica embarcada com integração de Runge-Kutta de passo fixo; camada de sensores com ruído e viés; perfil diário de carga; modelo do gêmeo no serviço; estimador de vida consumida; máquina de estados de alarme com histerese e calibração do limiar do CUSUM |
+| Autor 2 | Conceituação; Metodologia; Software; Validação; Administração do projeto; Escrita – rascunho original | Concepção do sistema e organização do repositório e da integração contínua; planta térmica embarcada com integração de Runge-Kutta de passo fixo; camada de sensores com ruído e viés; perfil diário de carga; modelo do gêmeo no serviço; estimador de vida consumida; máquina de estados de alarme com histerese e calibração do limiar do CUSUM; árvore de decisão da hipótese de falha e calibração dos seus limiares |
 | Autor 3 | Software; Análise formal; Validação; Curadoria de dados; Visualização | Contrato e instrumentação da interface de amostragem; persistência do estado por sessão; cálculo do resíduo; identificação paramétrica completa, da projeção do ensaio aos intervalos simultâneos e à qualificação; propagação de incerteza por Monte Carlo; detector CUSUM; painel embarcado |
 | Orientador | Supervisão; Administração do projeto; Escrita – revisão e edição | Orientação técnica, revisão crítica e aprovação da versão final |
 
@@ -445,7 +449,8 @@ DOI: 10.1093/biomet/41.1-2.100.
 VIRTANEN, P. et al. SciPy 1.0: fundamental algorithms for scientific computing in Python.
 **Nature Methods**, v. 17, n. 3, p. 261-272, 2020. DOI: 10.1038/s41592-019-0686-2.
 
-[ + 7 referências: um livro de estimação de parâmetros ou identificação de sistemas; um livro ou
+[ + 7 referências: um livro de estimação de parâmetros ou identificação de sistemas, que é o que
+§3.3 pede entre colchetes; um livro de detecção de falhas baseada em modelo, para §3.4; um livro ou
 norma de manutenção de transformadores; três artigos de periódico dos últimos 10 anos sobre gêmeo
 digital, monitoramento térmico ou detecção por resíduo em ativos elétricos; e o guia de controle
 estatístico de processo ou o verbete do NIST usado na Seção 3.4. ]

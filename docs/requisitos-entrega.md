@@ -110,8 +110,8 @@ O conteúdo técnico das Seções 3, 4 e 5 já está medido e versionado:
 | Seção do artigo | Onde está no repositório |
 |---|---|
 | 3 Fundamentação | modelo IEC 60076-7 em [`spec`](spec-twin-transformador.md) §4; CUSUM de Page em §8; lei de Arrhenius/Montsinger |
-| 4 Materiais e Métodos | planta RK4 no `firmware/`; twin LSODA em `backend/src/twin/model.py`; identificação por mínimos quadrados em `identify.py`; ensaio degrau + PRBS em `trial_signal.cpp`; detector em `detect.py` |
-| 4.9 Procedimento dos ensaios | bateria de 20 seeds em `backend/tests/test_gate_3_4.py`; constantes do detector em [`validation/cusum-4-2.md`](validation/cusum-4-2.md); calibração de h = 12 e da histerese em [`validation/alarm-4-3.md`](validation/alarm-4-3.md) |
+| 4 Materiais e Métodos | planta RK4 no `firmware/`; twin LSODA em `backend/src/twin/model.py`; identificação por mínimos quadrados em `identify.py`; ensaio degrau + PRBS em `trial_signal.cpp`; detector em `detect.py`; alarme em `alarm.py`; hipótese de falha em `diagnose.py` |
+| 4.9 Procedimento dos ensaios | bateria de 20 seeds em `backend/tests/test_gate_3_4.py`; constantes do detector em [`validation/cusum-4-2.md`](validation/cusum-4-2.md); calibração de h = 12 e da histerese em [`validation/alarm-4-3.md`](validation/alarm-4-3.md); árvore da hipótese e acerto medido em [`validation/diagnosis-4-4.md`](validation/diagnosis-4-4.md) |
 | 5 Resultados — identificação | medição aprovada do Gate 3 → 4 em [`CLAUDE.md`](../CLAUDE.md) (PR #84, `0ef064a`): 20/20 dentro dos ICs simultâneos de 95 %, cond(JᵀJ) entre 3,79e6 e 4,38e6, RMS de 0,296 a 0,305 K contra os 0,3 K injetados. [`validation/gate-3-4.md`](validation/gate-3-4.md) guarda a revisão de protocolo e a medição reprovada de 17/20 nos ICs marginais |
 | Declarações | link do repositório como disponibilidade dos dados |
 
