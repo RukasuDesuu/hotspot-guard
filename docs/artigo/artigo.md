@@ -314,7 +314,7 @@ exibe o estado de alarme e a hipótese ativa num card que muda de cor. Passos qu
 pontuou — ensaio, carência ou banda ausente — aparecem como lacuna nas curvas e como indisponibilidade
 no card, e não como zero, porque zero ali afirmaria ausência de desvio onde não houve medida. A
 latência entre a resposta que muda o estado e a mudança do card foi medida em navegador, com o
-histórico das curvas cheio: mediana de 336 ms e máximo de 750 ms, um período de atualização, contra
+histórico das curvas cheio: mediana de 337 ms e máximo de 751 ms, um período de atualização, contra
 o requisito de 2 s.
 
 <!-- fonte: docs/spec-twin-transformador.md §8; docs/validation/cusum-4-2.md;

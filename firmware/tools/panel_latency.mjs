@@ -44,11 +44,11 @@ let html = source.match(/R"html\(([\s\S]*?)\)html"/)[1];
 // `--period` troca só a constante da página, para medir o que o período de
 // polling dos 2 s da tarefa 2.7 custava contra o "< 2 s" do DoD da 4.6. Sem a
 // opção, mede-se a página como ela é servida.
-const period = arg('period');
-if (period) {
+const period = Number(arg('period', '750'));
+if (period !== 750) {
   // Com a vírgula: `PERIOD=750` também aparece no comentário acima da linha,
   // e trocar o comentário deixaria a medição com o período de sempre.
-  const patched = html.replace('PERIOD=750,', `PERIOD=${Number(period)},`);
+  const patched = html.replace('PERIOD=750,', `PERIOD=${period},`);
   if (patched === html) throw new Error('não achei PERIOD=750, na página');
   html = patched;
 }
@@ -71,10 +71,18 @@ const body = () => JSON.stringify({
   link: { sent_ok: 1000, backlog: 0, rtt_p50_ms: 45, rtt_count: 1000 },
 });
 
+// `--delay` atrasa a resposta de /data para medir o painel contra um servidor
+// lento: o WebServer do ESP32 atrás do gateway do Wokwi não responde em 1 ms
+// como este localhost, e com o laço em cadeia o pior caso tem de ficar em
+// PERIOD + atraso, não em 2×PERIOD + atraso.
+const delay = Number(arg('delay', '0'));
 const server = createServer((req, res) => {
   if (req.url === '/data') {
-    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    res.end(body());
+    const answer = () => {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(body());
+    };
+    if (delay > 0) setTimeout(answer, delay); else answer();
     return;
   }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -120,9 +128,11 @@ if (argv.includes('--prefill')) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const deltas = [];
 for (let i = 0; i < trials; ++i) {
-  // Fase aleatória dentro do período de polling: o pior caso é o pedido que
-  // acabou de sair, e uma fase fixa mediria sempre o mesmo ponto dela.
-  await sleep(150 + Math.random() * 750);
+  // Fase aleatória dentro do período de polling, **escalada pelo período**: uma
+  // janela fixa de 150–900 ms não alcança a fase inteira de um período de 2 s,
+  // e a comparação saía subamostrada — o máximo medido vinha do harness, não da
+  // página (achado do Polol8).
+  await sleep(Math.random() * period);
   t += 60;
   alarm = i % 2 === 0 ? 'critical' : 'none';
   hypothesis = alarm === 'none' ? null : 'cooling_loss';

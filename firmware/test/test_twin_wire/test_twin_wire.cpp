@@ -121,7 +121,9 @@ void test_decode_without_detection_fields_keeps_the_thermal_reply() {
 
 // `null`, zero e negativo são os três jeitos de o contrato não entregar σ > 0.
 void test_decode_rejects_sigma_outside_the_contract_range() {
-  char body[sizeof(kReply)];
+  // +8: trocar `0.32` por `-0.32` acrescenta um caractere, e um buffer do
+  // tamanho exato da resposta deixaria o NUL do strcat fora dele.
+  char body[sizeof(kReply) + 8];
   TwinReply r;
   const char* bad_sigmas[] = {"null", "0", "-0.32"};
   for (const char* bad : bad_sigmas) {

@@ -48,7 +48,7 @@ h2{font-size:14px;margin:0 0 8px}
 // espera é um período inteiro, mais o round-trip do /data e um quadro de
 // render. STALE é fixo em 6 s e não 3×PERIOD: o que marca a resposta como
 // velha é a idade do dado do twin, não a cadência com que a página pergunta.
-const MAX=300,PERIOD=750,STALE=6000,OIL='#1f77b4',HS='#d62728',Z=1.96;
+const MAX=300,PERIOD=750,STALE=6000,BACKLOG_STALE=2,OIL='#1f77b4',HS='#d62728',Z=1.96;
 const ALARM={none:['Sem alarme','a-none'],warning:['Atenção: desvio sustentado','a-warn'],
  critical:['Crítico: desvio sustentado','a-crit']};
 const HYP={cooling_loss:'perda parcial de refrigeração',sensor_bias:'deriva de sensor',
@@ -63,12 +63,24 @@ const line=(label,color,dash,o)=>Object.assign({label,borderColor:color,backgrou
 // Banda e CUSUM entram finas e tracejadas para não competir com o resíduo, que
 // é a curva que o olho tem de seguir. `spanGaps:false` é o padrão e importa
 // aqui: um passo sem banda ou sem escore vira buraco, não interpolação.
-// O limite de baixo repete o rótulo do de cima, então entra sem rótulo e é
-// filtrado da legenda: duas entradas para uma banda só confundem mais que informam.
+// O limite de baixo repete o rótulo do de cima, então entra sem rótulo: fica
+// fora da legenda e do tooltip, e os dois são ligados e desligados juntos pelo
+// onClick abaixo. Sem isso, clicar em "±1,96 σ óleo" escondia metade da banda
+// e deixava a linha de baixo no gráfico com cara de limiar (achado do Polol8).
 const band=(label,color)=>line(label,color,[3,3],{borderWidth:1,fill:false});
+// Um clique na legenda alterna o dataset e, junto, o rótulo vazio que o segue:
+// é o par da mesma banda, e meia banda não quer dizer nada.
+const toggleBand=(e,item,legend)=>{
+ const c=legend.chart,flip=i=>c.setDatasetVisibility(i,!c.isDatasetVisible(i));
+ flip(item.datasetIndex);
+ const pair=item.datasetIndex+1,sets=c.data.datasets;
+ if(pair<sets.length&&!sets[pair].label)flip(pair);
+ c.update();
+};
 const chart=(id,sets,extra)=>new Chart(document.getElementById(id),{type:'line',data:{datasets:sets},
  options:{animation:false,maintainAspectRatio:false,interaction:{mode:'nearest',intersect:false},
- plugins:{legend:{labels:{filter:i=>!!i.text}}},
+ plugins:{legend:{labels:{filter:i=>!!i.text},onClick:toggleBand},
+  tooltip:{filter:i=>!!i.dataset.label}},
  scales:Object.assign({x:{type:'linear',title:{display:true,text:'t simulado (h)'}}},extra)}});
 const temp=chart('temp',[line('Óleo medido',OIL,[]),line('Óleo previsto',OIL,[6,4]),line('Hotspot medido',HS,[]),line('Hotspot previsto',HS,[6,4])]);
 // CUSUM num eixo próprio (adimensional) sobre o mesmo eixo temporal: K e σ
@@ -92,15 +104,30 @@ function show(cls,label,hypothesis,note){
  card.className=cls?'card '+cls:'card';state.textContent=label;
  hyp.textContent=hypothesis?'Hipótese: '+hypothesis:'';why.textContent=note||'';
 }
-function renderAlarm(w,age){
+// Por que o estado mostrado pode não ser o de agora. Os três casos mandam o
+// operador para componentes diferentes, e um texto só para os três mandava
+// para o errado (achado do Polol8): `link` é o navegador sem o ESP32, `reply`
+// é o ESP32 respondendo sem resposta utilizável do twin, `stale` é a resposta
+// que envelheceu, e `backlog` é o dreno — a resposta chega nova, mas pontua
+// uma amostra de BACKLOG_STALE minutos simulados atrás.
+function reasonText(why,age,backlog){
+ if(why==='link')return 'Sem conexão com o ESP32; a cor do alarme não vale para agora.';
+ if(why==='reply')return 'O ESP32 respondeu, mas sem resposta utilizável do twin; o estado abaixo é o último que chegou.';
+ if(why==='backlog')return `O envio está ${backlog} amostras atrás: o estado é dessa amostra, não do instante atual.`;
+ return 'Sem resposta recente do twin'+(age!=null?` (há ${(age/1000).toFixed(0)} s)`:'')+'; a cor do alarme não vale para agora.';
+}
+function renderAlarm(w,age,backlog,why){
  if(w)seen={alarm:w.alarm,hypothesis:w.hypothesis,eligible:w.eligible};
- const fresh=w&&age!=null&&age<STALE;
+ // Duas cadências de atraso no envio é o mesmo critério que o detector usa
+ // para uma lacuna (spec §8): abaixo disso a amostra respondida é a de agora.
+ const draining=backlog>=BACKLOG_STALE;
+ const fresh=w&&age!=null&&age<STALE&&!draining;
  if(!seen){show('','Aguardando a primeira resposta do twin','','');return}
  const name=HYP[seen.hypothesis]||seen.hypothesis||'';
  if(!fresh){
   const label=seen.eligible&&ALARM[seen.alarm]?ALARM[seen.alarm][0]:'detecção indisponível';
   show('','Último estado: '+label,'',
-   'Sem resposta recente do twin'+(age!=null?` (há ${(age/1000).toFixed(0)} s)`:'')+'; a cor do alarme não vale para agora.');
+   reasonText(why||(draining?'backlog':'stale'),age,backlog));
   return;
  }
  if(!seen.eligible){
@@ -125,7 +152,7 @@ async function poll(){
   const age=d.reply_age_ms;
   // O card vem antes de qualquer saída: ele é o que o DoD cronometra, e uma
   // amostra repetida (mesmo `t`) ainda confirma que o estado é de agora.
-  renderAlarm(w,age);
+  renderAlarm(w,age,l.backlog,w?null:'reply');
   if(!w){status.textContent=(l.rtt_count?'Resposta do twin indisponível':'Aguardando a primeira resposta do twin')+' · '+link;return}
   const stale=age>=STALE;
   status.textContent=(stale?`Dados desatualizados (${(age/1000).toFixed(0)} s sem resposta) · `:'')+`t = ${(w.t/3600).toFixed(2)} h · ${link}`;
@@ -142,16 +169,36 @@ async function poll(){
   const bo=w.sigma_oil==null?null:Z*w.sigma_oil,bh=w.sigma_hs==null?null:Z*w.sigma_hs;
   push(res,[w.res_oil,w.res_hs,bo,bo==null?null:-bo,bh,bh==null?null:-bh,
    w.cusum_pos,w.cusum_neg],x);
- }catch(e){status.textContent='Sem conexão com o ESP32 ('+e.message+')';renderAlarm(null,null)}
+ }catch(e){status.textContent='Sem conexão com o ESP32 ('+e.message+')';renderAlarm(null,null,0,'link')}
  finally{busy=false}
 }
-poll();setInterval(poll,PERIOD);
+// setTimeout depois de cada resposta, e não setInterval: com intervalo fixo um
+// fetch mais longo que o resto do período cai no guarda `busy` e perde um tick
+// inteiro, e o pior caso do card viraria 2×PERIOD (achado do Polol8). Em
+// cadeia, o pior caso é PERIOD mais um round-trip.
+(async function loop(){for(;;){await poll();await new Promise(r=>setTimeout(r,PERIOD))}})();
 </script>
 </body>
 </html>
 )html";
 
 const size_t kDashboardPageLen = sizeof(kDashboardPage) - 1;
+
+namespace {
+
+// Campo do overlay: o valor, ou `null` quando não há medida. Um helper e não
+// três if/else, para que o próximo campo não esqueça o `isfinite` — um valor
+// não-finito viraria literal que JSON.parse recusa, e a página perderia tudo
+// por causa de um overlay.
+void SetFiniteOrNull(JsonObject obj, const char* key, bool present, double value) {
+  if (present && isfinite(value)) {
+    obj[key] = value;
+  } else {
+    obj[key] = nullptr;
+  }
+}
+
+}  // namespace
 
 size_t dashboard_format_data(const TwinReply* reply, double t_sim_s, const TwinClientStats& link,
                              char* out, size_t out_len, uint32_t reply_age_ms) {
@@ -189,24 +236,12 @@ size_t dashboard_format_data(const TwinReply* reply, double t_sim_s, const TwinC
     twin["eligible"] = reply->detection_eligible;
     // Acumuladores só quando o passo foi pontuado: fora disso o contrato manda
     // zero, e um zero plotado afirmaria ausência de desvio onde não houve medida.
-    if (reply->detection_eligible && isfinite(reply->cusum_pos) && isfinite(reply->cusum_neg)) {
-      twin["cusum_pos"] = reply->cusum_pos;
-      twin["cusum_neg"] = reply->cusum_neg;
-    } else {
-      twin["cusum_pos"] = nullptr;
-      twin["cusum_neg"] = nullptr;
-    }
+    const bool scored = reply->detection_eligible;
+    SetFiniteOrNull(twin, "cusum_pos", scored, reply->cusum_pos);
+    SetFiniteOrNull(twin, "cusum_neg", scored, reply->cusum_neg);
     // Um σ por canal, independentes: a banda de um canal não depende do outro.
-    if (reply->has_sigma_oil && isfinite(reply->sigma_residual_oil_k)) {
-      twin["sigma_oil"] = reply->sigma_residual_oil_k;
-    } else {
-      twin["sigma_oil"] = nullptr;
-    }
-    if (reply->has_sigma_hs && isfinite(reply->sigma_residual_hs_k)) {
-      twin["sigma_hs"] = reply->sigma_residual_hs_k;
-    } else {
-      twin["sigma_hs"] = nullptr;
-    }
+    SetFiniteOrNull(twin, "sigma_oil", reply->has_sigma_oil, reply->sigma_residual_oil_k);
+    SetFiniteOrNull(twin, "sigma_hs", reply->has_sigma_hs, reply->sigma_residual_hs_k);
     doc["reply_age_ms"] = reply_age_ms;
   } else {
     doc["twin"] = nullptr;

@@ -38,9 +38,14 @@ async function page(data = response()) {
         charts.push(this);
       }
       update() {}
+      isDatasetVisible(i) { return this.hidden?.[i] !== true; }
+      setDatasetVisibility(i, v) { (this.hidden ??= {})[i] = !v; }
     },
     fetch: async () => { state.requests++; return { ok: true, json: async () => state.data }; },
-    setInterval(fn, ms) { assert.equal(ms, 750); },
+    // A página reagenda cada busca ao fim da anterior (setTimeout em cadeia),
+    // e não com setInterval: o stub registra o período e não roda o callback,
+    // então o laço fica suspenso e cada teste chama poll() quando quer.
+    setTimeout(fn, ms) { assert.equal(ms, 750); },
   };
   vm.createContext(context);
   vm.runInContext(script, context);
@@ -251,6 +256,57 @@ test('reinício da planta limpa também a banda e o CUSUM', async () => {
 test('o período de polling e a marca de desatualizado são independentes', () => {
   // Na linha de constantes, não no comentário que a explica.
   assert.match(source, /PERIOD=750,STALE=6000,/);
+});
+
+test('um clique na legenda liga e desliga a banda inteira, não meia', async () => {
+  const p = await page();
+  const c = p.charts[1];
+  const click = c.config.options.plugins.legend.onClick;
+  // "±1,96 σ óleo" é o dataset 2; o 3 é o limite de baixo, sem rótulo.
+  click(null, { datasetIndex: RES.bandOilHi }, { chart: c });
+  assert.equal(c.isDatasetVisible(RES.bandOilHi), false);
+  assert.equal(c.isDatasetVisible(RES.bandOilLo), false);
+  assert.equal(c.isDatasetVisible(RES.bandHsHi), true);
+  click(null, { datasetIndex: RES.bandOilHi }, { chart: c });
+  assert.equal(c.isDatasetVisible(RES.bandOilHi), true);
+  assert.equal(c.isDatasetVisible(RES.bandOilLo), true);
+  // Um dataset com rótulo logo depois não é par de ninguém: o CUSUM − fica.
+  click(null, { datasetIndex: RES.cusumPos }, { chart: c });
+  assert.equal(c.isDatasetVisible(RES.cusumPos), false);
+  assert.equal(c.isDatasetVisible(RES.cusumNeg), true);
+  // E o limite de baixo, sem rótulo, também não aparece no tooltip.
+  const tip = c.config.options.plugins.tooltip.filter;
+  assert.equal(tip({ dataset: c.data.datasets[RES.bandOilLo] }), false);
+  assert.equal(tip({ dataset: c.data.datasets[RES.bandOilHi] }), true);
+});
+
+test('dreno do backlog não mostra o estado da amostra atrasada como atual', async () => {
+  const data = response(60, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
+  data.link.backlog = 7;
+  const p = await page(data);
+  assert.equal(p.elements.alarm.className, 'card');
+  assert.match(p.elements.state.textContent, /Último estado/);
+  assert.match(p.elements.why.textContent, /7 amostras atrás/);
+  // Uma amostra de atraso é a cadência normal do envio, e não tira a cor.
+  p.state.data = response(120, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
+  p.state.data.link.backlog = 1;
+  await p.poll();
+  assert.equal(p.elements.alarm.className, 'card a-crit');
+});
+
+test('o card distingue ESP32 inacessível de resposta inutilizável do twin', async () => {
+  const p = await page(response(60, 0, { alarm: 'warning', hypothesis: 'cooling_loss' }));
+  p.context.fetch = async () => { throw new Error('offline'); };
+  await p.poll();
+  assert.match(p.elements.why.textContent, /Sem conexão com o ESP32/);
+  p.context.fetch = async () => ({ ok: true, json: async () => p.state.data });
+  const unusable = response(60);
+  unusable.twin = null;
+  unusable.reply_age_ms = null;
+  p.state.data = unusable;
+  await p.poll();
+  assert.match(p.elements.why.textContent, /sem resposta utilizável do twin/);
+  assert.doesNotMatch(p.elements.why.textContent, /Sem conexão/);
 });
 
 test('a legenda esconde o limite de baixo da banda, que repetiria o rótulo', async () => {

@@ -201,16 +201,20 @@ void test_data_fits_its_buffer_at_the_extremes() {
   // tem de bastar sem truncar.
   char buf[kDashboardDataMaxLen];
   // Pior caso com o overlay: todo double na largura máxima que ArduinoJson
-  // escreve (9 dígitos significativos e expoente de três casas), os quatro
-  // contadores saturados, a idade saturada, e o alarme e a hipótese mais
-  // longos do enum do contrato. Medido em 494 bytes contra o teto de 544.
-  const double w = -1.23456789e-308;
+  // escreve (mantissa de um dígito com nove decimais e expoente de três
+  // casas, 17 caracteres com o sinal), os quatro contadores saturados, a idade
+  // saturada, e o alarme e a hipótese mais longos do enum do contrato. Medido
+  // em 505 bytes contra o teto de 544; a asserção é o teto, e não o número
+  // medido, para que uma mudança inofensiva de serialização não quebre o teste
+  // (achado do Polol8 — a versão anterior usava uma mantissa de 9 dígitos e
+  // chamava 494 bytes de pior caso).
+  const double w = -1.234567891e-308;
   TwinReply r = {w, w, w, w, w, w, w, "critical", "cooling_loss", -w, -w, true, true, true};
   TwinClientStats link = kLink;
   link.sent_ok = link.backlog = link.rtt_p50_ms = link.rtt_count = 4294967295U;
   const size_t n = dashboard_format_data(&r, w, link, buf, sizeof(buf), 4294967295U);
   TEST_ASSERT_GREATER_THAN(0, n);
-  TEST_ASSERT_EQUAL(494, n);
+  TEST_ASSERT_LESS_THAN(kDashboardDataMaxLen, n);
   Parse(buf, n);
 }
 
