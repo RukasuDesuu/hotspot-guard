@@ -33,8 +33,11 @@
 // multiplica a carga (a planta de fato puxa 1.3 e reporta 1.3). A injeção vive
 // aqui, e não numa segunda EDO em Python, pelo mesmo motivo que o resto do
 // arquivo: a bateria de diagnóstico da tarefa 4.4 tem de ver a planta que o
-// ESP32 roda. O endpoint POST /fault/inject da tarefa 4.5 é outro caminho para
-// o mesmo efeito, no firmware embarcado.
+// ESP32 roda. A degradação vem de `../src/fault_inject.h`, o mesmo header do
+// endpoint POST /fault/inject da tarefa 4.5: lá a whitelist de tipos fixa os
+// números da spec §9, aqui a CLI os recebe soltos, e a aritmética é a mesma.
+// O bias de sensor da F-004 não tem forma na CLI porque não é da planta — é
+// argumento de PlantRun.measure no backend.
 //
 // Saída: uma linha CSV por amostra, `t_s,k_load,theta_oil_k,theta_hs_k`, em SI.
 // Temperaturas em kelvin: a conversão para °C é do consumidor, como no resto
@@ -46,6 +49,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "fault_inject.h"
 #include "plant.h"
 #include "sensors.h"
 #include "trial_signal.h"
@@ -58,31 +62,23 @@ trial_signal::Profile g_profile;
 
 // Falha injetada, se houver. Fora de --fault, `since_s` é infinito e tanto a
 // carga quanto os parâmetros ficam nominais em todo instante.
-struct Fault {
-  double since_s = HUGE_VAL;
-  double mul_tau_o = 1.0;
-  double mul_dtheta_or = 1.0;
-  double mul_dtheta_hr = 1.0;
-  double drift_dtheta_or_k_per_day = 0.0;
-  double k_scale = 1.0;
-};
-Fault g_fault;
+//
+// A degradação em si vem de fault_inject.h, o mesmo header que o endpoint
+// POST /fault/inject do firmware usa: aqui a CLI escolhe números arbitrários e
+// lá a whitelist de tipos os escolhe, mas a aritmética que chega na EDO é uma
+// só. Uma segunda cópia dela faria a bateria medir uma planta que o ESP32 não
+// roda.
+fault_inject::Effect g_fault = fault_inject::kNoFault;
 
 double LoadAt(double t_sim_s) {
   const double k = g_profile.KAt(t_sim_s);
   // A escala entra na integração e na amostra publicada, como no main.cpp: o
   // I_load da amostra tem de ser o K que a planta de fato viu.
-  return t_sim_s >= g_fault.since_s ? k * g_fault.k_scale : k;
+  return k * fault_inject::load_scale(g_fault, t_sim_s);
 }
 
 PlantParams ParamsAt(const PlantParams& nominal, double t_sim_s) {
-  if (t_sim_s < g_fault.since_s) return nominal;
-  PlantParams degraded = nominal;
-  degraded.tau_o_s *= g_fault.mul_tau_o;
-  degraded.dtheta_hr_k *= g_fault.mul_dtheta_hr;
-  degraded.dtheta_or_k = nominal.dtheta_or_k * g_fault.mul_dtheta_or +
-                         g_fault.drift_dtheta_or_k_per_day * (t_sim_s - g_fault.since_s) / 86400.0;
-  return degraded;
+  return fault_inject::params_at(nominal, g_fault, t_sim_s);
 }
 
 void PrintSample(sensors::SensorArray* readings, double theta_amb_k) {

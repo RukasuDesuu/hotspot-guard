@@ -200,6 +200,18 @@ void test_status_json_fits_the_worst_case_and_refuses_a_short_buffer() {
   TEST_ASSERT_EQUAL(0, trial_control::format_status(ctl.status(), session, small, sizeof(small)));
 }
 
+void test_is_busy_marks_every_state_that_owns_the_profile() {
+  // Predicado que a injeção de falha da 4.5 consulta: enquanto ele for
+  // verdadeiro, degradar a planta corromperia a janela de identificação.
+  TEST_ASSERT_FALSE(trial_control::is_busy(State::kIdle));
+  TEST_ASSERT_TRUE(trial_control::is_busy(State::kPending));
+  TEST_ASSERT_TRUE(trial_control::is_busy(State::kRunning));
+  TEST_ASSERT_TRUE(trial_control::is_busy(State::kCancelPending));
+  TEST_ASSERT_FALSE(trial_control::is_busy(State::kDone));
+  TEST_ASSERT_FALSE(trial_control::is_busy(State::kCancelled));
+  TEST_ASSERT_FALSE(trial_control::is_busy(State::kRejected));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_starts_only_at_the_next_apply);
@@ -214,5 +226,6 @@ int main(int, char**) {
   RUN_TEST(test_parse_cancel_accepts_only_the_contract);
   RUN_TEST(test_status_json_uses_backend_names_and_nulls);
   RUN_TEST(test_status_json_fits_the_worst_case_and_refuses_a_short_buffer);
+  RUN_TEST(test_is_busy_marks_every_state_that_owns_the_profile);
   return UNITY_END();
 }

@@ -233,6 +233,63 @@ Medições, protocolos e limitações em [`docs/validation/diagnosis-4-4.md`](va
 
 **Gate 4 → 5:** Injetar F-001 (ventilador queimado) manualmente e observar: alarme `warning` < 30 min sim, `critical` < 45 min sim, hipótese classificada corretamente.
 
+### Decisões da 4.5
+
+- **A whitelist é o enum, não uma validação de faixa.** `POST /fault/inject` aceita
+  `{"type": "F-001".."F-005"|"none"}` e nada mais: os multiplicadores saem de uma tabela que é a
+  transcrição da spec §9, e nenhum caminho leva número da rede até a EDO. Um corpo com
+  `mul_tau_o` é recusado inteiro, mesmo trazendo um tipo válido ao lado. Uma planta degradada por
+  números arbitrários produziria um resíduo que nenhum cenário descreve, e as medições de
+  `docs/validation/` deixariam de servir de comparação.
+- **Uma falha por vez.** Trocar de tipo com uma falha pendente ou ativa é 409; para trocar,
+  limpe com `"none"`, que é sempre aceito e devolve a planta ao nominal na fronteira seguinte.
+  A suíte da spec §9 injeta uma falha por run, e somar duas não é cenário de ninguém. Repetir o
+  mesmo tipo é idempotente e **não** desloca `since_s`: é desse instante que sai o atraso de
+  detecção do Gate 4 → 5, e um cliente que perdeu a resposta e reenvia não pode reiniciar a
+  contagem.
+- **A injeção entra na fronteira de 60 s, pelo caminho do ensaio da 3.5.** A task HTTP só
+  enfileira; quem troca os parâmetros é o loop da planta, depois de integrar e antes de montar a
+  amostra. Assim nenhum intervalo reportado mistura duas plantas, e a rede nunca entra no RK4. O
+  metadado `I_load_before`, que descreve o intervalo recém-integrado, é escalado pela falha que
+  valia *nele*, não pela que acabou de entrar.
+- **A F-004 vai ao sensor, não à EDO.** O bias de +2 K é aplicado em
+  `sensors::SensorArray::setBias`, com a planta nominal. É essa diferença — resíduo num canal só,
+  sem assinatura térmica — que o ramo `sensor_bias` da árvore da 4.4 procura; injetá-lo na EDO
+  faria a F-004 virar uma falha térmica de verdade e o teste de classificação medir outra coisa.
+- **As duas condições da #27 ficam em código, não no README: rede local e token.** Fora de
+  `127/8`, `10/8`, `172.16/12`, `192.168/16` e `169.254/16` (a última é o gateway do Wokwi) a
+  resposta é 403; sem o cabeçalho `X-Fault-Token`, ou com valor errado, 401. A comparação do token
+  é em tempo constante no comprimento do esperado. As duas decisões são funções puras em
+  `fault_inject` (`is_local_ipv4`, `token_matches`), e não predicados dentro do handler, porque o
+  handler depende de WebServer e FreeRTOS e não roda no `pio test -e native`: é a única forma de a
+  autenticação ter cobertura automatizada. A restrição de rede é a segunda linha; a primeira segue
+  sendo a regra da spec §5 de não expor a porta.
+- **O default do token é vazio, e vazio desliga as rotas (404).** Um default público versionado
+  deixaria todo build padrão servindo injeção de falha com credencial conhecida, que é o oposto do
+  "autenticado" da #27. Quem precisa injetar compila com `-DTWIN_FAULT_TOKEN="..."`; o repositório
+  não carrega credencial nenhuma.
+- **Injeção e ensaio de identificação são mutuamente exclusivos, sob a mesma trava.** Identificar
+  uma planta degradada atribuiria à placa o que é da falha, e a qualificação de ±10 % da 3.6
+  aceitaria esses parâmetros; injetar no meio de uma janela de ensaio corromperia o ajuste, e com
+  uma F-005 ativa a carga do ensaio inteiro — degrau e PRBS — sairia multiplicada por 1,3. Então
+  `/fault/inject` (menos `"none"`) responde 409
+  durante ensaio pendente ou ativo, e `/trial/start` responde 409 com falha pendente, ativa ou
+  sendo removida. O ensaio ativado no boot por `-DTWIN_IDENTIFICATION_TRIAL=1` não passa pelo
+  controlador do ensaio, então o loop publica o estágio do próprio `Profile` para a task HTTP ver
+  também esse caso. Os dois `apply()` ficam na mesma seção crítica: em travas separadas, um pedido
+  de falha que chegasse entre elas entrava no tick em que o ensaio encerra, e a última amostra da
+  janela saía degradada.
+- **`I_load_before` é escalado pelo efeito que valia no intervalo, não pelo que acabou de entrar.**
+  A amostra da fronteira descreve um intervalo integrado na planta anterior, e entrar ou sair de
+  uma F-005 é uma descontinuidade de carga como as do ensaio — mas o perfil diário não tem
+  transição para reportar, então nessas duas fronteiras o firmware informa o limite à esquerda
+  mesmo assim. Sem isso o backend integra o intervalo anterior rampando até a carga nova
+  (`_intervals`), e a remoção reportava carga nominal para um intervalo integrado em 1,3×.
+- **A degradação é uma só, compartilhada com o harness de host.** `fault_inject.h` tem a
+  aritmética inline, e `tools/plant_trajectory.cpp --fault` passou a usá-la em vez da cópia que
+  tinha. As trajetórias dos cenários medidos nas 4.3 e 4.4 seguem byte a byte idênticas à versão
+  anterior, o que é a verificação de que a troca não mexeu em nenhuma medição já registrada.
+
 ### Decisões da 4.3 (medidas, não escolhidas)
 
 Medições, protocolos e limitações em [`docs/validation/alarm-4-3.md`](validation/alarm-4-3.md).
