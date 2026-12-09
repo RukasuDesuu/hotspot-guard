@@ -232,10 +232,12 @@ placa em minutos; o código usa o SI, e é o valor em segundos que aparece nos r
 Cada canal de temperatura recebe ruído gaussiano de desvio padrão 0,300 K, gerado por PCG32 com
 transformação de Box-Muller e semente explícita, de modo que qualquer ensaio é reproduzível. A
 injeção de falha altera parâmetros da planta — e somente da planta —, e o gêmeo nunca sabe que
-parâmetro mudou: é essa assimetria que torna a detecção um teste honesto. Hoje a injeção existe
-apenas como ajuste interno dos módulos de planta e de sensores; [ ] o endpoint HTTP local do próprio
-microcontrolador, não exposto à rede externa, é tarefa pendente da Fase 4 (4.5) e precisa estar
-implementado antes dos ensaios da Fase 5.
+parâmetro mudou: é essa assimetria que torna a detecção um teste honesto. Ela é comandada por um
+endpoint HTTP do próprio microcontrolador, autenticado por cabeçalho e desligado quando nenhum token
+é configurado. O corpo não carrega número: nomeia um dos cenários tabelados da especificação, e os
+multiplicadores vêm dessa tabela, de modo que nenhum valor vindo da rede chega à equação
+diferencial. Uma planta degradada por números arbitrários produziria um resíduo que nenhum cenário
+descreve e contra o qual nenhuma medição de referência serve de comparação.
 
 <!-- fonte: docs/spec-twin-transformador.md §5; firmware/src/sensors.cpp -->
 
@@ -410,7 +412,7 @@ Nomes só na versão final aprovada. Preencher conforme o que cada um de fato ex
 | Autor | Papéis CRediT | O que fez no projeto |
 |---|---|---|
 | Autor 1 | Software; Investigação; Validação | Cliente de comunicação embarcado com tempo limite e repetição; buffer circular offline e drenagem do backlog; bancada de ensaio do enlace, com medição de deriva, tempo de ida e volta e registro das amostras |
-| Autor 2 | Conceituação; Metodologia; Software; Validação; Administração do projeto; Escrita – rascunho original | Concepção do sistema e organização do repositório e da integração contínua; planta térmica embarcada com integração de Runge-Kutta de passo fixo; camada de sensores com ruído e viés; perfil diário de carga; modelo do gêmeo no serviço; estimador de vida consumida; máquina de estados de alarme com histerese e calibração do limiar do CUSUM; árvore de decisão da hipótese de falha e calibração dos seus limiares |
+| Autor 2 | Conceituação; Metodologia; Software; Validação; Administração do projeto; Escrita – rascunho original | Concepção do sistema e organização do repositório e da integração contínua; planta térmica embarcada com integração de Runge-Kutta de passo fixo; camada de sensores com ruído e viés; perfil diário de carga; modelo do gêmeo no serviço; estimador de vida consumida; máquina de estados de alarme com histerese e calibração do limiar do CUSUM; árvore de decisão da hipótese de falha e calibração dos seus limiares; injeção de falhas autenticada no firmware |
 | Autor 3 | Software; Análise formal; Validação; Curadoria de dados; Visualização | Contrato e instrumentação da interface de amostragem; persistência do estado por sessão; cálculo do resíduo; identificação paramétrica completa, da projeção do ensaio aos intervalos simultâneos e à qualificação; propagação de incerteza por Monte Carlo; detector CUSUM; painel embarcado |
 | Orientador | Supervisão; Administração do projeto; Escrita – revisão e edição | Orientação técnica, revisão crítica e aprovação da versão final |
 
