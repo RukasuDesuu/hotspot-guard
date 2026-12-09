@@ -104,13 +104,15 @@ function show(cls,label,hypothesis,note){
  card.className=cls?'card '+cls:'card';state.textContent=label;
  hyp.textContent=hypothesis?'Hipótese: '+hypothesis:'';why.textContent=note||'';
 }
-// Por que o estado mostrado pode não ser o de agora. Os três casos mandam o
-// operador para componentes diferentes, e um texto só para os três mandava
-// para o errado (achado do Polol8): `link` é o navegador sem o ESP32, `reply`
-// é o ESP32 respondendo sem resposta utilizável do twin, `stale` é a resposta
+// Por que o estado mostrado pode não ser o de agora. Os casos mandam o
+// operador para componentes diferentes, e um texto só para todos mandava
+// para o errado (achado do Polol8): `link` é o navegador sem o ESP32, `esp` é
+// o ESP32 respondendo com erro HTTP ou corpo inválido, `reply` é o ESP32
+// respondendo sem resposta utilizável do twin, `stale` é a resposta
 // que envelheceu, e `backlog` é o dreno — a resposta chega nova, mas pontua
 // uma amostra de BACKLOG_STALE minutos simulados atrás.
 function reasonText(why,age,backlog){
+ if(why==='esp')return 'O ESP32 respondeu com erro ou corpo inválido; a cor do alarme não vale para agora.';
  if(why==='link')return 'Sem conexão com o ESP32; a cor do alarme não vale para agora.';
  if(why==='reply')return 'O ESP32 respondeu, mas sem resposta utilizável do twin; o estado abaixo é o último que chegou.';
  if(why==='backlog')return `O envio está ${backlog} amostras atrás: o estado é dessa amostra, não do instante atual.`;
@@ -141,10 +143,14 @@ function renderAlarm(w,age,backlog,why){
 }
 function push(c,ys,x){c.data.datasets.forEach((d,i)=>{d.data.push({x,y:ys[i]});if(d.data.length>MAX)d.data.shift()});c.update()}
 async function poll(){
+ let answered=false;
  // Um fetch por vez: com o ESP32 lento, requisições empilhadas só atrasariam todas.
  if(busy)return;busy=true;
  try{
   const r=await fetch('/data',{cache:'no-store'});
+  // Daqui em diante o ESP32 respondeu: um erro é dele ou do gateway, não do
+  // link, e o card precisa dizer isso para não mandar checar a rede (#102).
+  answered=true;
   if(!r.ok)throw new Error('HTTP '+r.status);
   const d=await r.json(),w=d.twin,l=d.link;
   const rtt=l.rtt_count?`${l.rtt_p50_ms} ms`:'—';
@@ -169,7 +175,10 @@ async function poll(){
   const bo=w.sigma_oil==null?null:Z*w.sigma_oil,bh=w.sigma_hs==null?null:Z*w.sigma_hs;
   push(res,[w.res_oil,w.res_hs,bo,bo==null?null:-bo,bh,bh==null?null:-bh,
    w.cusum_pos,w.cusum_neg],x);
- }catch(e){status.textContent='Sem conexão com o ESP32 ('+e.message+')';renderAlarm(null,null,0,'link')}
+ }catch(e){
+  status.textContent=(answered?'Resposta inválida do ESP32 (':'Sem conexão com o ESP32 (')+e.message+')';
+  renderAlarm(null,null,0,answered?'esp':'link');
+ }
  finally{busy=false}
 }
 // setTimeout depois de cada resposta, e não setInterval: com intervalo fixo um
