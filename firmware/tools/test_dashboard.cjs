@@ -16,7 +16,7 @@ const response = (t = 60, age = 0, over = {}) => ({ twin: sample(t, over), reply
 async function page(data = response()) {
   const charts = [], elements = {};
   let themeChanged;
-  const state = { data, requests: 0, colors: { '--muted': '#666', '--line': '#ddd' } };
+  const state = { data, requests: 0, timers: [], colors: { '--muted': '#666', '--line': '#ddd' } };
   const context = {
     document: { documentElement: {}, getElementById(id) { return elements[id] ??= {}; } },
     getComputedStyle: () => ({ getPropertyValue: key => state.colors[key] }),
@@ -45,7 +45,7 @@ async function page(data = response()) {
     // A página reagenda cada busca ao fim da anterior (setTimeout em cadeia),
     // e não com setInterval: o stub registra o período e não roda o callback,
     // então o laço fica suspenso e cada teste chama poll() quando quer.
-    setTimeout(fn, ms) { assert.equal(ms, 750); },
+    setTimeout(fn, ms) { assert.equal(ms, 750); state.timers.push(fn); },
   };
   vm.createContext(context);
   vm.runInContext(script, context);
@@ -307,6 +307,17 @@ test('o card distingue ESP32 inacessível de resposta inutilizável do twin', as
   await p.poll();
   assert.match(p.elements.why.textContent, /sem resposta utilizável do twin/);
   assert.doesNotMatch(p.elements.why.textContent, /Sem conexão/);
+});
+
+test('uma exceção no tratamento de erro do poll não encerra o laço', async () => {
+  const p = await page();
+  assert.equal(p.state.timers.length, 1);
+  p.context.fetch = async () => { throw new Error('offline'); };
+  vm.runInContext('renderAlarm=()=>{throw new Error("boom")}', p.context);
+  p.state.timers[0]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.state.timers.length, 2, 'o laço reagendou a próxima busca');
+  assert.match(p.elements.status.textContent, /boom/);
 });
 
 test('a legenda esconde o limite de baixo da banda, que repetiria o rótulo', async () => {

@@ -176,7 +176,12 @@ async function poll(){
 // fetch mais longo que o resto do período cai no guarda `busy` e perde um tick
 // inteiro, e o pior caso do card viraria 2×PERIOD (achado do Polol8). Em
 // cadeia, o pior caso é PERIOD mais um round-trip.
-(async function loop(){for(;;){await poll();await new Promise(r=>setTimeout(r,PERIOD))}})();
+// O try fica no laço e não só no poll(): uma exceção no próprio tratamento de
+// erro rejeitaria o poll e encerraria a cadeia, congelando o card no último
+// estado sem nenhum aviso de que envelheceu (#104).
+(async function loop(){for(;;){
+ try{await poll()}catch(e){status.textContent='Erro no painel ('+e.message+')'}
+ await new Promise(r=>setTimeout(r,PERIOD))}})();
 </script>
 </body>
 </html>
