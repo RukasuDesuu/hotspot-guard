@@ -287,11 +287,14 @@ test('dreno do backlog não mostra o estado da amostra atrasada como atual', asy
   assert.equal(p.elements.alarm.className, 'card');
   assert.match(p.elements.state.textContent, /Último estado/);
   assert.match(p.elements.why.textContent, /7 amostras atrás/);
-  // Uma amostra de atraso é a cadência normal do envio, e não tira a cor.
-  p.state.data = response(120, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
-  p.state.data.link.backlog = 1;
-  await p.poll();
-  assert.equal(p.elements.alarm.className, 'card a-crit');
+  // Até duas amostras de atraso (a em voo mais um retry) não tiram a cor;
+  // a terceira já passa de duas cadências.
+  for (const [backlog, cls] of [[1, 'card a-crit'], [2, 'card a-crit'], [3, 'card']]) {
+    p.state.data = response(120 + backlog, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
+    p.state.data.link.backlog = backlog;
+    await p.poll();
+    assert.equal(p.elements.alarm.className, cls, `backlog ${backlog}`);
+  }
 });
 
 test('o card distingue ESP32 inacessível de resposta inutilizável do twin', async () => {
