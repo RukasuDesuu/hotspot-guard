@@ -156,6 +156,20 @@ void test_decode_reads_detection_ineligible() {
   TEST_ASSERT_EQUAL_DOUBLE(2.1, r.cusum_pos);
 }
 
+// Campos que o decoder não lê não podem custar a resposta: o backend pode
+// acrescentar um campo compatível sem que o firmware perca as curvas (#105).
+void test_decode_ignores_unknown_fields() {
+  char body[sizeof(kReply) + 128];
+  strcpy(body,
+         "{\"model_version\":\"0.9.0-extra-field-with-a-long-string-value\","
+         "\"extra_a\":1,\"extra_b\":[1,2,3],\"extra_c\":{\"x\":1},");
+  strcat(body, kReply + 1);
+  TwinReply r;
+  TEST_ASSERT_TRUE(twin_wire_decode(body, strlen(body), r));
+  TEST_ASSERT_EQUAL_DOUBLE(67.9, r.theta_oil_pred_c);
+  TEST_ASSERT_TRUE(r.detection_eligible);
+}
+
 // O corpo mais longo que o backend pode emitir (floats de 17 dígitos
 // significativos com expoente, `critical` e `cooling_loss`) tem de caber no
 // buffer de leitura do twin_client e no pool do ArduinoJson: medido em
@@ -266,6 +280,7 @@ int main() {
   RUN_TEST(test_decode_rejects_sigma_outside_the_contract_range);
   RUN_TEST(test_decode_reads_detection_ineligible);
   RUN_TEST(test_decode_worst_case_response_fits_the_document_pool);
+  RUN_TEST(test_decode_ignores_unknown_fields);
   RUN_TEST(test_decode_fault_hypothesis_string);
   RUN_TEST(test_decode_rejects_missing_field_and_garbage);
   RUN_TEST(test_backoff_doubles_from_base);
