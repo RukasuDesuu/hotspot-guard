@@ -1,6 +1,7 @@
 #include <Arduino.h>
 
 #include "dashboard.h"
+#include "fault_inject.h"
 #include "load_profile.h"
 #include "plant.h"
 #include "sensors.h"
@@ -38,7 +39,23 @@ constexpr double kZeroCelsiusK = 273.15;
 // função para a integração e para a amostra enviada ao twin: o I_load no fio
 // tem de ser o K que a planta de fato viu.
 trial_signal::Profile g_profile;
-double LoadAt(double t_sim_s) { return static_cast<double>(g_profile.KAt(t_sim_s)); }
+
+// Falha injetada em vigor (tarefa 4.5). Cópia local do efeito publicado pela
+// task HTTP no tick, lida sem trava pelos 60 passos de RK4 e pela amostra: é
+// um struct de valores, e trocá-lo só no tick é o que garante que o intervalo
+// integrado e a amostra que o descreve veem a mesma planta.
+fault_inject::Effect g_fault_effect = fault_inject::kNoFault;
+
+// Efeito que valia no tick anterior, isto é durante o intervalo que a próxima
+// amostra descreve. É o que `I_load_before` tem de usar: a amostra da fronteira
+// em que a falha entra ou sai fala de um intervalo que a outra planta integrou.
+fault_inject::Effect g_fault_prev_effect = fault_inject::kNoFault;
+
+// K visto pela planta: perfil diário × escala da falha (F-005 puxa 1.3).
+double LoadAt(double t_sim_s) {
+  return static_cast<double>(g_profile.KAt(t_sim_s)) *
+         fault_inject::load_scale(g_fault_effect, t_sim_s);
+}
 
 double ToCelsius(double kelvin) { return kelvin - kZeroCelsiusK; }
 
@@ -62,7 +79,24 @@ sensors::SensorArray g_sensors;
 void SubmitSample() {
   const PlantState& st = plant_state();
   double before = 0.0;
-  const bool has_before = g_profile.interval_end_load(st.t_sim_s, before);
+  bool has_before = g_profile.interval_end_load(st.t_sim_s, before);
+  // `before` descreve o intervalo que acabou de ser integrado, cujo último
+  // passo foi em t − kPlantDtS: a escala é a do efeito que valia *nele*, e não
+  // a do que acabou de entrar. Ler `g_fault_effect` aqui dava 1.0 na remoção
+  // de uma F-005 — o intervalo tinha sido integrado em 1.3× e a amostra
+  // informava carga nominal.
+  const double prev_scale = fault_inject::load_scale(g_fault_prev_effect, st.t_sim_s - kPlantDtS);
+  const double curr_scale = fault_inject::load_scale(g_fault_effect, st.t_sim_s);
+  if (has_before) {
+    before *= prev_scale;
+  } else if (prev_scale != curr_scale && st.t_sim_s > 0.0) {
+    // Entrar e sair de uma F-005 é uma descontinuidade de carga como as do
+    // ensaio, e o perfil diário sozinho não tem nenhuma para reportar. Sem o
+    // limite à esquerda o twin integra o intervalo anterior rampando até a
+    // carga nova (`_intervals` no backend) quando ele foi integrado na antiga.
+    before = static_cast<double>(g_profile.KAt(st.t_sim_s)) * prev_scale;
+    has_before = true;
+  }
   const TwinSample sample = {
       st.t_sim_s,
       LoadAt(st.t_sim_s),
@@ -131,14 +165,45 @@ void loop() {
   // entrada é reamostrada a cada passo, de modo que a compressão de tempo não
   // reduz a resolução com que a planta enxerga o perfil de carga.
   for (uint8_t i = 0; i < kPlantTimeCompression; ++i) {
-    const PlantInput u = {LoadAt(plant_state().t_sim_s), kAmbientK};
-    plant_step(kPlantNominal, u, kPlantDtS);
+    const double t_sim_s = plant_state().t_sim_s;
+    const PlantInput u = {LoadAt(t_sim_s), kAmbientK};
+    // Os parâmetros são avaliados por passo, e não por tick, porque a deriva
+    // lenta da F-003 é função do tempo simulado: com 60 s de granularidade o
+    // valor integrado atrasaria meio passo de amostra em relação ao que o
+    // harness de host produz, e as duas plantas deixariam de bater.
+    plant_step(fault_inject::params_at(kPlantNominal, g_fault_effect, t_sim_s), u, kPlantDtS);
   }
 
-  // Comando de ensaio pedido pelo backend (POST /twin/identify) entra aqui, na
-  // fronteira de 60 s e antes da amostra: o intervalo que acabou de ser
-  // integrado nunca muda de carga, e a amostra de t já sai com o perfil novo.
-  dashboard_trial_tick(plant_state().t_sim_s, g_profile);
+  // Comandos pedidos pela rede — o ensaio de identificação do backend
+  // (POST /twin/identify) e a injeção de falha (POST /fault/inject) — entram
+  // aqui, na fronteira de 60 s e antes da amostra: o intervalo que acabou de
+  // ser integrado nunca muda de carga nem de planta, e a amostra de t já sai
+  // com o perfil e a planta novos. Os dois na mesma chamada porque decidir um
+  // sem o outro deixava uma falha entrar no tick em que o ensaio encerra.
+  {
+    bool activated = false;
+    fault_inject::Status st{};
+    const double t_sim_s = plant_state().t_sim_s;
+    g_fault_prev_effect = g_fault_effect;
+    g_fault_effect = dashboard_control_tick(t_sim_s, g_profile, activated, st);
+    if (activated) {
+      // O bias da F-004 não é da EDO: mente no sensor, e é o que separa o ramo
+      // `sensor_bias` da árvore de diagnóstico de uma falha térmica real.
+      const float bias = fault_inject::hotspot_bias_k(g_fault_effect, t_sim_s);
+      if (!g_sensors.setBias(sensors::kHotspot, bias)) {
+        Serial.printf("fault: bias %.3f K recusado pelo sensor\n", static_cast<double>(bias));
+      }
+      // Log de ativação (DoD da 4.5): é por esta linha que a análise offline
+      // sabe em que tempo simulado a planta deixou de ser a nominal.
+      Serial.printf(
+          "fault: session=%s type=%s state=%s t_sim=%.0f s mul_tau_o=%.3f mul_dtheta_or=%.3f "
+          "mul_dtheta_hr=%.3f drift_dtheta_or=%.4f K/dia k_scale=%.3f bias_hs=%.3f K\n",
+          kTwinSessionId, fault_inject::type_id(st.type), fault_inject::state_name(st.state),
+          t_sim_s, g_fault_effect.mul_tau_o, g_fault_effect.mul_dtheta_or,
+          g_fault_effect.mul_dtheta_hr, g_fault_effect.drift_dtheta_or_k_per_day,
+          g_fault_effect.k_scale, static_cast<double>(bias));
+    }
+  }
 
   // Uma amostra por tick de relógio (1 Hz). O submit não bloqueia: o POST roda
   // na task do twin_client, então a rede nunca atrasa o próximo passo.

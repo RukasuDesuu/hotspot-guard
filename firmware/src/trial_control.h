@@ -60,6 +60,11 @@ class Controller {
 
 const char* state_name(State state);
 
+// Verdadeiro enquanto o ensaio está pedido, rodando ou sendo cancelado. É o
+// que a injeção de falha consulta para não degradar a planta no meio de uma
+// janela de identificação (tarefa 4.5).
+bool is_busy(State state);
+
 // Corpo de POST /trial/start: {"trial_id": 1..2^32-1, "seed": 1..65535}.
 // Recusa JSON inválido, campo ausente, fora da faixa ou não inteiro.
 bool parse_start(const char* body, size_t len, uint32_t& trial_id, uint16_t& seed);

@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 
+#include "fault_inject.h"
 #include "trial_signal.h"
 #include "twin_client.h"
 #include "twin_wire.h"
@@ -46,10 +47,41 @@ size_t dashboard_format_data(const TwinReply* reply, double t_sim_s, const TwinC
 //   POST /trial/cancel   {"trial_id"}: 202 aceito, 409 não é o ensaio ativo
 // Corpo inválido devolve 400. Sem autenticação: como o painel, é rede local
 // (anti-escopo do plano §9 reserva autenticação para /fault/inject).
+//
+// E a injeção de falha da tarefa 4.5, esta sim autenticada:
+//   GET  /fault          estado atual (fault_inject::format_status)
+//   POST /fault/inject   {"type": "F-001".."F-005"|"none"}: 202 aceito,
+//                        409 outra falha ativa ou ensaio em andamento,
+//                        400 tipo fora da whitelist
+// As duas pedem as duas condições da #27: cliente na rede local (403 fora de
+// 127/8, 10/8, 172.16/12, 192.168/16 e 169.254/16) e o token do build no
+// cabeçalho `X-Fault-Token` (401 sem ele ou com valor errado). O token vem de
+// -DTWIN_FAULT_TOKEN e **o default é vazio**, que não registra as duas rotas:
+// elas respondem 404 até o build definir um token, de modo que nenhum firmware
+// padrão serve injeção de falha e o repositório não versiona credencial. A
+// restrição de rede não substitui a regra da spec §5 de não expor a porta à
+// internet; ela é a segunda linha, para o caso de a porta vazar.
+//
+// Injeção e ensaio de identificação são mutuamente exclusivos, sob a mesma
+// trava: identificar uma planta degradada atribuiria à placa o que é da falha,
+// e degradar a planta no meio de uma janela de ensaio corromperia o ajuste.
 void dashboard_begin();
 
-// Aplica no loop da planta o comando pendente da task HTTP. Chamar a cada
-// amostra, com t na grade de 60 s, depois de integrar e antes de SubmitSample.
-void dashboard_trial_tick(double t_sim_s, trial_signal::Profile& profile);
+// Aplica no loop da planta os comandos pendentes da task HTTP — o do ensaio e
+// o da injeção de falha. Chamar a cada amostra, com t na grade de 60 s, depois
+// de integrar e antes de SubmitSample.
+//
+// Os dois numa chamada, e não em duas, porque os dois `apply()` precisam da
+// mesma seção crítica: aplicados em travas separadas, um pedido de falha que
+// chegasse entre as duas entraria no tick em que o ensaio encerra, e a última
+// amostra da janela de identificação sairia já degradada.
+//
+// Devolve o efeito de falha que vale a partir de `t_sim_s` — o loop integra o
+// tick seguinte com ele e lê os sensores com o seu bias. `fault_activated` sai
+// true no único tick em que o efeito mudou, para o chamador emitir o log de
+// ativação (DoD da 4.5) fora da seção crítica.
+fault_inject::Effect dashboard_control_tick(double t_sim_s, trial_signal::Profile& profile,
+                                            bool& fault_activated,
+                                            fault_inject::Status& fault_status);
 
 #endif  // DASHBOARD_H_

@@ -286,6 +286,57 @@ Início e cancelamento pela API C++ devem ocorrer na grade de 60 s,
 antes de publicar a amostra dessa fronteira. Lacunas por perda de amostras
 continuam sujeitas à aproximação já documentada na #67.
 
+### Injetar falha na planta (tarefa 4.5)
+
+As rotas de injeção **não existem no build padrão**: o token é vazio por
+default, e sem token `GET /fault` e `POST /fault/inject` não são registradas
+(404). Para habilitá-las, compile com um token seu — o repositório não versiona
+nenhum:
+
+```bash
+PLATFORMIO_BUILD_FLAGS='-DTWIN_FAULT_TOKEN=\"bancada-1\"' pio run -e esp32dev
+```
+
+Com a simulação rodando, a planta aceita as falhas da spec §9 pelo próprio
+painel:
+
+```bash
+curl -X POST localhost:8180/fault/inject -H 'X-Fault-Token: bancada-1' \
+  -H 'Content-Type: application/json' -d '{"type": "F-001"}'
+curl localhost:8180/fault -H 'X-Fault-Token: bancada-1'        # estado atual
+curl -X POST localhost:8180/fault/inject -H 'X-Fault-Token: bancada-1' \
+  -H 'Content-Type: application/json' -d '{"type": "none"}'     # volta ao nominal
+```
+
+Os tipos aceitos são `F-001` (τ_o × 1,4), `F-002` (Δθ_or × 1,15), `F-003`
+(Δθ_or +0,02 K/dia), `F-004` (+2 K no sensor de hotspot), `F-005` (K × 1,3) e
+`none`. Nada fora dessa lista é aceito, e o corpo não leva multiplicadores: eles
+vêm da tabela da spec §9.
+
+As duas rotas exigem as duas condições da #27:
+
+- **Rede local.** Fora de `127/8`, `10/8`, `172.16/12`, `192.168/16` e
+  `169.254/16` a resposta é **403**. É a segunda linha de defesa, não a
+  primeira: a regra da spec §5 de não expor a porta à internet continua
+  valendo.
+- **Token** no cabeçalho `X-Fault-Token`, comparado em tempo constante; sem ele
+  ou errado, **401**.
+
+As demais respostas são 202 quando o pedido é aceito, **409** se já houver outra
+falha pendente/ativa (limpe com `none` antes de trocar) **ou um ensaio de
+identificação em andamento**, e 400 para tipo fora da lista. Injeção e ensaio são
+mutuamente exclusivos nos dois sentidos: `POST /trial/start` também responde 409
+enquanto houver falha pendente ou ativa, porque identificar uma planta degradada
+atribuiria à placa o que é da falha.
+
+Como o ensaio, o pedido entra na próxima fronteira de 60 s simulados, e repetir
+o mesmo tipo não desloca o instante da injeção. No 202 imediato o `state` é
+`pending` (ou `clear_pending`) e os campos de efeito descrevem o que está **em
+vigor na planta** naquele momento, não o que vai entrar — depois da fronteira,
+`GET /fault` mostra o efeito novo com `since_s` preenchido. A ativação sai no
+log serial como uma linha `fault:` com `session_id`, tipo, tempo simulado e
+efeito.
+
 ### Stack opcional (InfluxDB + Grafana)
 
 ```bash

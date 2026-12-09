@@ -120,6 +120,8 @@ const char* state_name(State state) {
   return "idle";
 }
 
+bool is_busy(State state) { return IsActive(state); }
+
 bool parse_start(const char* body, size_t len, uint32_t& trial_id, uint16_t& seed) {
   StaticJsonDocument<kRequestDocCapacity> doc;
   if (body == nullptr || deserializeJson(doc, body, len) != DeserializationError::Ok) return false;
