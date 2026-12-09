@@ -14,6 +14,7 @@ dependencies = [
     "pyarrow>=17",
     "pydantic>=2",
     # shortcut: LSODA leaks on SciPy >=1.17; lift after scipy/scipy#26375 ships.
+    "pyyaml>=6",
     "scipy>=1.13,<1.17",
     "uvicorn[standard]>=0.52.4",
 ]
@@ -30,6 +31,7 @@ dev = [
     "pytest>=9.1.1",
     "ruff>=0.16.5",
     "scipy-stubs>=1.13",
+    "types-pyyaml>=6.0.12.20261206",
 ]
 
 [tool.pytest.ini_options]

@@ -1,0 +1,9 @@
+# Spec §9: ventilador queimado — τ_o × 1.4. Timeline padrão (24 h, injeção às 6 h).
+id: F-001
+name: Ventilador queimado
+fault:
+  type: F-001
+  effect: {mul_tau_o: 1.4}
+criteria:
+  - {kind: detection_delay, alarm: warning, max_delay_s: 2700}  # < 45 min
+  - {kind: true_positive_rate, min_rate: 0.95}

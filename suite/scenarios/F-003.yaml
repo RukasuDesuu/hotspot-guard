@@ -1,0 +1,13 @@
+# Spec §9: envelhecimento lento do óleo — Δθ_or +0.02 K/dia.
+# O critério é "detecção em ≤ 30 dias", então a run passa das 24 h padrão:
+# injeção às 6 h e 30 dias de observação depois dela.
+id: F-003
+name: Envelhecimento do óleo (lento)
+fault:
+  type: F-003
+  effect: {drift_dtheta_or_k_per_day: 0.02}
+timeline:
+  duration_s: 2613600  # 6 h + 30 dias
+  inject_at_s: 21600
+criteria:
+  - {kind: detection_delay, alarm: warning, max_delay_s: 2592000}  # ≤ 30 dias

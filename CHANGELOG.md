@@ -11,6 +11,14 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **Suíte: cenários F-001…F-005 e N-001 em YAML com schema Pydantic (#29,
+  tarefa 5.1).** `suite/scenarios/<ID>.yaml` descreve falha, timeline e
+  critérios de sucesso da spec §9; `twin.scenario` valida com `extra="forbid"`
+  e falha no carregamento citando arquivo e campo. O efeito de cada falha é
+  conferido contra o espelho de `fault_inject::effect_of`, e um teste lê o
+  header do firmware para o espelho não divergir. Timeline padrão de 24 h com
+  injeção às 6 h; F-003 e N-001 rodam 30 dias porque seus critérios são
+  medidos em 30 dias. Não muda contrato de API.
 - **Firmware: injeção de falha `POST /fault/inject` (#27, tarefa 4.5).** O
   painel passa a servir `GET /fault` e `POST /fault/inject`, com as duas
   condições da #27 em código: cliente na rede local (403 fora de `127/8`,

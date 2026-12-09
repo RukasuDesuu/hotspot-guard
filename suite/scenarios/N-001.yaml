@@ -1,0 +1,10 @@
+# Spec §9: controle sem falha. "Falso alarme < 1 em 30 dias sim" pede 30 dias
+# de run, não as 24 h padrão.
+id: N-001
+name: Sem falha (controle)
+fault: null
+timeline:
+  duration_s: 2592000  # 30 dias
+  inject_at_s: null
+criteria:
+  - {kind: false_alarms, max_count: 0}  # "< 1 em 30 dias" numa run de 30 dias
