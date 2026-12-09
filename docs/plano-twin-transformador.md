@@ -321,6 +321,40 @@ Medições, protocolos e limitações em [`docs/validation/alarm-4-3.md`](valida
   exata — instante do cenário, ou de onde conta o relógio do gate — é item em aberto na #94, num
   PR de gate próprio, antes de medir o Gate 4 → 5.
 
+### Decisões da 4.6 (medidas, não escolhidas)
+
+Medições e protocolo em [`docs/validation/panel-4-6.md`](validation/panel-4-6.md).
+
+- **Polling de 750 ms, e `STALE` desacoplado dele.** Medida, em Chromium pelo Playwright contra a
+  página servida, a latência entre a resposta que muda o estado de detecção e a mudança da classe
+  do card: mediana de 336 ms e **máximo de 750 ms** em 60 transições de fase aleatória, com o
+  histórico dos dois gráficos cheio nos 300 pontos. Com os 2 s da tarefa 2.7 o máximo é 1 838 ms —
+  abaixo do requisito de 2 s da DoD, mas com 162 ms de margem antes de somar o round-trip
+  planta → backend, que sozinho tem 200 ms de orçamento no Gate 1 → 2. O teto é um período
+  inteiro porque o card é atualizado no primeiro retorno novo, **antes** de qualquer
+  `chart.update()`: o render dos gráficos não entra no caminho crítico, e por isso o histórico
+  cheio não muda o máximo. `STALE` fica fixo em 6 s em vez de `3 × PERIOD`: o que marca a resposta
+  como velha é a idade do dado do twin, não a cadência com que a página pergunta.
+- **Ausência de medida é lacuna, não zero.** Um passo inelegível tem acumuladores zerados *no
+  contrato*, e um canal sem σ não tem banda. Os dois saem de `/data` como `null`, e a página
+  deixa buraco na curva em vez de desenhar zero: zero no eixo do CUSUM afirmaria ausência de
+  desvio onde não houve medida. O card, pelo mesmo motivo, mostra "detecção indisponível" em vez
+  da cor do último alarme — e quando a resposta passa de `STALE` ele perde a cor e passa a dizer
+  "último estado", porque um card congelado no crítico é indistinguível de um crítico vivo.
+- **Os dois σ são independentes na decodificação, e os três campos de detecção são opcionais.** O
+  contrato declara `sigma_residual_oil_k` e `sigma_residual_hs_k` como `float | null` separados,
+  então um canal sem banda não apaga a do outro. E uma resposta sem os três campos é decodificada
+  como passo inelegível e sem banda, em vez de recusada: recusá-la custaria também as curvas
+  térmicas, que não dependem da detecção.
+- **O teto do corpo de `/data` subiu de 384 B para 544 B, por medição.** Com todo double na
+  largura máxima que o ArduinoJson escreve, os contadores e a idade saturados e os nomes mais
+  longos do enum (`critical`, `cooling_loss`), o pior caso é **494 B** — os sete campos novos do
+  overlay estouram o teto da 2.7. Na outra ponta o pior caso de `/twin/step` é 447 B, dentro dos
+  511 B utilizáveis de `kReplyMaxLen` e do pool do documento, que não precisou crescer.
+- **O Gate 4 → 5 não é medido aqui.** O ensaio manual no Wokwi com a F-001, com build e sessão
+  limpos, é PR próprio, pela mesma separação que a 4.3 respeitou; e a condição sob a qual ele é
+  medido segue item em aberto na #94 (ver a última decisão da 4.3).
+
 ---
 
 ## Fase 5 — Suíte de testes automatizada (14 h)

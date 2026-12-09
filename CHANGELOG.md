@@ -11,6 +11,28 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **Firmware: painel v1 com overlay de detecção (#28, tarefa 4.6).** O painel
+  servido pelo ESP32 passa a mostrar a detecção da mesma amostra que já plota:
+  a banda ±1,96 σ_r por canal centrada em zero (spec §8) e os dois
+  acumuladores do CUSUM sobre a curva de resíduo, num eixo adimensional
+  próprio no mesmo eixo temporal, e um card que muda de cor nos três estados
+  de alarme (`none`/`warning`/`critical`) com a hipótese de falha traduzida.
+  Para isso `twin_wire_decode` passa a ler `detection_eligible` e os dois
+  `sigma_residual_*_k` do contrato, e `/data` a publicá-los: os três são
+  opcionais na decodificação, e os dois σ independentes, de modo que uma
+  resposta sem eles descreve um passo inelegível em vez de invalidar as curvas
+  térmicas, e um canal sem banda não apaga a do outro. Passo inelegível e
+  canal sem σ saem como `null` e viram lacuna na curva, não zero: zero no eixo
+  do CUSUM afirmaria ausência de desvio onde não houve medida. Resposta mais
+  velha que 6 s tira a cor do card e passa a dizer "último estado", em vez de
+  deixá-lo congelado num crítico que não é de agora. O polling de `/data` vai
+  de 2 s para 750 ms, por medição em navegador: a mudança do card sai em 336 ms
+  de mediana e **750 ms no máximo**, contra 1 838 ms com os 2 s anteriores e o
+  requisito de 2 s da DoD (`docs/validation/panel-4-6.md`, harness em
+  `firmware/tools/panel_latency.mjs`). O teto do corpo de `/data` sobe de
+  384 B para 544 B, com o pior caso medido em 494 B. `/twin/*` não muda, logo
+  não há bump de versão da API; o **Gate 4 → 5** segue pendente de ensaio no
+  Wokwi, em PR próprio.
 - **Suíte: cenários F-001…F-005 e N-001 em YAML com schema Pydantic (#29,
   tarefa 5.1).** `suite/scenarios/<ID>.yaml` descreve falha, timeline, número
   de sementes e critérios de sucesso da spec §9; `twin.scenario` valida com

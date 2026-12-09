@@ -40,6 +40,19 @@ bool ReadNumber(JsonObjectConst obj, const char* key, double& out) {
   return true;
 }
 
+// Um σ do contrato: `float | null`, e quando vem é > 0 e finito. Devolve false
+// para null, ausente, não-numérico ou fora dessa faixa — o canal fica sem banda
+// e o resto da resposta segue valendo (ver twin_wire.h).
+bool ReadSigma(JsonObjectConst obj, const char* key, double& out) {
+  double value = 0.0;
+  if (!ReadNumber(obj, key, value) || !isfinite(value) || value <= 0.0) {
+    out = 0.0;  // Nunca deixa o σ do chamador indefinido, mesmo sem banda.
+    return false;
+  }
+  out = value;
+  return true;
+}
+
 }  // namespace
 
 size_t twin_wire_encode(const TwinSample& s, char* out, size_t out_len) {
@@ -73,15 +86,25 @@ bool twin_wire_decode(const char* body, size_t len, TwinReply& out) {
   if (obj.isNull()) {
     return false;
   }
-  return ReadNumber(obj, "theta_oil_pred", out.theta_oil_pred_c) &&
-         ReadNumber(obj, "theta_hs_pred", out.theta_hs_pred_c) &&
-         ReadNumber(obj, "residual_oil", out.residual_oil_k) &&
-         ReadNumber(obj, "residual_hs", out.residual_hs_k) &&
-         ReadNumber(obj, "cusum_pos", out.cusum_pos) &&
-         ReadNumber(obj, "cusum_neg", out.cusum_neg) &&
-         ReadNumber(obj, "life_consumed_h", out.life_consumed_h) &&
-         obj["alarm"].is<const char*>() && CopyString(obj["alarm"], out.alarm, sizeof(out.alarm)) &&
-         CopyString(obj["fault_hypothesis"], out.fault_hypothesis, sizeof(out.fault_hypothesis));
+  if (!(ReadNumber(obj, "theta_oil_pred", out.theta_oil_pred_c) &&
+        ReadNumber(obj, "theta_hs_pred", out.theta_hs_pred_c) &&
+        ReadNumber(obj, "residual_oil", out.residual_oil_k) &&
+        ReadNumber(obj, "residual_hs", out.residual_hs_k) &&
+        ReadNumber(obj, "cusum_pos", out.cusum_pos) &&
+        ReadNumber(obj, "cusum_neg", out.cusum_neg) &&
+        ReadNumber(obj, "life_consumed_h", out.life_consumed_h) && obj["alarm"].is<const char*>() &&
+        CopyString(obj["alarm"], out.alarm, sizeof(out.alarm)) &&
+        CopyString(obj["fault_hypothesis"], out.fault_hypothesis, sizeof(out.fault_hypothesis)))) {
+    return false;
+  }
+  // Os três campos abaixo são opcionais na decodificação, e só aqui: uma
+  // resposta sem eles descreve um passo que o detector não pontuou, e recusá-la
+  // custaria também as curvas térmicas, que não dependem da detecção.
+  out.has_sigma_oil = ReadSigma(obj, "sigma_residual_oil_k", out.sigma_residual_oil_k);
+  out.has_sigma_hs = ReadSigma(obj, "sigma_residual_hs_k", out.sigma_residual_hs_k);
+  out.detection_eligible =
+      obj["detection_eligible"].is<bool>() && obj["detection_eligible"].as<bool>();
+  return true;
 }
 
 uint32_t twin_backoff_ms(uint8_t retry) {

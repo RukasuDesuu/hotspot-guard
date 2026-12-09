@@ -22,8 +22,12 @@ extern const char kDashboardPage[];
 extern const size_t kDashboardPageLen;
 
 // ArduinoJson usa notação científica para números grandes; o teste cobre
-// doubles extremos e contadores de 10 dígitos sem truncamento.
-constexpr size_t kDashboardDataMaxLen = 384;
+// doubles extremos e contadores de 10 dígitos sem truncamento. O pior caso
+// medido com o overlay da 4.6 (os onze doubles com os 9 dígitos
+// significativos e expoente de três casas que ArduinoJson escreve, os quatro
+// contadores saturados, `critical` e `cooling_loss`) dá 494 bytes; o teto
+// deixa folga para um nome de hipótese novo no enum do contrato.
+constexpr size_t kDashboardDataMaxLen = 544;
 
 // Serializa o JSON de `/data` no buffer do chamador. `reply` é a última
 // resposta do twin (nullptr se ainda não houve) e `t_sim_s` o tempo da amostra

@@ -308,8 +308,18 @@ registrou passo a passo, de modo que uma lacuna estreita a janela em vez de alca
 intervalo calibrado. Todos os limiares foram medidos em conjunto contra os cenários da suíte, e não
 escolhidos.
 
+O mesmo estado é apresentado localmente: o painel servido pelo próprio microcontrolador sobrepõe a
+banda ±1,96 σ_r e os dois acumuladores do CUSUM à curva de resíduo, num eixo adimensional próprio, e
+exibe o estado de alarme e a hipótese ativa num card que muda de cor. Passos que o detector não
+pontuou — ensaio, carência ou banda ausente — aparecem como lacuna nas curvas e como indisponibilidade
+no card, e não como zero, porque zero ali afirmaria ausência de desvio onde não houve medida. A
+latência entre a resposta que muda o estado e a mudança do card foi medida em navegador, com o
+histórico das curvas cheio: mediana de 336 ms e máximo de 750 ms, um período de atualização, contra
+o requisito de 2 s.
+
 <!-- fonte: docs/spec-twin-transformador.md §8; docs/validation/cusum-4-2.md;
-     docs/validation/alarm-4-3.md; docs/validation/diagnosis-4-4.md -->
+     docs/validation/alarm-4-3.md; docs/validation/diagnosis-4-4.md;
+     docs/validation/panel-4-6.md -->
 
 ## 4.9 Procedimento dos ensaios
 
