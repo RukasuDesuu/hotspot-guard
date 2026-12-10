@@ -127,7 +127,9 @@ function renderAlarm(w,age,backlog,why){
  if(!fresh){
   const label=seen.eligible&&ALARM[seen.alarm]?ALARM[seen.alarm][0]:'detecção indisponível';
   show('','Último estado: '+label,'',
-   reasonText(why||(draining?'backlog':'stale'),age,backlog));
+   // Resposta velha vence o dreno: com o backend fora o backlog também cresce,
+   // e culpar o dreno mandaria o operador para o lugar errado (#101).
+   reasonText(why||(age==null||age>=STALE||!draining?'stale':'backlog'),age,backlog));
   return;
  }
  if(!seen.eligible){
