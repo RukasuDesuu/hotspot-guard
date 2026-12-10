@@ -118,9 +118,11 @@ function reasonText(why,age,backlog){
 }
 function renderAlarm(w,age,backlog,why){
  if(w)seen={alarm:w.alarm,hypothesis:w.hypothesis,eligible:w.eligible};
- // Duas cadências de atraso no envio é o mesmo critério que o detector usa
- // para uma lacuna (spec §8): abaixo disso a amostra respondida é a de agora.
- const draining=backlog>=BACKLOG_STALE;
+ // O ring guarda a amostra em voo até a resposta chegar, então `backlog` é
+ // quantas amostras são mais novas que a respondida. Atraso *acima* de duas
+ // cadências é o critério da spec §8; com `>=` um único retry (> 1 s) já
+ // dava backlog 2 e o card piscava sem cor (#103).
+ const draining=backlog>BACKLOG_STALE;
  const fresh=w&&age!=null&&age<STALE&&!draining;
  if(!seen){show('','Aguardando a primeira resposta do twin','','');return}
  const name=HYP[seen.hypothesis]||seen.hypothesis||'';
