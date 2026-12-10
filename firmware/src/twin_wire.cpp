@@ -10,11 +10,25 @@ constexpr double kZeroCelsiusK = 273.15;
 
 // Capacidades fixas dos documentos ArduinoJson. StaticJsonDocument vive na
 // pilha de quem chama, sem heap: a DoD da issue #4 proíbe alocação em runtime.
-// 7 membros no request (I_load_before opcional); 12 na resposta. Como o corpo chega como const
-// char*, o parser duplica no pool toda string, chaves inclusive; 256 bytes
+// 7 membros no request (I_load_before opcional); 12 lidos da resposta. Como o corpo chega como
+// const char*, o parser duplica no pool toda string, chaves inclusive; 256 bytes
 // cobrem chaves, `alarm` e `fault_hypothesis` com folga.
 constexpr size_t kRequestDocCapacity = JSON_OBJECT_SIZE(7);
 constexpr size_t kReplyDocCapacity = JSON_OBJECT_SIZE(12) + 256;
+
+// Só as chaves que o decoder lê entram no documento. Sem o filtro, o pool
+// dependia de quantos campos o backend manda, e um 13º campo compatível
+// esgotava o pool e derrubava a resposta inteira, curvas térmicas inclusive (#105).
+const char* const kReplyKeys[] = {"theta_oil_pred",      "theta_hs_pred",
+                                  "residual_oil",        "residual_hs",
+                                  "cusum_pos",           "cusum_neg",
+                                  "life_consumed_h",     "alarm",
+                                  "fault_hypothesis",    "sigma_residual_oil_k",
+                                  "sigma_residual_hs_k", "detection_eligible"};
+constexpr size_t kReplyKeyCount = sizeof(kReplyKeys) / sizeof(kReplyKeys[0]);
+static_assert(kReplyKeyCount == 12, "kReplyDocCapacity é dimensionado para 12 membros");
+// Chaves como const char* literais ficam por ponteiro, sem cópia no pool.
+constexpr size_t kReplyFilterCapacity = JSON_OBJECT_SIZE(kReplyKeyCount);
 
 double ToCelsius(double kelvin) { return kelvin - kZeroCelsiusK; }
 
@@ -78,8 +92,13 @@ size_t twin_wire_encode(const TwinSample& s, char* out, size_t out_len) {
 }
 
 bool twin_wire_decode(const char* body, size_t len, TwinReply& out) {
+  StaticJsonDocument<kReplyFilterCapacity> filter;
+  for (const char* key : kReplyKeys) {
+    filter[key] = true;
+  }
   StaticJsonDocument<kReplyDocCapacity> doc;
-  if (deserializeJson(doc, body, len) != DeserializationError::Ok) {
+  if (deserializeJson(doc, body, len, DeserializationOption::Filter(filter)) !=
+      DeserializationError::Ok) {
     return false;
   }
   JsonObjectConst obj = doc.as<JsonObjectConst>();
