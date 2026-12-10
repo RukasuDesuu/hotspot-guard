@@ -6,7 +6,7 @@ code path, so it is made here against the five faults of spec §9 and the N-001
 control, over 20 noise seeds each, with:
 
 * the **plant** from the firmware (`firmware/src/plant.cpp` through the host
-  harness, with the fault injected in C++) — the same reason `plant_mirror`
+  harness, with the fault injected in C++) — the same reason `twin.host_plant`
   exists: a battery driven by a second ODE in Python measures the backend
   against itself;
 * the **twin** from `twin.api._advance`, the private half of `POST /twin/step`;
@@ -46,13 +46,12 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
-import plant_mirror
 import twin.api
-from plant_mirror import SENSOR_SIGMA_K, Fault, PlantRun, fault_plant_run, plant_run
-from twin import diagnose
+from twin import diagnose, host_plant
 from twin.alarm import Alarm, AlarmConfig, next_alarm
 from twin.detect import CusumConfig
 from twin.diagnose import FaultHypothesis, ResidualWindow
+from twin.host_plant import SENSOR_SIGMA_K, Fault, PlantRun, fault_plant_run, plant_run
 from twin.model import NOMINAL
 from twin.storage import Sample
 
@@ -493,7 +492,7 @@ def test_the_harness_refuses_a_fault_it_cannot_inject(args: list[str]) -> None:
     injected and record a pass (found in review of #96).
     """
     result = subprocess.run(  # noqa: S603 - fixed argv, no shell
-        [str(plant_mirror._plant_binary()), "298.15", *args],
+        [str(host_plant._plant_binary()), "298.15", *args],
         capture_output=True,
         text=True,
         check=False,

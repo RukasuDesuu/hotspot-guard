@@ -391,6 +391,49 @@ Medições e protocolo em [`docs/validation/panel-4-6.md`](validation/panel-4-6.
 
 **Gate 5 → 6:** Suíte completa verde em ambiente limpo; ROC AUC > 0.95 para F-001..F-004.
 
+### Decisões da 5.2 (medidas, não escolhidas)
+
+Medições, protocolos e limitações em [`docs/validation/suite-5-2.md`](validation/suite-5-2.md).
+O runner é `twin.suite_run`, chamado por `suite/run_suite.py`; o que cada critério conta é
+`twin.criteria`.
+
+- **A planta da suíte é o C++ do firmware no host, não o ESP32**, e isso é medição. A suíte são
+  191 dias simulados; a 60× do firmware, 76 h de relógio em série — e a semente do sensor é fixa
+  em tempo de compilação (`sensors::kDefaultSeed`), então as 20 e 100 sementes dos cenários
+  exigiriam igual número de builds. Pelo driver de host o passo pela rota real custa 0,79 ms e a
+  suíte inteira sai em **~6 min** (373 s medidos). O caminho do ESP32 continua existindo no driver `recorded`, que
+  julga uma sessão gravada num backend com `TWIN_STATE_DB` pelo mesmo avaliador — é assim que o
+  ensaio do Gate 4 → 5 é medido, e um teste exige que os dois caminhos deem o mesmo veredito.
+- **Um dia simulado de condicionamento antes do cenário.** A carência do detector é 5·τ_o ≈ 12,5 h
+  desde a ativação e a spec §9 injeta às 6 h: numa sessão nova a falha da spec cai **dentro** da
+  carência e é invisível por construção (medido: zero passos pontuados, nenhum alarme). O
+  aquecimento é de um dia inteiro, e não de 12,5 h, porque o perfil diário é travado no tempo da
+  planta e o atraso depende da hora da injeção (22 min às 18 h contra 213 min às 06 h, 4.3) — um
+  aquecimento que não fosse múltiplo de 24 h mudaria o significado do "6 h" do cenário. Nada do
+  aquecimento é evidência: nem alarme dele conta como detecção, nem o silêncio dele entra no
+  denominador da taxa de falso alarme.
+- **O twin da suíte é a placa com covariância zero**, a mesma convenção das medições publicadas da
+  4.3 e da 4.4: a banda fica sendo σ_r = 0,3001 K (o sensor sozinho) e o resíduo carrega a falha sem
+  erro de identificação em cima, o que torna os números da suíte comparáveis com
+  `docs/validation/`. A direção do viés é conhecida: um ajuste real dá banda mais larga, logo um
+  sistema real alarma **não antes** do que a suíte diz. Rodar o ensaio por semente é item da #94.
+- **Critério sem evidência reprova, nunca passa em silêncio.** Uma frequência medida sobre menos
+  sementes do que o cenário define (`--seeds 2` numa F-001 de 20) é reportada como não medida e
+  reprova; o mesmo para um `life_ratio` sem baseline e para uma taxa por 30 dias com menos de 30
+  dias pontuados somados. É o defeito da #79 — uma barra que uma amostra pequena satisfaz — e ele
+  não se repete aqui.
+- **Nada antes da injeção é detecção**, e os denominadores são tempo **pontuado**, não tempo
+  simulado: um alarme aberto antes de a falha existir é falso alarme, e um passo dentro da carência
+  não pode alarmar, então contá-lo faria a taxa melhorar quanto maior a carência.
+- **Exit code 0 só com tudo verde; 1 reprovou, 2 não rodou.** A diferença existe para o job
+  nightly da 5.5 poder distinguir detector vermelho de checkout quebrado. **Hoje a suíte reprova
+  em dois critérios**, os dois já conhecidos: a F-001 leva 54 min de mediana (31–69 min) contra os
+  45 min da spec §9, e a F-005 não alarma porque planta e twin integram a mesma EDO a partir do
+  mesmo K reportado. Os dois são itens em aberto na #94 e nenhum é consertável dentro da 5.2.
+- **O harness da planta saiu de `tests/` para `src/`** (`twin.host_plant`, era
+  `tests/plant_mirror.py`): o runner precisa dele e não é teste. Nenhum comportamento muda, e as
+  baterias das 2.6, 3.4 e 4.4 seguem lendo a mesma trajetória.
+
 ---
 
 ## Fase 6 — Entrega (12 h)

@@ -22,7 +22,7 @@ repositório.
 
 As duas medições usam a planta real, não uma reimplementação:
 
-- **A — ponta a ponta pela API.** `tests/plant_mirror.plant_run` roda o `plant.cpp` do firmware
+- **A — ponta a ponta pela API.** `twin.host_plant.plant_run` roda o `plant.cpp` do firmware
   sobre a tabela diária, com `sensors.cpp` (σ = 0,3 K). Um ajuste real de
   `identify.fit` sobre o ensaio embarcado completo (seed 0, cond(JᵀJ) = 3,9·10⁶) é ativado como
   modelo da sessão, e as amostras são postadas em `POST /twin/step`. Mede o que o detector faz.
