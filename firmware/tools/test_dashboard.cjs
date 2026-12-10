@@ -321,6 +321,18 @@ test('o card distingue ESP32 inacessível de resposta inutilizável do twin', as
   assert.doesNotMatch(p.elements.why.textContent, /Sem conexão/);
 });
 
+test('erro HTTP ou corpo inválido do ESP32 não é rotulado como falta de conexão', async () => {
+  const p = await page(response(60, 0, { alarm: 'critical', hypothesis: 'cooling_loss' }));
+  p.context.fetch = async () => ({ ok: false, status: 500 });
+  await p.poll();
+  assert.equal(p.elements.alarm.className, 'card');
+  assert.match(p.elements.why.textContent, /ESP32 respondeu com erro/);
+  assert.doesNotMatch(p.elements.why.textContent + p.elements.status.textContent, /Sem conexão/);
+  p.context.fetch = async () => ({ ok: true, json: async () => ({ twin: null }) });
+  await p.poll();
+  assert.match(p.elements.why.textContent, /ESP32 respondeu com erro/);
+});
+
 test('uma exceção no tratamento de erro do poll não encerra o laço', async () => {
   const p = await page();
   assert.equal(p.state.timers.length, 1);
