@@ -16,7 +16,7 @@ const response = (t = 60, age = 0, over = {}) => ({ twin: sample(t, over), reply
 async function page(data = response()) {
   const charts = [], elements = {};
   let themeChanged;
-  const state = { data, requests: 0, colors: { '--muted': '#666', '--line': '#ddd' } };
+  const state = { data, requests: 0, timers: [], colors: { '--muted': '#666', '--line': '#ddd' } };
   const context = {
     document: { documentElement: {}, getElementById(id) { return elements[id] ??= {}; } },
     getComputedStyle: () => ({ getPropertyValue: key => state.colors[key] }),
@@ -45,7 +45,7 @@ async function page(data = response()) {
     // A página reagenda cada busca ao fim da anterior (setTimeout em cadeia),
     // e não com setInterval: o stub registra o período e não roda o callback,
     // então o laço fica suspenso e cada teste chama poll() quando quer.
-    setTimeout(fn, ms) { assert.equal(ms, 750); },
+    setTimeout(fn, ms) { assert.equal(ms, 750); state.timers.push(fn); },
   };
   vm.createContext(context);
   vm.runInContext(script, context);
@@ -287,11 +287,23 @@ test('dreno do backlog não mostra o estado da amostra atrasada como atual', asy
   assert.equal(p.elements.alarm.className, 'card');
   assert.match(p.elements.state.textContent, /Último estado/);
   assert.match(p.elements.why.textContent, /7 amostras atrás/);
-  // Uma amostra de atraso é a cadência normal do envio, e não tira a cor.
-  p.state.data = response(120, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
-  p.state.data.link.backlog = 1;
-  await p.poll();
-  assert.equal(p.elements.alarm.className, 'card a-crit');
+  // Até duas amostras de atraso (a em voo mais um retry) não tiram a cor;
+  // a terceira já passa de duas cadências.
+  for (const [backlog, cls] of [[1, 'card a-crit'], [2, 'card a-crit'], [3, 'card']]) {
+    p.state.data = response(120 + backlog, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
+    p.state.data.link.backlog = backlog;
+    await p.poll();
+    assert.equal(p.elements.alarm.className, cls, `backlog ${backlog}`);
+  }
+});
+
+test('backend fora com backlog crescendo é resposta velha, não dreno', async () => {
+  const data = response(60, 60000, { alarm: 'critical', hypothesis: 'cooling_loss' });
+  data.link.backlog = 60;
+  const p = await page(data);
+  assert.equal(p.elements.alarm.className, 'card');
+  assert.match(p.elements.why.textContent, /Sem resposta recente do twin \(há 60 s\)/);
+  assert.doesNotMatch(p.elements.why.textContent, /amostras atrás/);
 });
 
 test('o card distingue ESP32 inacessível de resposta inutilizável do twin', async () => {
@@ -319,6 +331,17 @@ test('erro HTTP ou corpo inválido do ESP32 não é rotulado como falta de conex
   p.context.fetch = async () => ({ ok: true, json: async () => ({ twin: null }) });
   await p.poll();
   assert.match(p.elements.why.textContent, /ESP32 respondeu com erro/);
+});
+
+test('uma exceção no tratamento de erro do poll não encerra o laço', async () => {
+  const p = await page();
+  assert.equal(p.state.timers.length, 1);
+  p.context.fetch = async () => { throw new Error('offline'); };
+  vm.runInContext('renderAlarm=()=>{throw new Error("boom")}', p.context);
+  p.state.timers[0]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.state.timers.length, 2, 'o laço reagendou a próxima busca');
+  assert.match(p.elements.status.textContent, /boom/);
 });
 
 test('a legenda esconde o limite de baixo da banda, que repetiria o rótulo', async () => {

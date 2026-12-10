@@ -120,16 +120,20 @@ function reasonText(why,age,backlog){
 }
 function renderAlarm(w,age,backlog,why){
  if(w)seen={alarm:w.alarm,hypothesis:w.hypothesis,eligible:w.eligible};
- // Duas cadências de atraso no envio é o mesmo critério que o detector usa
- // para uma lacuna (spec §8): abaixo disso a amostra respondida é a de agora.
- const draining=backlog>=BACKLOG_STALE;
+ // O ring guarda a amostra em voo até a resposta chegar, então `backlog` é
+ // quantas amostras são mais novas que a respondida. Atraso *acima* de duas
+ // cadências é o critério da spec §8; com `>=` um único retry (> 1 s) já
+ // dava backlog 2 e o card piscava sem cor (#103).
+ const draining=backlog>BACKLOG_STALE;
  const fresh=w&&age!=null&&age<STALE&&!draining;
  if(!seen){show('','Aguardando a primeira resposta do twin','','');return}
  const name=HYP[seen.hypothesis]||seen.hypothesis||'';
  if(!fresh){
   const label=seen.eligible&&ALARM[seen.alarm]?ALARM[seen.alarm][0]:'detecção indisponível';
   show('','Último estado: '+label,'',
-   reasonText(why||(draining?'backlog':'stale'),age,backlog));
+   // Resposta velha vence o dreno: com o backend fora o backlog também cresce,
+   // e culpar o dreno mandaria o operador para o lugar errado (#101).
+   reasonText(why||(age==null||age>=STALE||!draining?'stale':'backlog'),age,backlog));
   return;
  }
  if(!seen.eligible){
@@ -185,7 +189,12 @@ async function poll(){
 // fetch mais longo que o resto do período cai no guarda `busy` e perde um tick
 // inteiro, e o pior caso do card viraria 2×PERIOD (achado do Polol8). Em
 // cadeia, o pior caso é PERIOD mais um round-trip.
-(async function loop(){for(;;){await poll();await new Promise(r=>setTimeout(r,PERIOD))}})();
+// O try fica no laço e não só no poll(): uma exceção no próprio tratamento de
+// erro rejeitaria o poll e encerraria a cadeia, congelando o card no último
+// estado sem nenhum aviso de que envelheceu (#104).
+(async function loop(){for(;;){
+ try{await poll()}catch(e){status.textContent='Erro no painel ('+e.message+')'}
+ await new Promise(r=>setTimeout(r,PERIOD))}})();
 </script>
 </body>
 </html>

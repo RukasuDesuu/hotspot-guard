@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from plant_mirror import identification_plant_run
+from twin.host_plant import identification_plant_run
 from twin.identify import (
     MAX_CONDITION_NUMBER,
     THERMAL_LOWER,

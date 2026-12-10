@@ -394,6 +394,26 @@ class CusumStep:
         return self.alarm
 
 
+@dataclass(frozen=True, slots=True)
+class RecordedStep:
+    """One step as the twin answered it, read back from the log (WBS 5.2).
+
+    `scored` is the response's `detection_eligible`: with it false the `alarm`
+    is `none` because nothing was measured, not because the plant was healthy.
+    """
+
+    t: float
+    I_load: float
+    life_consumed_s: float
+    alarm: Alarm
+    hypothesis: FaultHypothesis | None
+    scored: bool
+    # Largest of the four accumulators, the statistic the alarm thresholds
+    # (`CusumState.score`); 0.0 on a step that was not scored. The ROC of 5.3
+    # sweeps it, which is why the log has to give it back and not only `alarm`.
+    score: float = 0.0
+
+
 class TrialConflict(Exception):
     """The session already has an active trial whose orchestrator is still alive."""
 
@@ -834,6 +854,45 @@ class TwinStore:
                 (session_id, t_first, t_last),
             ).fetchall()
         return [Sample(*row) for row in rows]
+
+    def recorded_episode(self, session_id: str) -> list[RecordedStep]:
+        """What the twin answered for every step of a session, ordered by ``t``.
+
+        The system suite judges a run from what the twin *reported*, not from a
+        second computation of it (WBS 5.2), and that is the join below: the
+        sample's own load and the consumed life from ``steps``, the alarm and
+        the hypothesis from ``step_cusum``. A step with no ``step_cusum`` row,
+        or one whose accumulators are NULL, was not scored — the detector had
+        no band or was inside its settling grace — which is the
+        ``detection_eligible`` of the response, and it is why a rate over
+        scored time cannot be read off the step count alone.
+
+        A whole run at once, under the store's lock like ``steps_between``: the
+        longest scenario of spec §9 is 30 days, which is 43,200 rows off the
+        primary-key index. A caller streaming a month of several sessions
+        should use ``dump_parquet`` instead.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT s.t, s.I_load, s.life_consumed_s, c.alarm, c.hypothesis,"
+                " c.oil_pos IS NOT NULL,"
+                " max(c.oil_pos, c.oil_neg, c.hs_pos, c.hs_neg) FROM steps s"
+                " LEFT JOIN step_cusum c ON c.session_id = s.session_id AND c.t = s.t"
+                " WHERE s.session_id = ? ORDER BY s.t",
+                (session_id,),
+            ).fetchall()
+        return [
+            RecordedStep(
+                t=row[0],
+                I_load=row[1],
+                life_consumed_s=row[2],
+                alarm=Alarm.none if row[3] is None else Alarm(row[3]),
+                hypothesis=None if row[4] is None else FaultHypothesis(row[4]),
+                scored=bool(row[5]),
+                score=0.0 if row[6] is None else row[6],
+            )
+            for row in rows
+        ]
 
     def begin_trial(
         self, session_id: str, seed: int, now_ns: int, lease_ns: int

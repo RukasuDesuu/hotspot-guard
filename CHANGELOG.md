@@ -11,6 +11,54 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **Suíte: métricas do detector — atraso, TPR, FPR e ROC (#31, tarefa 5.3).** `--metrics-dir <dir>`
+  no runner escreve, a partir da execução que acabou de rodar, `metrics-summary.csv`,
+  `detection-delay.csv` (uma linha por semente), `roc.csv` e dois PNGs de 300 dpi (ROC por cenário
+  com o ponto de operação marcado, atraso por semente contra o prazo da spec §9). O código é
+  `twin.metrics`, puro sobre o que o twin já respondeu, e **não decide o código de saída**: o
+  veredito continua sendo dos critérios da spec §9. A ROC varre `h` sobre a estatística do CUSUM (o
+  maior dos quatro acumuladores), uma decisão por run e não por amostra, dentro da janela de
+  decisão do cenário, contra um braço nominal **construído com a mesma exposição**: blocos disjuntos da N-001 quando a
+  janela cabe num run nominal, e um **braço casado** — planta sadia rodada por exatamente a janela,
+  com sementes próprias — quando não cabe (F-003, que decide em 30 dias), com a reamostragem de
+  runs curtos ficando ao lado como conferência, porque o acumulador de Page não zera na virada do
+  dia e reamostrar favorece o detector. Sem a N-001 na execução, AUC e FPR saem nulos com o motivo.
+  As colunas da ROC são `tpr_window`/`fpr_window` e não `tpr`/`fpr`: o critério `true_positive_rate`
+  da spec §9 conta qualquer alarme após a injeção, sem prazo, e na F-001 lê 100 % onde a TPR da ROC
+  lê 15 % — duas perguntas, não uma contradição.
+  **Medido sobre a suíte inteira (`h = 12`):** AUC 1,000 em F-002, F-003 e F-004, **0,895 na
+  F-001** — que com o prazo levantado dá 1,000, ou seja, a falha é separável e o que não cabe nos
+  45 min da spec §9 é o prazo, a mesma causa dos 54 min de mediana da 5.2. TPR agregado de 56 %
+  sobre 85 sementes com falha e **0 falso positivo em 3 200 exposições nominais** de 45 min
+  (100 dias nominais pontuados). A F-005 fica em AUC 0,574, perto do acaso, o que **confirma** a
+  conclusão da 4.4 de que a sobrecarga não aparece no resíduo — com a semente única de antes a
+  mesma AUC dava 0,950 e parecia o contrário. Com isso o **Gate 5 → 6 ("AUC > 0,95 para
+  F-001..F-004") não passa hoje, só pela F-001**. Protocolo, figuras e o que a medição não cobre em
+  `docs/validation/metrics-5-3.md`. Junto vão as sementes que os cenários não declaravam
+  (`suite/scenarios/`): **F-003 de 1 para 5** e **F-005 de 1 para 20** — uma semente não mede uma
+  AUC. A suíte inteira passa de ~5 min para **11 min**, com a F-003 (5 runs de 30 dias mais o braço
+  casado de outros 5) como caminho crítico. `/twin/*` não muda, logo não há bump de versão da API.
+- **Suíte: runner headless `suite/run_suite.py` (#30, tarefa 5.2).** Roda os cenários da
+  spec §9 de ponta a ponta, escreve um log estruturado JSONL (uma linha por cenário, por semente e
+  por critério) e sai `0` só com tudo verde, `1` com critério reprovado e `2` quando a suíte não
+  pôde rodar — a diferença existe para o nightly da 5.5 distinguir detector vermelho de checkout
+  quebrado. O runner é `twin.suite_run` e o que cada critério conta é `twin.criteria`; o arquivo em
+  `suite/` é só o ponto de entrada, para o código ficar onde ruff, `mypy --strict` e o pytest
+  chegam. Dois drivers, um avaliador: `host` dirige a planta C++ do firmware compilada na máquina
+  (0,79 ms por passo pela rota real, a suíte inteira em ~6 min contra as ~76 h que seriam 191 dias
+  simulados a 60× no ESP32 — e a semente do sensor é fixa em build, então cada semente seria um
+  build) e `recorded` julga uma sessão já gravada num backend com `TWIN_STATE_DB`, que é o caminho
+  do ensaio no Wokwi. Cada run leva **um dia simulado de condicionamento** antes do cenário: a
+  carência do detector é 5·τ_o ≈ 12,5 h e a injeção às 6 h da spec cairia dentro dela, invisível por
+  construção; o dia inteiro mantém a hora do perfil diário, que é o que manda no atraso. Critério
+  sem evidência reprova em vez de passar calado (frequência sobre menos sementes do que o cenário
+  define, `life_ratio` sem baseline, taxa por 30 dias com menos de 30 dias pontuados). **A suíte
+  hoje reprova em dois critérios já conhecidos**: F-001 detecta em 54 min de mediana (31–69) contra
+  os 45 min da spec §9, e F-005 não alarma porque planta e twin integram a mesma EDO a partir do
+  mesmo K reportado; os dois estão na #94. Passam F-002 (24 min no pior caso contra 90), F-003
+  (5,7 dias contra 30), F-004 (20/20 de `sensor_bias`), o `life_ratio` da F-005 (19,96× o nominal) e
+  a N-001 (0 episódios em 100 dias pontuados). Medições e protocolo em
+  `docs/validation/suite-5-2.md`. `/twin/*` não muda, logo não há bump de versão da API.
 - **Firmware: painel v1 com overlay de detecção (#28, tarefa 4.6).** O painel
   servido pelo ESP32 passa a mostrar a detecção da mesma amostra que já plota:
   a banda ±1,96 σ_r por canal centrada em zero (spec §8) e os dois

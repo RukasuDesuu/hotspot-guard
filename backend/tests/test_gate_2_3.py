@@ -4,7 +4,7 @@ Tarefa 2.6. The gate (plano §3, Fase 2) asks for a residual whose mean is
 |μ| < 0.1 K and whose spread is compatible with the injected noise by a
 Kolmogorov–Smirnov test at p > 0.05, over 100 runs with different seeds.
 
-The plant comes from `plant_mirror`, which compiles and runs the firmware's own
+The plant comes from `twin.host_plant`, which compiles and runs the firmware's own
 `plant.cpp` and `load_profile.cpp` on the host: the trajectory the gate judges
 is the C++ the ESP32 runs, not a Python transcription of it. The twin is the one
 `POST /twin/step` runs, called through `twin.api._advance` so that 100 runs over
@@ -33,7 +33,7 @@ from fastapi.testclient import TestClient
 from scipy import stats
 
 import twin.api
-from plant_mirror import (
+from twin.host_plant import (
     SENSOR_SIGMA_K,
     FloatArray,
     PlantRun,

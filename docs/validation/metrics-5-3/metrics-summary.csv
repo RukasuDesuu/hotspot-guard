@@ -1,0 +1,7 @@
+scenario,name,seeds,detected,exposure_s,exposure_from,h,tpr_window,fpr_window,fpr_per_30_days,auc,auc_resampled,auc_unbounded,unbounded_exposure_s,positives,negatives,negatives_from,delay_median_s,delay_worst_s
+F-001,Ventilador queimado,20,3,2700.0,criterion,12.0,0.15,0.0,0.0,0.8951,,1.0,64800.0,20,3200,blocks,3240.0,4140.0
+F-002,Radiador parcialmente obstruído,20,20,5400.0,criterion,12.0,1.0,0.0,0.0,1.0,,1.0,64800.0,20,1600,blocks,1230.0,1440.0
+F-003,Envelhecimento do óleo (lento),5,5,2592000.0,criterion,12.0,1.0,0.0,0.0,1.0,1.0,,,5,5,matched,494460.0,655620.0
+F-004,Bias no sensor de hotspot,20,20,64800.0,run,12.0,1.0,0.0,0.0,1.0,,,,20,100,blocks,60.0,120.0
+F-005,Sobrecarga cíclica,20,0,64800.0,run,12.0,0.0,0.0,0.0,0.5735,,,,20,100,blocks,,
+SUITE,aggregate over the faulted scenarios,85,48,2700.0,shortest,12.0,0.5647,0.0,,,,,,,,blocks,,
