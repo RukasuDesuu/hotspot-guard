@@ -294,3 +294,31 @@ def test_metrics_dir_writes_the_csv_and_png_of_5_3(tmp_path: Path) -> None:
     # One nominal run of 24 h, cut to the 18 h F-004 decides over.
     assert measured["scenarios"][0]["negatives_from"] == "blocks"
     assert measured["h"] == 12.0
+
+
+def test_a_long_decision_window_gets_a_nominal_arm_of_its_own_length() -> None:
+    """A window longer than a control run is matched, not resampled (5.3).
+
+    The scenario below decides over an hour against a control run of half an
+    hour, which is F-003's situation in miniature: 30 days against 24 h.
+    """
+    scenario = _scenario()
+    result = run_scenario_host(
+        scenario, warmup_s=DAY_S, control_duration_s=1800.0, nominal_arm_seeds=2
+    )
+    assert len(result.nominal_runs) == 2
+    for run in result.nominal_runs:
+        window = run.measured
+        # As long as the decision window, healthy, and scored throughout.
+        assert window[-1].t - window[0].t == pytest.approx(3600.0, abs=SAMPLE_PERIOD_S)
+        assert run.injected_at_s is None
+        assert all(step.alarm is Alarm.none for step in window)
+    # Its seeds are its own block, never the faulted run's.
+    assert {run.seed for run in result.nominal_runs}.isdisjoint(
+        {suite_run.DEFAULT_BASE_SEED + i for i in range(scenario.seeds)}
+    )
+
+
+def test_a_window_the_control_runs_cover_needs_no_arm() -> None:
+    result = run_scenario_host(_scenario(), warmup_s=DAY_S, control_duration_s=DAY_S)
+    assert result.nominal_runs == ()

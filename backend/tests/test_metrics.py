@@ -310,3 +310,27 @@ def test_pooled_draws_default_is_what_the_module_documents() -> None:
     control = _control([[float(value), float(value)] for value in range(5)])
     negatives, _ = nominal_statistics(control, 6 * PERIOD_S)
     assert len(negatives) == DEFAULT_POOLED_DRAWS
+
+
+def test_a_matched_nominal_arm_replaces_the_resample_and_keeps_it_as_a_check() -> None:
+    """The arm is the answer; the resample stays beside it, never above it."""
+    scenario = _scenario(timeline={"duration_s": 3600.0, "inject_at_s": 600.0})
+    runs = [_run([20.0] * 10, seed=index, duration_s=3600.0) for index in (1, 2)]
+    # Short control runs: a 10 minute window fits in them, so without an arm
+    # the negatives would be cut out of these.
+    control = _control([[0.5] * 60] * 3)
+    # The arm is 10 minutes long, exactly the scenario's decision window.
+    arm = [_run([1.0] * 10, seed=90 + index, injected_at_s=None) for index in range(3)]
+    measured = scenario_metrics(scenario, runs, control, h=H, matched=arm)
+    assert measured.roc.negatives_from == "matched"
+    assert measured.roc.negatives == 3
+    assert measured.roc_resampled is not None
+    assert measured.roc_resampled.negatives_from == "pooled_runs"
+    # Both separate the fault; what differs is how many exposures each had.
+    assert measured.roc.auc == pytest.approx(1.0)
+    assert measured.roc_resampled.auc == pytest.approx(1.0)
+
+
+def test_without_a_matched_arm_there_is_no_cross_check() -> None:
+    report = suite_metrics(_suite_runs(), h=H)
+    assert report.scenarios[0].roc_resampled is None

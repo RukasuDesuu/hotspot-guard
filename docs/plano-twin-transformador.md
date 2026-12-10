@@ -401,7 +401,8 @@ O runner é `twin.suite_run`, chamado por `suite/run_suite.py`; o que cada crit�
   191 dias simulados; a 60× do firmware, 76 h de relógio em série — e a semente do sensor é fixa
   em tempo de compilação (`sensors::kDefaultSeed`), então as 20 e 100 sementes dos cenários
   exigiriam igual número de builds. Pelo driver de host o passo pela rota real custa 0,79 ms e a
-  suíte inteira sai em **~6 min** (373 s medidos). O caminho do ESP32 continua existindo no driver `recorded`, que
+  suíte inteira sai em **~6 min** (373 s medidos; **~11 min** depois que a 5.3 subiu as sementes
+  de F-003 e F-005 e acrescentou o braço nominal casado). O caminho do ESP32 continua existindo no driver `recorded`, que
   julga uma sessão gravada num backend com `TWIN_STATE_DB` pelo mesmo avaliador — é assim que o
   ensaio do Gate 4 → 5 é medido, e um teste exige que os dois caminhos deem o mesmo veredito.
 - **Um dia simulado de condicionamento antes do cenário.** A carência do detector é 5·τ_o ≈ 12,5 h
@@ -454,8 +455,19 @@ O código é `twin.metrics`, acionado por `suite/run_suite.py --metrics-dir <dir
   falha é visível, mas não dentro do prazo".
 - **O braço nominal recebe a mesma exposição.** O pico de Page passeia para cima com a exposição
   (é do que trata o ARL₀), então comparar 45 min de falha com 24 h de planta sadia mediria duração
-  de janela, não detecção. Os negativos saem da N-001 em blocos disjuntos do tamanho da janela, ou
-  por reamostragem de runs nominais quando a janela é maior que um run (F-003, 30 dias).
+  de janela, não detecção. Os negativos saem da N-001 em blocos disjuntos do tamanho da janela; e
+  quando a janela é maior que um run nominal (F-003, 30 dias) o runner roda um **braço casado** —
+  planta sadia por exatamente a janela, com sementes próprias. Reamostrar runs curtos no lugar
+  dele favoreceria o detector, porque o acumulador de Page não zera na virada do dia; a
+  reamostragem fica ao lado como conferência.
+- **Uma semente não mede uma AUC.** F-003 e F-005 rodavam com uma só (o YAML não declarava
+  `seeds`): passaram a 5 e a 20. A F-005 saiu de AUC 0,950 — que parecia sinal de sobrecarga no
+  resíduo — para 0,574, perto do acaso, **confirmando** a conclusão da 4.4. A F-003 não vai às 20
+  por custo: cada semente são 30 dias simulados a ~2,6 s por dia, e o braço casado dobra isso.
+- **A TPR da ROC não é o `true_positive_rate` da spec §9.** O critério conta qualquer alarme após
+  a injeção, sem prazo; a ROC só conta dentro da janela. Na F-001 um lê 100 % e o outro 15 %, então
+  as colunas do CSV se chamam `tpr_window`/`fpr_window`. Qual das duas leituras a spec §9 quer é
+  item em aberto na #94.
 - **Número não medível sai nulo com o motivo**, como na 5.2: sem a N-001 na execução não há braço
   nominal, logo não há FPR nem AUC. A AUC é a estatística de postos (Mann-Whitney, empates
   contando meio), não a área do polígono desenhado, para não depender de como a curva foi

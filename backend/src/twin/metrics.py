@@ -39,14 +39,19 @@ the control scenario's runs (N-001):
 * window no longer than a nominal run — the nominal runs are cut into disjoint
   blocks of the window's length and each block's peak is one negative. Exact,
   and it gives thousands of negatives for a 45 min window.
-* window longer than a nominal run (F-003 asks 30 days of 24 h runs) — a
-  negative is the peak over `ceil(exposure / run)` nominal runs drawn without
-  replacement by a seeded RNG. Independent noise seeds over the same
-  deterministic profile are what the suite's nominal arm *is*, so maxing a
-  group of them is a nominal exposure of that length; drawing is what makes
-  more than the three disjoint groups 100 runs would give. Reported as
+* window longer than a nominal run (F-003 decides over 30 days against N-001's
+  24 h) — the runner runs a healthy plant for exactly that window
+  (`twin.suite_run._nominal_arm`) and its peaks are the negatives, reported as
+  `negatives_from: matched`. It costs one more 30-day run per seed, and it is
+  what the resample below cannot be: Page's accumulator is *not* reset at a day
+  boundary, so the largest peak of 30 separate nominal days is a lower bound on
+  the peak of 30 consecutive ones — the resample flatters the detector.
+* no arm of that length — a negative is the peak over `ceil(exposure / run)`
+  nominal runs drawn without replacement by a seeded RNG. Reported as
   `negatives_from: pooled_runs`, because it is a resample and not 30 recorded
-  days.
+  days, and kept beside the matched arm as a cross-check (`auc_resampled`):
+  the arm has few, honest exposures and the resample many, optimistic ones, so
+  the two bracket the answer.
 
 **4. An unmeasurable number is reported, never guessed.** A run without the
 control scenario has no negatives, so the AUC, the FPR and every aggregate over
@@ -143,6 +148,18 @@ class ScenarioMetrics:
     # the same curve as `roc`.
     roc_unbounded: RocCurve | None
     unbounded_exposure_s: float
+    # The same ROC against the resampled nominal arm, when a matched one was
+    # run: many exposures built out of short runs, optimistic for the reason
+    # in the module docstring. A cross-check on the few matched negatives,
+    # never the headline. None when there was no matched arm to check.
+    roc_resampled: RocCurve | None
+    # Rate of faulted seeds whose peak reaches `h` **inside the decision
+    # window**, and the same for the nominal exposures. Written as
+    # `tpr_window`/`fpr_window` wherever they leave this module: the
+    # `true_positive_rate` criterion of spec §9 counts any alarm after the
+    # injection with no deadline, so on F-001 that one reads 100 % where this
+    # one reads 15 %, and a column called `tpr` in both places would look like
+    # a contradiction instead of two questions.
     tpr: float | None
     fpr: float | None
     h: float
@@ -350,13 +367,26 @@ def scenario_metrics(
     *,
     h: float,
     draws: int = DEFAULT_POOLED_DRAWS,
+    matched: Sequence[SeedRun] = (),
 ) -> ScenarioMetrics:
-    """Delay, TPR, FPR and ROC of one faulted scenario."""
+    """Delay, TPR, FPR and ROC of one faulted scenario.
+
+    `matched` is a nominal arm run at this scenario's own decision window
+    (`twin.suite_run._nominal_arm`). When there is one it is the arm, and the
+    resample out of `control` is kept beside it as a cross-check.
+    """
     exposure, deadline = exposure_s(scenario)
     seeds = tuple(seed_statistic(scenario.id, run, exposure) for run in runs)
-    negatives, negatives_from = nominal_statistics(control, exposure, draws=draws)
+    resampled: list[float] = []
+    if matched:
+        negatives, negatives_from = nominal_statistics(matched, exposure, draws=draws)
+        negatives_from = "matched"
+        resampled, _ = nominal_statistics(control, exposure, draws=draws)
+    else:
+        negatives, negatives_from = nominal_statistics(control, exposure, draws=draws)
     positives = [s.peak_score for s in seeds]
     curve = roc_curve(positives, negatives, negatives_from)
+    cross_check = roc_curve(positives, resampled, "pooled_runs") if resampled else None
     full = scenario.timeline.duration_s - (scenario.timeline.inject_at_s or 0.0)
     unbounded = None
     if deadline and full > exposure:
@@ -373,6 +403,7 @@ def scenario_metrics(
         roc=curve,
         roc_unbounded=unbounded,
         unbounded_exposure_s=full,
+        roc_resampled=cross_check,
         tpr=rate_at(positives, h),
         fpr=rate_at(negatives, h),
         h=h,
@@ -387,6 +418,7 @@ def suite_metrics(
     *,
     h: float | None = None,
     draws: int = DEFAULT_POOLED_DRAWS,
+    matched: Mapping[str, Sequence[SeedRun]] | None = None,
 ) -> SuiteMetrics:
     """Metrics for every faulted scenario of a suite run, plus the aggregates.
 
@@ -403,7 +435,16 @@ def suite_metrics(
     for scenario_id, (scenario, runs) in sorted(runs_by_scenario.items()):
         if scenario_id == CONTROL_ID or not runs:
             continue
-        measured.append(scenario_metrics(scenario, runs, control, h=threshold, draws=draws))
+        measured.append(
+            scenario_metrics(
+                scenario,
+                runs,
+                control,
+                h=threshold,
+                draws=draws,
+                matched=() if matched is None else matched.get(scenario_id, ()),
+            )
+        )
     pooled = [s.peak_score for m in measured for s in m.seeds]
     nominal = nominal_peaks(control)
     shortest = min((m.exposure_s for m in measured), default=0.0)
@@ -464,10 +505,11 @@ def write_csv(metrics: SuiteMetrics, directory: Path) -> list[Path]:
             "exposure_s",
             "exposure_from",
             "h",
-            "tpr",
-            "fpr",
+            "tpr_window",
+            "fpr_window",
             "fpr_per_30_days",
             "auc",
+            "auc_resampled",
             "auc_unbounded",
             "unbounded_exposure_s",
             "positives",
@@ -489,6 +531,7 @@ def write_csv(metrics: SuiteMetrics, directory: Path) -> list[Path]:
                 _round(m.fpr),
                 _round(m.fpr_per_30_days),
                 _round(m.roc.auc),
+                None if m.roc_resampled is None else _round(m.roc_resampled.auc),
                 None if m.roc_unbounded is None else _round(m.roc_unbounded.auc),
                 m.unbounded_exposure_s if m.roc_unbounded is not None else None,
                 m.roc.positives,
@@ -510,6 +553,7 @@ def write_csv(metrics: SuiteMetrics, directory: Path) -> list[Path]:
                 metrics.h,
                 _round(metrics.tpr),
                 _round(metrics.fpr),
+                None,
                 None,
                 None,
                 None,
@@ -599,7 +643,7 @@ def plot(metrics: SuiteMetrics, directory: Path) -> list[Path]:
             # good at some threshold cannot be read as the shipped detector.
             axes.plot([m.fpr], [m.tpr], marker="o", markersize=5, color=line.get_color())
     axes.set_xlabel("FPR — fração das exposições nominais de mesma duração")
-    axes.set_ylabel("TPR — fração das sementes com falha")
+    axes.set_ylabel("TPR — fração das sementes com falha dentro da janela")
     axes.set_title(f"ROC do CUSUM por cenário (ponto: h = {metrics.h:g})")
     axes.set_xlim(-0.02, 1.02)
     axes.set_ylim(-0.02, 1.02)
@@ -646,6 +690,7 @@ def summary_lines(metrics: SuiteMetrics) -> list[str]:
         auc = "unmeasured" if m.roc.auc is None else f"{m.roc.auc:.3f}"
         tpr = "n/a" if m.tpr is None else f"{m.tpr:.0%}"
         fpr = "n/a" if m.fpr is None else f"{m.fpr:.2%}"
+        window = f"{m.exposure_s / 60:.0f} min"
         delay = "-" if m.delay_median_s is None else f"{m.delay_median_s / 60:.0f} min"
         wide = ""
         if m.roc_unbounded is not None and m.roc_unbounded.auc is not None:
@@ -656,7 +701,7 @@ def summary_lines(metrics: SuiteMetrics) -> list[str]:
         lines.append(
             f"     {m.id} AUC {auc} over {m.roc.positives}+/{m.roc.negatives}- "
             f"({m.roc.negatives_from}, {m.exposure_s / 60:.0f} min) "
-            f"TPR {tpr} FPR {fpr} median delay {delay}{wide}"
+            f"TPR({window}) {tpr} FPR({window}) {fpr} median delay {delay}{wide}"
         )
     pooled_tpr = "n/a" if metrics.tpr is None else f"{metrics.tpr:.0%}"
     pooled_fpr = "n/a" if metrics.fpr is None else f"{metrics.fpr:.2%}"
@@ -673,8 +718,8 @@ def log_fields(metrics: SuiteMetrics) -> dict[str, object]:
     """The metrics as one structured-log object, for `twin.suite_run`."""
     return {
         "h": metrics.h,
-        "tpr": _round(metrics.tpr),
-        "fpr": _round(metrics.fpr),
+        "tpr_window": _round(metrics.tpr),
+        "fpr_window": _round(metrics.fpr),
         "nominal_runs": metrics.nominal_runs,
         "nominal_days": round(metrics.nominal_days, 2),
         "unmeasured_auc": list(metrics.missing),
@@ -683,10 +728,11 @@ def log_fields(metrics: SuiteMetrics) -> dict[str, object]:
             {
                 "id": m.id,
                 "exposure_s": m.exposure_s,
-                "tpr": _round(m.tpr),
-                "fpr": _round(m.fpr),
+                "tpr_window": _round(m.tpr),
+                "fpr_window": _round(m.fpr),
                 "fpr_per_30_days": _round(m.fpr_per_30_days),
                 "auc": _round(m.roc.auc),
+                "auc_resampled": (None if m.roc_resampled is None else _round(m.roc_resampled.auc)),
                 "auc_unbounded": (None if m.roc_unbounded is None else _round(m.roc_unbounded.auc)),
                 "positives": m.roc.positives,
                 "negatives": m.roc.negatives,

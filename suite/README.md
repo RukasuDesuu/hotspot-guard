@@ -22,7 +22,7 @@ firmware, compilada na hora):
 
 ```bash
 R="uv run --project backend python suite/run_suite.py"
-$R --log run.jsonl                                   # a suíte inteira, ~6 min
+$R --log run.jsonl                                   # a suíte inteira, ~11 min
 $R --scenario F-001 --seeds 2                        # um cenário, rápido
 $R --driver recorded --scenario F-001 --db wokwi/.wokwi/state.db
 $R --log run.jsonl --metrics-dir metrics/          # + CSV e PNG da 5.3
@@ -35,12 +35,13 @@ $R --log run.jsonl --metrics-dir metrics/          # + CSV e PNG da 5.3
 - **Critérios de frequência são medidos sobre `seeds` sementes de ruído** (TPR, acerto da
   classificação, taxa de falso alarme); os demais valem em toda semente. A N-001 é uma taxa sobre
   100 × 24 h somados, não uma contagem numa run: ver o comentário no YAML.
-- **Custo de relógio.** Somadas as sementes, a suíte é ~191 dias simulados (F-001/F-002/F-004
-  20 × 24 h, F-003 30 dias, F-005 24 h, N-001 100 × 24 h). Na compressão de 60× do firmware, em
-  série, isso é ~76 h de parede — e a semente do sensor é fixa em tempo de compilação, então pelo
-  ESP32 cada semente seria um build. A 5.2 resolveu isso dirigindo a planta de host (o mesmo C++,
-  compilado aqui): 0,79 ms por passo pela rota real, a suíte inteira em ~6 min. O caminho do ESP32
-  é o driver `recorded`, que julga uma sessão gravada pelo mesmo avaliador.
+- **Custo de relógio.** Somadas as sementes, a suíte é ~331 dias simulados (F-001/F-002/F-004/F-005
+  20 × 24 h, F-003 5 × 30 dias, N-001 100 × 24 h), mais os 150 dias do braço nominal que a ROC da
+  F-003 exige — ~481 dias ao todo. Na compressão de 60× do firmware, em série, isso seria ~192 h de
+  parede, e a semente do sensor é fixa em tempo de compilação, então pelo ESP32 cada semente seria
+  um build. A 5.2 resolveu isso dirigindo a planta de host (o mesmo C++, compilado aqui): 0,79 ms
+  por passo pela rota real, **a suíte inteira em ~11 min**, com a F-003 como caminho crítico. O
+  caminho do ESP32 é o driver `recorded`, que julga uma sessão gravada pelo mesmo avaliador.
 - **Cada run leva um dia simulado de condicionamento antes do cenário.** A carência do detector é
   5·τ_o ≈ 12,5 h, e a injeção às 6 h da spec §9 cairia dentro dela; o aquecimento é de 24 h para o
   "6 h" continuar sendo a mesma hora do perfil diário. Nada dele conta como evidência.

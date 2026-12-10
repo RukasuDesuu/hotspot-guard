@@ -32,12 +32,20 @@ Quatro escolhas, todas registradas no docstring do módulo:
 3. **O braço nominal recebe a mesma exposição.** O pico sobre 24 h de planta
    sadia é maior que o pico sobre 45 min da mesma planta — a estatística de
    Page passeia para cima com a exposição, que é do que trata o ARL₀. Então os
-   negativos são construídos com a duração da janela positiva, a partir do
-   cenário de controle (N-001): em **blocos disjuntos** quando a janela cabe num
-   run nominal, e por **reamostragem** (`pooled_runs`: o máximo de
-   `ceil(exposição / run)` runs nominais sorteados sem reposição, 200 sorteios,
-   semente fixa) quando não cabe — é o caso só da F-003, que decide em
-   30 dias sobre runs nominais de 24 h.
+   negativos têm a duração da janela positiva:
+   - **blocos disjuntos** da N-001 quando a janela cabe num run nominal;
+   - **braço casado** (`matched`) quando não cabe: o runner roda a planta sadia
+     por exatamente a janela, com sementes próprias — é o caso só da F-003, que
+     decide em 30 dias contra os runs de 24 h da N-001. Custa um run de 30 dias
+     por semente e é o que uma reamostragem **não** pode ser: o acumulador de
+     Page não zera na virada do dia, então o maior pico de 30 dias nominais
+     separados é um limite inferior do pico de 30 dias seguidos — reamostrar
+     favorece o detector;
+   - **reamostragem** (`pooled_runs`: máximo de `ceil(exposição / run)` runs
+     nominais sorteados sem reposição, 200 sorteios, semente fixa) quando não
+     há braço casado. Fica ao lado do casado como conferência (`auc_resampled`):
+     o casado tem poucas exposições honestas e a reamostragem muitas e
+     otimistas, então os dois cercam a resposta.
 4. **Número não medível é reportado, nunca chutado.** Sem N-001 na execução não
    há negativos: AUC, FPR e agregados saem nulos com o motivo, a mesma regra do
    `twin.criteria`. A AUC é a estatística de postos (Mann-Whitney, empates
@@ -49,17 +57,28 @@ O FPR daqui é **probabilidade por exposição**, que não é o critério da N-0
 
 ## 2. A medição
 
-Execução completa da suíte em `76ddd1d` + a 5.2, driver `host`, 191,25 dias
-simulados, **4 min 58 s** de parede, `h = 12`, aquecimento de 1 dia:
+Execução completa da suíte em `76ddd1d` + a 5.2, driver `host`, 331,25 dias
+simulados nos cenários mais 150 dias do braço casado da F-003, **11 min 4 s** de
+parede (a F-003 sozinha são 11 min e é o caminho crítico), `h = 12`, aquecimento
+de 1 dia:
 
-| Cenário | Sementes | Janela | Negativos | TPR @ h=12 | FPR @ h=12 | **AUC** | AUC sem prazo | Atraso mediano |
+| Cenário | Sementes | Janela | Negativos | TPR na janela | FPR na janela | **AUC** | AUC sem prazo | Atraso mediano |
 |---|---|---|---|---|---|---|---|---|
 | F-001 Ventilador queimado | 20 | 45 min (prazo) | 3 200 blocos | 15 % | 0 % | **0,895** | 1,000 (18 h) | 54 min |
 | F-002 Radiador obstruído | 20 | 90 min (prazo) | 1 600 blocos | 100 % | 0 % | **1,000** | 1,000 (18 h) | 20 min |
-| F-003 Envelhecimento do óleo | 1 | 30 dias (prazo) | 200 sorteios | 100 % | 0 % | **1,000** | — | 5,72 dias |
+| F-003 Envelhecimento do óleo | 5 | 30 dias (prazo) | 5 casados | 100 % | 0 % | **1,000** | — | 5,72 dias (pior: 7,6) |
 | F-004 Bias no sensor | 20 | 18 h (run) | 100 blocos | 100 % | 0 % | **1,000** | — | 1 min |
-| F-005 Sobrecarga cíclica | 1 | 18 h (run) | 100 blocos | 0 % | 0 % | 0,950 | — | — |
-| **Agregado (62 sementes com falha)** | | | | **71 %** | **0 %** | | | |
+| F-005 Sobrecarga cíclica | 20 | 18 h (run) | 100 blocos | 0 % | 0 % | 0,574 | — | — |
+| **Agregado (85 sementes com falha)** | | | | **56 %** | **0 %** | | | |
+
+A F-003 dá AUC 1,000 tanto no braço casado (5 contra 5) quanto na reamostragem
+de conferência (`auc_resampled`, 5 contra 200): aqui as duas concordam.
+
+**TPR na janela não é o `true_positive_rate` da spec §9**, e por isso as colunas
+do CSV se chamam `tpr_window`/`fpr_window`. O critério da suíte conta qualquer
+alarme depois da injeção, sem prazo — na F-001 ele lê 20/20 (100 %) enquanto a
+TPR da ROC, que só conta alarme dentro dos 45 min, lê 15 %. São duas perguntas,
+não uma contradição; qual delas a spec §9 quer é item da #94.
 
 FPR agregado medido sobre 100 dias nominais pontuados, na menor janela da
 execução (45 min): **0 de 3 200 exposições**, coerente com os 0,27 falsos
@@ -88,28 +107,28 @@ FPR 0, e para chegar a TPR 85 % em 45 min seria preciso descer o limiar a 5,21,
 que é FPR de 14,7 % por exposição de 45 min — ~141 falsos alarmes por 30 dias,
 contra o < 1 da spec §12.
 
-**A F-005 não é invisível, é insuficiente.** A 4.4 concluiu que a sobrecarga
-não aparece no resíduo porque planta e twin integram a mesma EDO com o mesmo K.
-A AUC de 0,950 (uma semente contra 100 exposições nominais de 18 h) mostra que o
-pico fica acima de 95 das 100 — há sinal, vindo da não linearidade do hotspot —
-mas ele morre ordens de grandeza abaixo de `h`: TPR 0 % em `h = 12`. A conclusão
-da 4.4 não muda (o alarme crítico que a spec §9 pede precisa de uma regra de
-limite de carga/hotspot, que não é do CUSUM); o que muda é a precisão da frase.
-Com uma semente só, o intervalo dessa AUC é largo — leia como "há sinal", não
-como 0,950 ± nada.
+**A F-005 confirma a conclusão da 4.4, e uma semente quase a desmentiu.** Com
+uma semente só, a AUC dava 0,950 e parecia haver sinal da sobrecarga no
+resíduo; com as 20 sementes que o YAML passou a declarar, dá **0,574** — perto
+do 0,5 do acaso. Era variação de uma amostra, não sinal. A conclusão da 4.4
+fica como estava: planta e twin integram a mesma EDO com o mesmo K, a
+sobrecarga não aparece no resíduo, e o alarme crítico que a spec §9 pede precisa
+de uma regra de limite de carga/hotspot que não é do CUSUM. Fica também a
+lição: **uma semente não mede uma AUC.**
 
-**F-003 e F-005 rodam com uma semente.** É o que os YAMLs declaram (`seeds`
-ausente ⇒ 1). Para a F-003 isso dá uma AUC de um positivo contra 200 exposições
-nominais reamostradas: mede, mas com intervalo largo. Subir `seeds` nesses dois
-cenários é mudança de YAML (5.1), não da 5.3 — anotado na #94.
+**Sementes dos cenários.** F-003 passou de 1 para 5 e F-005 de 1 para 20 nos
+YAMLs. A F-003 não vai às 20 dos outros por custo de relógio: cada semente são
+30 dias simulados a ~2,6 s por dia, e a ROC ainda roda o braço casado da mesma
+duração — 5 + 5 runs põem a F-003 em 11 min, 20 + 20 seriam ~45. A AUC da F-003
+é, portanto, 5 positivos contra 5 negativos: 25 pares, intervalo largo, e é o
+que diz a linha `positives`/`negatives` do CSV.
 
 ## 4. O que esta medição não cobre
 
-- **A reamostragem de 30 dias é uma reamostragem.** Para a F-003 os negativos
-  são máximos de grupos de 30 runs nominais de 24 h sorteados entre 100, não 30
-  dias nominais corridos. Vale sob independência entre sementes sobre o mesmo
-  perfil determinístico, que é o que o braço nominal da suíte é; um run nominal
-  de 30 dias corridos mediria sem a hipótese.
+- **O braço casado da F-003 tem 5 exposições.** São 30 dias nominais corridos
+  cada uma, sem hipótese nenhuma em cima, mas 5 negativos dão resolução de 20 %
+  em FPR. A reamostragem de conferência (200 exposições) cobre a resolução e é
+  otimista pelo motivo do §1; as duas concordam em AUC 1,000 nesta execução.
 - **O twin é a placa com covariância zero**, a convenção de toda medição
   publicada da Fase 4 (`suite-5-2.md` §3): a banda é só o σ do sensor, e um
   ajuste real daria banda mais larga, logo TPR não maior e AUC não maior. O
