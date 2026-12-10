@@ -294,6 +294,15 @@ test('dreno do backlog não mostra o estado da amostra atrasada como atual', asy
   assert.equal(p.elements.alarm.className, 'card a-crit');
 });
 
+test('backend fora com backlog crescendo é resposta velha, não dreno', async () => {
+  const data = response(60, 60000, { alarm: 'critical', hypothesis: 'cooling_loss' });
+  data.link.backlog = 60;
+  const p = await page(data);
+  assert.equal(p.elements.alarm.className, 'card');
+  assert.match(p.elements.why.textContent, /Sem resposta recente do twin \(há 60 s\)/);
+  assert.doesNotMatch(p.elements.why.textContent, /amostras atrás/);
+});
+
 test('o card distingue ESP32 inacessível de resposta inutilizável do twin', async () => {
   const p = await page(response(60, 0, { alarm: 'warning', hypothesis: 'cooling_loss' }));
   p.context.fetch = async () => { throw new Error('offline'); };
