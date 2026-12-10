@@ -115,11 +115,17 @@ class SeedRun:
         first to the last scored step instead counted that stretch and made the
         rate optimistic, which is what the review of #111 found.
 
-        A pair separated by more than two cadences contributes nothing: beyond
-        that the route resets the accumulators (`CUSUM_RESET_GAP_S`), so no
-        evidence crossed the hole and no episode could have opened inside it.
-        The cadence is read off the run (the median spacing of its steps)
-        rather than imported, because a recorded run owns its own.
+        A pair separated by more than two cadences contributes nothing. Two is
+        where the route resets the accumulators (`CUSUM_RESET_GAP_S`, two
+        sample periods), so beyond it no evidence crossed the hole. The cadence
+        is the run's own — the median spacing of its steps — and not that
+        constant, so that a recording at another rate is still measured against
+        itself; the two agree on every path that exists today, because the
+        firmware posts at the profile step. They would part on a recording
+        slower than the reset gap, where every step resets and this sum would
+        call contiguous a pair that carried nothing across. No episode can open
+        under that regime (an accumulator restarted at zero would need a single
+        sample past `h`), so the bound stays an upper one.
         """
         steps = self.measured
         if len(steps) < 2:

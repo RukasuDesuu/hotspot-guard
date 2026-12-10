@@ -101,14 +101,16 @@ EXIT_ERROR: Final = 2
 # missing and that matter most: a firmware checkout the C++ compiler refuses
 # raises the first (it is a `SubprocessError`, not an `OSError`), a worker the
 # kernel killed raises the second, and both used to surface as "the detector
-# failed a metric" — the one distinction the nightly job of 5.5 needs.
+# failed a metric" — the one distinction the nightly job of 5.5 needs. A
+# missing dependency is not in this list: it is caught where it can happen, so
+# that a broken import inside the twin still raises instead of reading as "the
+# environment could not run this".
 RUN_ERRORS: Final = (
     ScenarioError,
     AssertionError,
     OSError,
     subprocess.SubprocessError,
     BrokenProcessPool,
-    ImportError,
 )
 
 Driver = Literal["host", "recorded"]
@@ -711,7 +713,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     5.2 asks of the exit code. `1` means the suite ran and something failed the
     metric, `2` that it could not be run at all (a scenario that does not load,
     a missing recording, no compiler for the plant, a worker the kernel killed,
-    a `--metrics-dir` with no matplotlib to write it). The two are different
+    a `--metrics-dir` with no matplotlib to write it, which is turned into one
+    of them where it happens). The two are different
     because a nightly job has to tell a red detector from a broken checkout —
     see `RUN_ERRORS`, which is the list of the second kind.
     """
@@ -781,7 +784,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # environment) is a run that did not produce what it was asked for,
         # which is exit code 2 and not "a criterion failed".
         if args.metrics_dir is not None:
-            _write_metrics(log, scenarios, results, args.metrics_dir)
+            try:
+                _write_metrics(log, scenarios, results, args.metrics_dir)
+            except ImportError as error:
+                raise ScenarioError(f"--metrics-dir needs matplotlib: {error}") from error
     except RUN_ERRORS as error:
         log.write("suite_error", error=str(error))
         print(f"run_suite: {error}", file=sys.stderr)

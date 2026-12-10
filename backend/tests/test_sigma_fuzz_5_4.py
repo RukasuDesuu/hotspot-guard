@@ -93,7 +93,7 @@ def test_a_mismatch_that_is_not_a_ratio_is_refused() -> None:
     # The body drives the C++ plant and the real route; hypothesis cannot
     # shrink a wall-clock cost, and the function under test holds no state
     # between examples.
-    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
+    suppress_health_check=[HealthCheck.too_slow],
 )
 @given(sigma_k=st.floats(min_value=sigma_fuzz.SIGMA_LOW_K, max_value=sigma_fuzz.SIGMA_HIGH_K))
 def test_the_detector_s_input_is_standard_at_any_declared_sigma(sigma_k: float) -> None:

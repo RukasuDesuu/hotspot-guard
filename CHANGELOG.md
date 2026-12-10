@@ -426,9 +426,9 @@ de versão.
   #111). A compilação da planta levanta `CalledProcessError`, que é `SubprocessError` e não
   `OSError`, então um checkout sem compilador era relatado como "um critério reprovou" — justamente
   a distinção que o job noturno da 5.5 precisa. A lista virou `twin.suite_run.RUN_ERRORS` (inclui
-  `BrokenProcessPool`, para um worker morto, e `ImportError`), e a escrita das métricas da 5.3
-  passou para dentro dela: um `--metrics-dir` sem matplotlib é uma execução que não entregou o que
-  foi pedido.
+  `BrokenProcessPool`, para um worker morto), e a escrita das métricas da 5.3 passou para dentro
+  dela: um `--metrics-dir` sem matplotlib é uma execução que não entregou o que foi pedido, e vira
+  erro de execução onde acontece, para que um import quebrado dentro do twin continue estourando.
 
 ### Alterado
 - `firmware/tools/plant_trajectory.cpp --fault` passa a usar a degradação de
