@@ -408,6 +408,10 @@ class RecordedStep:
     alarm: Alarm
     hypothesis: FaultHypothesis | None
     scored: bool
+    # Largest of the four accumulators, the statistic the alarm thresholds
+    # (`CusumState.score`); 0.0 on a step that was not scored. The ROC of 5.3
+    # sweeps it, which is why the log has to give it back and not only `alarm`.
+    score: float = 0.0
 
 
 class TrialConflict(Exception):
@@ -871,7 +875,8 @@ class TwinStore:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT s.t, s.I_load, s.life_consumed_s, c.alarm, c.hypothesis,"
-                " c.oil_pos IS NOT NULL FROM steps s"
+                " c.oil_pos IS NOT NULL,"
+                " max(c.oil_pos, c.oil_neg, c.hs_pos, c.hs_neg) FROM steps s"
                 " LEFT JOIN step_cusum c ON c.session_id = s.session_id AND c.t = s.t"
                 " WHERE s.session_id = ? ORDER BY s.t",
                 (session_id,),
@@ -884,6 +889,7 @@ class TwinStore:
                 alarm=Alarm.none if row[3] is None else Alarm(row[3]),
                 hypothesis=None if row[4] is None else FaultHypothesis(row[4]),
                 scored=bool(row[5]),
+                score=0.0 if row[6] is None else row[6],
             )
             for row in rows
         ]

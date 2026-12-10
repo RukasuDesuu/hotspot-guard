@@ -11,6 +11,33 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **Suíte: métricas do detector — atraso, TPR, FPR e ROC (#31, tarefa 5.3).** `--metrics-dir <dir>`
+  no runner escreve, a partir da execução que acabou de rodar, `metrics-summary.csv`,
+  `detection-delay.csv` (uma linha por semente), `roc.csv` e dois PNGs de 300 dpi (ROC por cenário
+  com o ponto de operação marcado, atraso por semente contra o prazo da spec §9). O código é
+  `twin.metrics`, puro sobre o que o twin já respondeu, e **não decide o código de saída**: o
+  veredito continua sendo dos critérios da spec §9. A ROC varre `h` sobre a estatística do CUSUM (o
+  maior dos quatro acumuladores), uma decisão por run e não por amostra, dentro da janela de
+  decisão do cenário, contra um braço nominal **construído com a mesma exposição**: blocos disjuntos da N-001 quando a
+  janela cabe num run nominal, e um **braço casado** — planta sadia rodada por exatamente a janela,
+  com sementes próprias — quando não cabe (F-003, que decide em 30 dias), com a reamostragem de
+  runs curtos ficando ao lado como conferência, porque o acumulador de Page não zera na virada do
+  dia e reamostrar favorece o detector. Sem a N-001 na execução, AUC e FPR saem nulos com o motivo.
+  As colunas da ROC são `tpr_window`/`fpr_window` e não `tpr`/`fpr`: o critério `true_positive_rate`
+  da spec §9 conta qualquer alarme após a injeção, sem prazo, e na F-001 lê 100 % onde a TPR da ROC
+  lê 15 % — duas perguntas, não uma contradição.
+  **Medido sobre a suíte inteira (`h = 12`):** AUC 1,000 em F-002, F-003 e F-004, **0,895 na
+  F-001** — que com o prazo levantado dá 1,000, ou seja, a falha é separável e o que não cabe nos
+  45 min da spec §9 é o prazo, a mesma causa dos 54 min de mediana da 5.2. TPR agregado de 56 %
+  sobre 85 sementes com falha e **0 falso positivo em 3 200 exposições nominais** de 45 min
+  (100 dias nominais pontuados). A F-005 fica em AUC 0,574, perto do acaso, o que **confirma** a
+  conclusão da 4.4 de que a sobrecarga não aparece no resíduo — com a semente única de antes a
+  mesma AUC dava 0,950 e parecia o contrário. Com isso o **Gate 5 → 6 ("AUC > 0,95 para
+  F-001..F-004") não passa hoje, só pela F-001**. Protocolo, figuras e o que a medição não cobre em
+  `docs/validation/metrics-5-3.md`. Junto vão as sementes que os cenários não declaravam
+  (`suite/scenarios/`): **F-003 de 1 para 5** e **F-005 de 1 para 20** — uma semente não mede uma
+  AUC. A suíte inteira passa de ~5 min para **11 min**, com a F-003 (5 runs de 30 dias mais o braço
+  casado de outros 5) como caminho crítico. `/twin/*` não muda, logo não há bump de versão da API.
 - **Suíte: runner headless `suite/run_suite.py` (#30, tarefa 5.2).** Roda os cenários da
   spec §9 de ponta a ponta, escreve um log estruturado JSONL (uma linha por cenário, por semente e
   por critério) e sai `0` só com tudo verde, `1` com critério reprovado e `2` quando a suíte não

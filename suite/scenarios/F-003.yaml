@@ -9,5 +9,11 @@ fault:
 timeline:
   duration_s: 2613600  # 6 h + 30 dias
   inject_at_s: 21600
+# Cinco sementes, e não as 20 dos outros cenários de falha, por custo de relógio:
+# cada semente são 30 dias simulados (~2,6 s por dia simulado pela rota real, medido
+# na 5.3), e a ROC ainda roda um braço nominal da mesma duração — 5 + 5 runs põem a
+# F-003 em ~13 min, que é o caminho crítico da suíte; 20 sementes seriam ~45 min.
+# Com uma semente só (como estava), a AUC do Gate 5 → 6 saía de um único positivo.
+seeds: 5
 criteria:
   - {kind: detection_delay, alarm: warning, max_delay_s: 2592000}  # ≤ 30 dias

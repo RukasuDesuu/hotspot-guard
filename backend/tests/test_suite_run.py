@@ -140,6 +140,11 @@ def test_a_recorded_run_is_judged_as_the_run_that_made_it(tmp_path: Path) -> Non
     )
     assert recorded.outcome.passed
     assert recorded.outcome.outcomes[0].measured == direct.outcomes[0].measured
+    # The CUSUM statistic survives the store too, or the ROC of 5.3 would read
+    # zeros off a recorded run while the host driver read the real scores.
+    inside = [step for step in live if step.t >= warmup_s]
+    assert [step.score for step in recorded.runs[0].measured] == [step.score for step in inside]
+    assert max(step.score for step in inside) > 0.0
     assert recorded.seeds[0].steps == int(duration_s / SAMPLE_PERIOD_S) + 1 - int(
         warmup_s / SAMPLE_PERIOD_S
     )
@@ -247,3 +252,73 @@ def test_a_seed_report_summarizes_what_the_window_saw() -> None:
     assert report.worst_alarm in (str(Alarm.warning), str(Alarm.critical))
     assert report.alarm_episodes >= 1
     assert report.life_consumed_h > 0.0
+
+
+def test_metrics_dir_writes_the_csv_and_png_of_5_3(tmp_path: Path) -> None:
+    """The CLI leg of 5.3: the files land, and the metrics do not touch the verdict.
+
+    F-004 and N-001 at one seed each: the suite is red (both criteria are
+    frequencies over more seeds than this), and the metrics are still written,
+    because they measure the detector and never decide the exit code.
+    """
+    out = tmp_path / "metrics"
+    log = tmp_path / "metrics.jsonl"
+    code = suite_run.main(
+        [
+            "--scenario",
+            "F-004",
+            "--scenario",
+            "N-001",
+            "--seeds",
+            "1",
+            "--jobs",
+            "1",
+            "--metrics-dir",
+            str(out),
+            "--log",
+            str(log),
+            "--quiet",
+        ]
+    )
+    assert code == EXIT_FAILED
+    assert sorted(p.name for p in out.iterdir()) == [
+        "detection-delay.csv",
+        "detection-delay.png",
+        "metrics-summary.csv",
+        "roc.csv",
+        "roc.png",
+    ]
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    (measured,) = [e for e in events if e["event"] == "metrics"]
+    assert [s["id"] for s in measured["scenarios"]] == ["F-004"]
+    # One nominal run of 24 h, cut to the 18 h F-004 decides over.
+    assert measured["scenarios"][0]["negatives_from"] == "blocks"
+    assert measured["h"] == 12.0
+
+
+def test_a_long_decision_window_gets_a_nominal_arm_of_its_own_length() -> None:
+    """A window longer than a control run is matched, not resampled (5.3).
+
+    The scenario below decides over an hour against a control run of half an
+    hour, which is F-003's situation in miniature: 30 days against 24 h.
+    """
+    scenario = _scenario()
+    result = run_scenario_host(
+        scenario, warmup_s=DAY_S, control_duration_s=1800.0, nominal_arm_seeds=2
+    )
+    assert len(result.nominal_runs) == 2
+    for run in result.nominal_runs:
+        window = run.measured
+        # As long as the decision window, healthy, and scored throughout.
+        assert window[-1].t - window[0].t == pytest.approx(3600.0, abs=SAMPLE_PERIOD_S)
+        assert run.injected_at_s is None
+        assert all(step.alarm is Alarm.none for step in window)
+    # Its seeds are its own block, never the faulted run's.
+    assert {run.seed for run in result.nominal_runs}.isdisjoint(
+        {suite_run.DEFAULT_BASE_SEED + i for i in range(scenario.seeds)}
+    )
+
+
+def test_a_window_the_control_runs_cover_needs_no_arm() -> None:
+    result = run_scenario_host(_scenario(), warmup_s=DAY_S, control_duration_s=DAY_S)
+    assert result.nominal_runs == ()

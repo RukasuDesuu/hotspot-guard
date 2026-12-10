@@ -69,7 +69,7 @@ from typing import Final, Literal
 import numpy as np
 
 import twin.api as api
-from twin import host_plant
+from twin import host_plant, metrics
 from twin.alarm import Alarm
 from twin.criteria import DAY_S, ScenarioOutcome, SeedRun, Step, evaluate
 from twin.host_plant import FloatArray, PlantRun
@@ -85,6 +85,9 @@ DEFAULT_WARMUP_S: Final = DAY_S
 # trajectories differ, so the streams are independent across scenarios anyway,
 # and a fixed base makes a failing seed reproducible by number alone.
 DEFAULT_BASE_SEED: Final = 5_200
+# Where the seeds of a matched nominal arm start, far enough from the
+# scenario's own block that the two never overlap.
+NOMINAL_ARM_SEED_OFFSET: Final = 1_000
 SUITE_SESSION: Final = "suite"
 
 EXIT_OK: Final = 0
@@ -114,6 +117,16 @@ class SeedReport:
 class ScenarioResult:
     outcome: ScenarioOutcome
     seeds: tuple[SeedReport, ...]
+    # The runs themselves, because the metrics of 5.3 sweep the CUSUM
+    # statistic over them and `SeedReport` is only what the log prints.
+    runs: tuple[SeedRun, ...]
+    # Healthy-plant runs as long as this scenario's decision window, when that
+    # window is longer than a control run of the suite (only F-003, which
+    # decides over 30 days against N-001's 24 h). Without them the nominal arm
+    # of the ROC would have to be resampled out of short runs, which assumes
+    # the accumulator carries nothing across a day boundary — and it does.
+    # Empty whenever the control runs already cover the window.
+    nominal_runs: tuple[SeedRun, ...]
     injected_at_s: float | None
     window_s: tuple[float, float]
     baseline_life_h: float | None
@@ -218,6 +231,7 @@ def post_run(
                 hypothesis=answer.fault_hypothesis,
                 life_consumed_h=answer.life_consumed_h,
                 scored=answer.detection_eligible,
+                score=max(answer.cusum_pos, answer.cusum_neg),
             )
         )
     return steps
@@ -262,18 +276,53 @@ def _baseline_life_h(duration_s: float, window: tuple[float, float]) -> float:
     return inside[-1].life_consumed_h - inside[0].life_consumed_h
 
 
+def _nominal_arm(duration_s: float, seeds: int, base_seed: int, warmup_s: float) -> list[SeedRun]:
+    """`seeds` healthy-plant runs of `duration_s`, for a ROC's nominal arm.
+
+    Same plant, same warm-up and same route as a scenario run, with no fault
+    and no bias: what differs between the seeds is the sensor noise alone. One
+    trajectory serves every seed, as everywhere else in this runner.
+    """
+    plant = host_plant.plant_run(warmup_s + duration_s)
+    arm: list[SeedRun] = []
+    for index in range(seeds):
+        seed = base_seed + index
+        oil, hs = plant.measure(seed)
+        with twin_session() as store:
+            activate_nominal_fit(store)
+            steps = post_run(plant, oil, hs)
+        arm.append(
+            SeedRun(
+                seed=seed,
+                steps=tuple(steps),
+                window_from_s=warmup_s,
+                window_to_s=warmup_s + duration_s,
+                injected_at_s=None,
+            )
+        )
+    return arm
+
+
 def run_scenario_host(
     scenario: Scenario,
     *,
     seeds: int | None = None,
     warmup_s: float = DEFAULT_WARMUP_S,
     base_seed: int = DEFAULT_BASE_SEED,
+    control_duration_s: float | None = None,
+    nominal_arm_seeds: int | None = None,
 ) -> ScenarioResult:
     """Run one scenario against the firmware's plant and judge it.
 
     The trajectory is computed once and read by every seed, because the plant
     is deterministic and only the sensors are not — which is what makes 100
     seeds of N-001 affordable.
+
+    `control_duration_s` is how long one run of the control scenario is. When
+    this scenario decides over a longer window than that, a nominal arm of the
+    window's own length is run here (`nominal_arm_seeds`, as many seeds as the
+    scenario by default), so the ROC of 5.3 can compare like with like instead
+    of resampling short runs.
     """
     started = time.perf_counter()
     window = (warmup_s, warmup_s + scenario.timeline.duration_s)
@@ -316,9 +365,22 @@ def run_scenario_host(
         if any(isinstance(c, LifeRatio) for c in scenario.criteria)
         else None
     )
+    exposure, _ = metrics.exposure_s(scenario)
+    arm: list[SeedRun] = []
+    if control_duration_s is not None and exposure > control_duration_s:
+        arm = _nominal_arm(
+            exposure,
+            n_seeds if nominal_arm_seeds is None else nominal_arm_seeds,
+            # Its own seed block, so a nominal arm never shares a noise stream
+            # with the faulted run it is compared against.
+            base_seed + NOMINAL_ARM_SEED_OFFSET,
+            warmup_s,
+        )
     return ScenarioResult(
         outcome=evaluate(scenario, runs, baseline),
         seeds=tuple(_report(run) for run in runs),
+        runs=tuple(runs),
+        nominal_runs=tuple(arm),
         injected_at_s=injected_at_s,
         window_s=window,
         baseline_life_h=baseline,
@@ -358,6 +420,7 @@ def run_scenario_recorded(
             hypothesis=row.hypothesis,
             life_consumed_h=row.life_consumed_s / 3600.0,
             scored=row.scored,
+            score=row.score,
         )
         for row in recorded
     )
@@ -379,6 +442,8 @@ def run_scenario_recorded(
     return ScenarioResult(
         outcome=evaluate(scenario, [run], baseline),
         seeds=(_report(run),),
+        runs=(run,),
+        nominal_runs=(),
         injected_at_s=injected_at_s,
         window_s=window,
         baseline_life_h=baseline,
@@ -427,6 +492,12 @@ def _log_result(log: _Log, result: ScenarioResult) -> None:
         window_s=list(result.window_s),
         injected_at_s=result.injected_at_s,
         baseline_life_h=result.baseline_life_h,
+        # The matched nominal arm of 5.3 is simulated time this scenario spent
+        # and `simulated_days` does not count, because it is not the scenario.
+        nominal_arm_runs=len(result.nominal_runs),
+        nominal_arm_days=round(
+            sum(r.window_to_s - r.window_from_s for r in result.nominal_runs) / DAY_S, 3
+        ),
         wall_s=round(result.wall_s, 2),
         seeds=[asdict(seed) for seed in result.seeds],
     )
@@ -441,7 +512,51 @@ def _log_result(log: _Log, result: ScenarioResult) -> None:
         )
 
 
-def _host_worker(task: tuple[Scenario, int | None, float, int, bool]) -> ScenarioResult:
+def _write_metrics(
+    log: _Log,
+    scenarios: Sequence[Scenario],
+    results: Sequence[ScenarioResult],
+    directory: Path,
+) -> None:
+    """Quantify the detector over what the run produced (WBS 5.3).
+
+    Separate from the verdict on purpose: the metrics are a measurement of the
+    detector and never decide the exit code, which belongs to the criteria of
+    spec §9 alone. A run of a subset of the suite still gets its numbers; the
+    ones it cannot measure — an AUC with no control scenario in the run — come
+    out null with a reason, from `twin.metrics`.
+    """
+    by_id = {s.id: s for s in scenarios}
+    runs: dict[str, tuple[Scenario, Sequence[SeedRun]]] = {
+        r.outcome.id: (by_id[r.outcome.id], r.runs) for r in results if r.outcome.id in by_id
+    }
+    arms = {r.outcome.id: r.nominal_runs for r in results if r.nominal_runs}
+    report = metrics.suite_metrics(runs, matched=arms)
+    written = metrics.write_csv(report, directory) + metrics.plot(report, directory)
+    log.write(
+        "metrics",
+        directory=str(directory),
+        files=[written_path.name for written_path in written],
+        **metrics.log_fields(report),
+    )
+    for line in metrics.summary_lines(report):
+        print(line)
+
+
+@dataclass(frozen=True, slots=True)
+class _HostTask:
+    """One scenario's arguments, as they cross into a worker process."""
+
+    scenario: Scenario
+    seeds: int | None
+    warmup_s: float
+    base_seed: int
+    twin_log: bool
+    control_duration_s: float | None
+    nominal_arm_seeds: int | None
+
+
+def _host_worker(task: _HostTask) -> ScenarioResult:
     """ProcessPoolExecutor entry point: one scenario per process.
 
     Per scenario and not per seed, because the plant trajectory is shared by
@@ -451,9 +566,15 @@ def _host_worker(task: tuple[Scenario, int | None, float, int, bool]) -> Scenari
     it under `fork`, but not under every start method a future Python may
     default to, and the difference would be hundreds of lines on stderr.
     """
-    scenario, seeds, warmup_s, base_seed, twin_log = task
-    _twin_log_level(twin_log)
-    return run_scenario_host(scenario, seeds=seeds, warmup_s=warmup_s, base_seed=base_seed)
+    _twin_log_level(task.twin_log)
+    return run_scenario_host(
+        task.scenario,
+        seeds=task.seeds,
+        warmup_s=task.warmup_s,
+        base_seed=task.base_seed,
+        control_duration_s=task.control_duration_s,
+        nominal_arm_seeds=task.nominal_arm_seeds,
+    )
 
 
 def _twin_log_level(twin_log: bool) -> None:
@@ -515,6 +636,19 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=min(len(os.sched_getaffinity(0)), 6),
         help="scenarios in parallel (host driver)",
+    )
+    parser.add_argument(
+        "--nominal-arm-seeds",
+        type=int,
+        help=(
+            "seeds of the nominal arm run for a scenario whose decision window is longer "
+            "than a control run (default: as many as the scenario)"
+        ),
+    )
+    parser.add_argument(
+        "--metrics-dir",
+        type=Path,
+        help="write the CSV and PNG metrics of 5.3 to this directory",
     )
     parser.add_argument("--log", type=Path, help="write the structured log to this file")
     parser.add_argument(
@@ -578,8 +712,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             _log_result(log, results[0])
         else:
+            # How long one control run is: the window a nominal arm has to
+            # beat before the metrics would have to resample it. Unknown when
+            # the control scenario is not part of this run, and then no arm is
+            # built — the metrics say so instead of inventing one.
+            control_duration_s = next(
+                (s.timeline.duration_s for s in scenarios if s.id == metrics.CONTROL_ID), None
+            )
             tasks = [
-                (s, args.seeds, args.warmup_s, args.base_seed, args.twin_log) for s in scenarios
+                _HostTask(
+                    scenario=s,
+                    seeds=args.seeds,
+                    warmup_s=args.warmup_s,
+                    base_seed=args.base_seed,
+                    twin_log=args.twin_log,
+                    control_duration_s=control_duration_s,
+                    nominal_arm_seeds=args.nominal_arm_seeds,
+                )
+                for s in scenarios
             ]
             if args.jobs > 1 and len(tasks) > 1:
                 with ProcessPoolExecutor(max_workers=args.jobs) as pool:
@@ -598,6 +748,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"run_suite: {error}", file=sys.stderr)
         log.close()
         return EXIT_ERROR
+    if args.metrics_dir is not None:
+        _write_metrics(log, scenarios, results, args.metrics_dir)
     failed = [r.outcome.id for r in results if not r.outcome.passed]
     log.write(
         "suite",

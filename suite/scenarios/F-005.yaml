@@ -7,6 +7,9 @@ name: Sobrecarga cíclica
 fault:
   type: F-005
   effect: {k_scale: 1.3}
+# Vinte sementes como F-001/F-002/F-004: são 24 h cada, ~50 s somados, e com uma
+# semente só a medição da 5.3 (AUC 0,950 com TPR 0 %) ficava sem intervalo nenhum.
+seeds: 20
 criteria:
   - {kind: alarm_reached, alarm: critical}
   # Vida consumida > 2× a que o modelo integra sobre o perfil diário nominal.
