@@ -434,6 +434,39 @@ O runner é `twin.suite_run`, chamado por `suite/run_suite.py`; o que cada crit�
   `tests/plant_mirror.py`): o runner precisa dele e não é teste. Nenhum comportamento muda, e as
   baterias das 2.6, 3.4 e 4.4 seguem lendo a mesma trajetória.
 
+### Decisões da 5.3 (medidas, não escolhidas)
+
+Medições, figuras e limitações em [`docs/validation/metrics-5-3.md`](validation/metrics-5-3.md).
+O código é `twin.metrics`, acionado por `suite/run_suite.py --metrics-dir <dir>`.
+
+- **As métricas não decidem nada.** O código de saída continua sendo dos critérios da spec §9
+  (`twin.criteria`); a 5.3 quantifica o detector ao lado deles. Separado de propósito: medir e
+  julgar na mesma função é como se perde a liberdade de medir o que reprova.
+- **A ROC é uma varredura de `h` sobre a estatística do CUSUM** — o maior dos quatro acumuladores,
+  que é exatamente o número que a máquina de alarme compara com `h`. Uma curva sobre `alarm` teria
+  um ponto só, o de operação. **Uma decisão por run, não por amostra:** a estatística de um run é o
+  pico dentro da janela de decisão, porque uma ROC por amostra contaria como erro as amostras logo
+  depois da injeção, onde um detector correto ainda não acumulou nada — isso é o atraso de
+  acumulação de Page, que já é medido exatamente como atraso de detecção.
+- **A janela de decisão é o prazo do próprio cenário** (`detection_delay.max_delay_s`), ou todo o
+  trecho após a injeção quando o cenário não tem prazo. As duas leituras são reportadas quando
+  diferem, e a diferença é o diagnóstico: separa "a falha é invisível para a estatística" de "a
+  falha é visível, mas não dentro do prazo".
+- **O braço nominal recebe a mesma exposição.** O pico de Page passeia para cima com a exposição
+  (é do que trata o ARL₀), então comparar 45 min de falha com 24 h de planta sadia mediria duração
+  de janela, não detecção. Os negativos saem da N-001 em blocos disjuntos do tamanho da janela, ou
+  por reamostragem de runs nominais quando a janela é maior que um run (F-003, 30 dias).
+- **Número não medível sai nulo com o motivo**, como na 5.2: sem a N-001 na execução não há braço
+  nominal, logo não há FPR nem AUC. A AUC é a estatística de postos (Mann-Whitney, empates
+  contando meio), não a área do polígono desenhado, para não depender de como a curva foi
+  amostrada.
+- **O Gate 5 → 6 não passa hoje, e só pela F-001.** F-002, F-003 e F-004 dão AUC 1,000; a F-001 dá
+  0,895 contra a barra de 0,95 — e **1,000** com o prazo levantado. Não é uma quarta evidência: é
+  a mesma coisa que os 54 min de mediana da 5.2 e os 1,57 σ em 30 min da 4.3, em outra unidade.
+  O detector enxerga a F-001; o prazo de 45 min é que não combina com a injeção às 06 h. Baixar o
+  limiar para levar a TPR de 45 min a 85 % custaria ~141 falsos alarmes por 30 dias contra o < 1 da
+  spec §12. Definir a condição sob a qual esse prazo é medido segue item em aberto na #94.
+
 ---
 
 ## Fase 6 — Entrega (12 h)

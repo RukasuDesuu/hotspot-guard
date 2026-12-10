@@ -77,6 +77,11 @@ class Step:
     hypothesis: FaultHypothesis | None
     life_consumed_h: float
     scored: bool
+    # The statistic the state machine compares against h: the largest of the
+    # four accumulators (`CusumState.score`). The alarm is a thresholded view
+    # of it, so a criterion reads `alarm` and only the ROC of 5.3 reads this.
+    # Zero on a step the detector did not score, where there is no evidence.
+    score: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

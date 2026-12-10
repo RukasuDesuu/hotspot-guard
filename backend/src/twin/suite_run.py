@@ -69,7 +69,7 @@ from typing import Final, Literal
 import numpy as np
 
 import twin.api as api
-from twin import host_plant
+from twin import host_plant, metrics
 from twin.alarm import Alarm
 from twin.criteria import DAY_S, ScenarioOutcome, SeedRun, Step, evaluate
 from twin.host_plant import FloatArray, PlantRun
@@ -114,6 +114,9 @@ class SeedReport:
 class ScenarioResult:
     outcome: ScenarioOutcome
     seeds: tuple[SeedReport, ...]
+    # The runs themselves, because the metrics of 5.3 sweep the CUSUM
+    # statistic over them and `SeedReport` is only what the log prints.
+    runs: tuple[SeedRun, ...]
     injected_at_s: float | None
     window_s: tuple[float, float]
     baseline_life_h: float | None
@@ -218,6 +221,7 @@ def post_run(
                 hypothesis=answer.fault_hypothesis,
                 life_consumed_h=answer.life_consumed_h,
                 scored=answer.detection_eligible,
+                score=max(answer.cusum_pos, answer.cusum_neg),
             )
         )
     return steps
@@ -319,6 +323,7 @@ def run_scenario_host(
     return ScenarioResult(
         outcome=evaluate(scenario, runs, baseline),
         seeds=tuple(_report(run) for run in runs),
+        runs=tuple(runs),
         injected_at_s=injected_at_s,
         window_s=window,
         baseline_life_h=baseline,
@@ -358,6 +363,7 @@ def run_scenario_recorded(
             hypothesis=row.hypothesis,
             life_consumed_h=row.life_consumed_s / 3600.0,
             scored=row.scored,
+            score=row.score,
         )
         for row in recorded
     )
@@ -379,6 +385,7 @@ def run_scenario_recorded(
     return ScenarioResult(
         outcome=evaluate(scenario, [run], baseline),
         seeds=(_report(run),),
+        runs=(run,),
         injected_at_s=injected_at_s,
         window_s=window,
         baseline_life_h=baseline,
@@ -439,6 +446,36 @@ def _log_result(log: _Log, result: ScenarioResult) -> None:
             detail=criterion.detail,
             measured=criterion.measured,
         )
+
+
+def _write_metrics(
+    log: _Log,
+    scenarios: Sequence[Scenario],
+    results: Sequence[ScenarioResult],
+    directory: Path,
+) -> None:
+    """Quantify the detector over what the run produced (WBS 5.3).
+
+    Separate from the verdict on purpose: the metrics are a measurement of the
+    detector and never decide the exit code, which belongs to the criteria of
+    spec §9 alone. A run of a subset of the suite still gets its numbers; the
+    ones it cannot measure — an AUC with no control scenario in the run — come
+    out null with a reason, from `twin.metrics`.
+    """
+    by_id = {s.id: s for s in scenarios}
+    runs: dict[str, tuple[Scenario, Sequence[SeedRun]]] = {
+        r.outcome.id: (by_id[r.outcome.id], r.runs) for r in results if r.outcome.id in by_id
+    }
+    report = metrics.suite_metrics(runs)
+    written = metrics.write_csv(report, directory) + metrics.plot(report, directory)
+    log.write(
+        "metrics",
+        directory=str(directory),
+        files=[written_path.name for written_path in written],
+        **metrics.log_fields(report),
+    )
+    for line in metrics.summary_lines(report):
+        print(line)
 
 
 def _host_worker(task: tuple[Scenario, int | None, float, int, bool]) -> ScenarioResult:
@@ -515,6 +552,11 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=min(len(os.sched_getaffinity(0)), 6),
         help="scenarios in parallel (host driver)",
+    )
+    parser.add_argument(
+        "--metrics-dir",
+        type=Path,
+        help="write the CSV and PNG metrics of 5.3 to this directory",
     )
     parser.add_argument("--log", type=Path, help="write the structured log to this file")
     parser.add_argument(
@@ -598,6 +640,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"run_suite: {error}", file=sys.stderr)
         log.close()
         return EXIT_ERROR
+    if args.metrics_dir is not None:
+        _write_metrics(log, scenarios, results, args.metrics_dir)
     failed = [r.outcome.id for r in results if not r.outcome.passed]
     log.write(
         "suite",

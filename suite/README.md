@@ -11,7 +11,11 @@ Populada na Fase 5 — ver `docs/plano-twin-transformador.md` §3, "Fase 5 — S
   `backend/src/twin/suite_run.py` (runner) e `criteria.py` (o que cada critério conta), onde ruff,
   `mypy --strict` e o pytest alcançam. `--help` lista as opções; o que a execução obrigou a decidir
   está em `docs/validation/suite-5-2.md`.
-- `report_gen.py` — métricas (TPR/FPR, curva ROC), CSV + plots.
+- métricas da tarefa 5.3 — `--metrics-dir <dir>` no runner escreve atraso de detecção, TPR, FPR
+  e curva ROC com AUC em três CSVs e dois PNGs (300 dpi). O código é
+  `backend/src/twin/metrics.py`; o que a ROC significa para um CUSUM e os números medidos estão em
+  `docs/validation/metrics-5-3.md`.
+- `report_gen.py` — relatório PDF por run (Fase 6, tarefa 6.1).
 
 Precisa do ambiente do backend (o twin é importado) e de um compilador C++ (a planta é a do
 firmware, compilada na hora):
@@ -21,6 +25,7 @@ R="uv run --project backend python suite/run_suite.py"
 $R --log run.jsonl                                   # a suíte inteira, ~6 min
 $R --scenario F-001 --seeds 2                        # um cenário, rápido
 $R --driver recorded --scenario F-001 --db wokwi/.wokwi/state.db
+$R --log run.jsonl --metrics-dir metrics/          # + CSV e PNG da 5.3
 ```
 
 ## O que os cenários medem (e o que não medem)
@@ -42,4 +47,7 @@ $R --driver recorded --scenario F-001 --db wokwi/.wokwi/state.db
 - **Hoje a suíte reprova**, em dois critérios já conhecidos: a F-001 detecta em 54 min de mediana
   contra os 45 min da spec, e a F-005 não alarma (planta e twin integram a mesma EDO a partir do
   mesmo K). Números e protocolo em `docs/validation/suite-5-2.md`; os dois itens estão na #94.
+- **As métricas não decidem nada.** O código de saída é dos critérios da spec §9; a 5.3 mede o
+  detector ao lado deles. O que ela não consegue medir sai nulo com o motivo — sem a N-001 na
+  execução não há braço nominal, logo não há FPR nem AUC.
 

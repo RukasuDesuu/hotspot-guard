@@ -140,6 +140,11 @@ def test_a_recorded_run_is_judged_as_the_run_that_made_it(tmp_path: Path) -> Non
     )
     assert recorded.outcome.passed
     assert recorded.outcome.outcomes[0].measured == direct.outcomes[0].measured
+    # The CUSUM statistic survives the store too, or the ROC of 5.3 would read
+    # zeros off a recorded run while the host driver read the real scores.
+    inside = [step for step in live if step.t >= warmup_s]
+    assert [step.score for step in recorded.runs[0].measured] == [step.score for step in inside]
+    assert max(step.score for step in inside) > 0.0
     assert recorded.seeds[0].steps == int(duration_s / SAMPLE_PERIOD_S) + 1 - int(
         warmup_s / SAMPLE_PERIOD_S
     )
@@ -247,3 +252,45 @@ def test_a_seed_report_summarizes_what_the_window_saw() -> None:
     assert report.worst_alarm in (str(Alarm.warning), str(Alarm.critical))
     assert report.alarm_episodes >= 1
     assert report.life_consumed_h > 0.0
+
+
+def test_metrics_dir_writes_the_csv_and_png_of_5_3(tmp_path: Path) -> None:
+    """The CLI leg of 5.3: the files land, and the metrics do not touch the verdict.
+
+    F-004 and N-001 at one seed each: the suite is red (both criteria are
+    frequencies over more seeds than this), and the metrics are still written,
+    because they measure the detector and never decide the exit code.
+    """
+    out = tmp_path / "metrics"
+    log = tmp_path / "metrics.jsonl"
+    code = suite_run.main(
+        [
+            "--scenario",
+            "F-004",
+            "--scenario",
+            "N-001",
+            "--seeds",
+            "1",
+            "--jobs",
+            "1",
+            "--metrics-dir",
+            str(out),
+            "--log",
+            str(log),
+            "--quiet",
+        ]
+    )
+    assert code == EXIT_FAILED
+    assert sorted(p.name for p in out.iterdir()) == [
+        "detection-delay.csv",
+        "detection-delay.png",
+        "metrics-summary.csv",
+        "roc.csv",
+        "roc.png",
+    ]
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    (measured,) = [e for e in events if e["event"] == "metrics"]
+    assert [s["id"] for s in measured["scenarios"]] == ["F-004"]
+    # One nominal run of 24 h, cut to the 18 h F-004 decides over.
+    assert measured["scenarios"][0]["negatives_from"] == "blocks"
+    assert measured["h"] == 12.0
