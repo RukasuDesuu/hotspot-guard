@@ -23,7 +23,7 @@ import twin.api
 from twin import suite_run
 from twin.alarm import Alarm
 from twin.criteria import DAY_S, SeedRun, evaluate
-from twin.host_plant import SAMPLE_PERIOD_S, fault_plant_run
+from twin.host_plant import SAMPLE_PERIOD_S, _plant_binary, fault_plant_run
 from twin.scenario import Scenario
 from twin.storage import TwinStore
 from twin.suite_run import (
@@ -322,3 +322,54 @@ def test_a_long_decision_window_gets_a_nominal_arm_of_its_own_length() -> None:
 def test_a_window_the_control_runs_cover_needs_no_arm() -> None:
     result = run_scenario_host(_scenario(), warmup_s=DAY_S, control_duration_s=DAY_S)
     assert result.nominal_runs == ()
+
+
+def test_a_plant_that_will_not_compile_exits_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A broken checkout is `2`, not `1` (review of #111).
+
+    The compiler is run through `subprocess.run(check=True)`, which raises
+    `CalledProcessError` — a `SubprocessError`, not an `OSError`, so it used to
+    fall through as "a criterion failed". `CXX` pointing at a program that
+    fails is how the review reproduced it.
+    """
+    monkeypatch.setenv("CXX", "/bin/false")
+    # The harness is compiled once per process and the result memoized, so a
+    # test that ran before this one would otherwise hand it a working binary.
+    # Clearing it again afterwards costs the next test one compile.
+    _plant_binary.cache_clear()
+    try:
+        assert (
+            suite_run.main(["--scenario", "F-002", "--seeds", "1", "--jobs", "1", "--quiet"])
+            == EXIT_ERROR
+        )
+    finally:
+        _plant_binary.cache_clear()
+
+
+def test_metrics_that_cannot_be_written_exit_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--metrics-dir` without matplotlib produced a verdict it had not written.
+
+    The metrics never decide the verdict, but a run asked for files it could
+    not produce did not run — the same distinction the nightly job needs.
+    """
+    monkeypatch.setattr(
+        suite_run.metrics,
+        "plot",
+        lambda *a, **k: (_ for _ in ()).throw(ImportError("no matplotlib")),
+    )
+    code = suite_run.main(
+        [
+            "--scenario",
+            "N-001",
+            "--seeds",
+            "1",
+            "--jobs",
+            "1",
+            "--metrics-dir",
+            str(tmp_path / "m"),
+            "--quiet",
+        ]
+    )
+    assert code == EXIT_ERROR

@@ -15,6 +15,11 @@ Populada na Fase 5 — ver `docs/plano-twin-transformador.md` §3, "Fase 5 — S
   e curva ROC com AUC em três CSVs e dois PNGs (300 dpi). O código é
   `backend/src/twin/metrics.py`; o que a ROC significa para um CUSUM e os números medidos estão em
   `docs/validation/metrics-5-3.md`.
+- fuzzing do σ do sensor (tarefa 5.4) — `python -m twin.sigma_fuzz` roda **a N-001** com o σ do
+  sensor sorteado por semente, log-uniforme em [0,10; 0,60] K e declarado ao twin, e agrupa os
+  episódios na taxa por 30 dias do próprio YAML. O código é `twin.sigma_fuzz` e a bateria de 100
+  sementes é `backend/tests/test_sigma_fuzz_5_4.py` (marcada `slow`, 1 min 17 s). Números e o que
+  um σ **mal declarado** custa em `docs/validation/sigma-fuzz-5-4.md`.
 - `report_gen.py` — relatório PDF por run (Fase 6, tarefa 6.1).
 
 Precisa do ambiente do backend (o twin é importado) e de um compilador C++ (a planta é a do
@@ -26,6 +31,7 @@ $R --log run.jsonl                                   # a suíte inteira, ~11 min
 $R --scenario F-001 --seeds 2                        # um cenário, rápido
 $R --driver recorded --scenario F-001 --db wokwi/.wokwi/state.db
 $R --log run.jsonl --metrics-dir metrics/          # + CSV e PNG da 5.3
+uv run --project backend python -m twin.sigma_fuzz --jobs 4   # fuzzing de sigma na N-001, ~1 min
 ```
 
 ## O que os cenários medem (e o que não medem)
@@ -48,6 +54,10 @@ $R --log run.jsonl --metrics-dir metrics/          # + CSV e PNG da 5.3
 - **Hoje a suíte reprova**, em dois critérios já conhecidos: a F-001 detecta em 54 min de mediana
   contra os 45 min da spec, e a F-005 não alarma (planta e twin integram a mesma EDO a partir do
   mesmo K). Números e protocolo em `docs/validation/suite-5-2.md`; os dois itens estão na #94.
+- **A taxa de falso alarme é σ-invariante — se o twin souber o σ.** A 5.4 mediu **0,30 falso
+  alarme por 30 dias** sobre 100 sementes com σ sorteado entre 0,10 K e 0,60 K, contra < 1 da spec
+  §12. Mas `z = resíduo/σ`: com o σ **mal declarado**, 8 % de subestimação já gasta o orçamento
+  inteiro, e ao dobro a taxa vai a ~960 por 30 dias. Ver `docs/validation/sigma-fuzz-5-4.md`.
 - **As métricas não decidem nada.** O código de saída é dos critérios da spec §9; a 5.3 mede o
   detector ao lado deles. O que ela não consegue medir sai nulo com o motivo — sem a N-001 na
   execução não há braço nominal, logo não há FPR nem AUC.

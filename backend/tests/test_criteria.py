@@ -380,3 +380,53 @@ def test_simulated_days_adds_the_windows_up() -> None:
     runs = [_run([(1441, *QUIET)], seed=i, window_from_s=0.0) for i in range(3)]
     outcome = evaluate(_scenario({"kind": "alarm_reached", "alarm": "warning"}), runs)
     assert outcome.simulated_days == pytest.approx(3.0, rel=1e-3)
+
+
+def test_scored_span_leaves_out_a_stretch_the_detector_did_not_score() -> None:
+    """A gap in the middle is not a false-alarm denominator (review of #111).
+
+    The Wokwi leg loses samples (#67/#68) and the detector restarts its grace
+    after one, so a run can score the first hour and the last and nothing in
+    between. Reading the span from the first to the last scored step counted
+    the hole and made the rate optimistic.
+    """
+    first_hour = _steps([(60, *QUIET)], start_s=0.0)
+    # Six hours the detector did not score, then one more scored hour.
+    dark = _steps([(360, *QUIET)], start_s=60 * PERIOD_S, scored_from_s=float("inf"))
+    last_hour = _steps([(60, *QUIET)], start_s=420 * PERIOD_S)
+    run = SeedRun(
+        seed=1,
+        steps=first_hour + dark + last_hour,
+        window_from_s=0.0,
+        window_to_s=480 * PERIOD_S,
+        injected_at_s=None,
+    )
+    # Two scored hours, not the eight the window spans. The two boundary pairs
+    # (scored, unscored) carry no evidence either, so each hour counts the 59
+    # gaps inside it.
+    assert run.scored_span_s == pytest.approx(2 * 59 * PERIOD_S)
+
+
+def test_scored_span_does_not_bridge_a_hole_between_two_scored_steps() -> None:
+    """Past two cadences the route resets the accumulators, so nothing crossed.
+
+    `CUSUM_RESET_GAP_S` is two sample periods: beyond it no evidence survives
+    the hole, so the hole is not time the detector was watching. One cadence of
+    jitter still counts, because the detector carries across it.
+    """
+    before = _steps([(10, *QUIET)], start_s=0.0)
+    after = _steps([(10, *QUIET)], start_s=3600.0)
+    run = SeedRun(
+        seed=1,
+        steps=before + after,
+        window_from_s=0.0,
+        window_to_s=3600.0 + 10 * PERIOD_S,
+        injected_at_s=None,
+    )
+    assert run.scored_span_s == pytest.approx(2 * 9 * PERIOD_S)
+
+
+def test_scored_span_of_an_uninterrupted_run_is_still_its_whole_window() -> None:
+    """The host driver has no gaps, so the published N-001 number does not move."""
+    run = _run([(1440, *QUIET)], injected_at_s=None)
+    assert run.scored_span_s == pytest.approx(1439 * PERIOD_S)
