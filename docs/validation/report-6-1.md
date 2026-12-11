@@ -80,8 +80,9 @@ sem essas bibliotecas falha com `OSError` e não com `ImportError`; os dois são
 capturados e viram um `ReportError` com a mensagem da biblioteca. Medido neste
 container: `libpango-1.0.so.0`, `libharfbuzz.so.0` e `libfontconfig.so.1`
 presentes, 119 fontes no `fc-list`, PDF renderizado sem instalar nada do
-sistema. A imagem `ubuntu-latest` da CI carrega as mesmas bibliotecas; é a run
-do PR que confirma.
+sistema. A imagem `ubuntu-latest` da CI carrega as mesmas bibliotecas:
+confirmado na run do #116 sobre `23b06bd`, verde nas duas pernas da matriz
+(3.11 e 3.12) sem nenhum passo de `apt`.
 
 Um detalhe de log: o weasyprint subconjunta as fontes pelo `fontTools`, que
 emite ~40 linhas INFO por render. Com o `configure_logging()` do backend ativo
