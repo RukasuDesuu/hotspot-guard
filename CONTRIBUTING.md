@@ -124,6 +124,13 @@ automaticamente; localmente, limpe com `git fetch --prune`.
 Se o PR ficar pronto mas faltar CI, `gh pr merge --auto --squash` agenda o merge para quando os
 checks passarem.
 
+As baterias de minutos (`pytest -m slow`: Gate 3 → 4, ensaio completo do firmware, fuzzing de σ) e
+a suíte de sistema **não** rodam nesses três jobs desde a tarefa 5.5 — rodam em
+`suite-nightly.yml`, por agendamento, e não são check obrigatório. Se o seu PR mexe no que elas
+medem (identificação, planta, sensores, detector, cenários), rode-as no seu branch antes de pedir
+review: aba **Actions → Suite (nightly) → Run workflow**, escolhendo o branch. O badge da suíte no
+README só lê as execuções agendadas, então um dispatch desses não mexe nele.
+
 ## Definition of Done
 
 Vale para todo PR ([plano](docs/plano-twin-transformador.md) §7):
