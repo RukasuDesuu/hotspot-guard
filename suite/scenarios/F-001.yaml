@@ -1,5 +1,11 @@
 # Spec §9: ventilador queimado — τ_o × 1.4. Timeline padrão (24 h, injeção às 6 h).
 #
+# O 1.4 não é número escolhido a dedo: a Tabela 4 da IEC 60076-7:2018 dá τ_o = 150 min
+# para ONAF e 210 min para ONAN de média potência, e 210/150 = 1,40 — esta falha é a
+# degradação ONAF → ONAN que a perda da ventilação forçada produz. Ela simplifica ao
+# mover só τ_o: a mesma tabela levaria τ_w de 7 para 10 min, e Δθ_or subiria também.
+# Ver spec §9, nota "De onde vem o fator da F-001".
+#
 # Medido na 4.3: com h = 12 e injeção às 06 h o `warning` sai em 48 min
 # (mediana, 400 sementes). Este critério reprova por 3 min, e o atraso varia de
 # 22 a 213 min conforme a hora da injeção. Ver docs/validation/alarm-4-3.md

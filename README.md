@@ -11,10 +11,13 @@ estão listadas em [`suite/known-failures.yaml`](suite/known-failures.yaml) e s�
 uma — qualquer outra falha, **ou uma dessas que volte a passar**, deixa o badge vermelho. Ver
 [`docs/validation/ci-nightly-5-5.md`](docs/validation/ci-nightly-5-5.md).
 
-Digital twin de um transformador de potência de distribuição (classe ONAN),
-rodando em paralelo a uma planta térmica simulada num ESP32 (Wokwi), com
-detecção de falhas incipientes via CUSUM sobre o resíduo térmico e estimativa
-de perda de vida útil da isolação (IEC 60076-7).
+Digital twin de um transformador de potência de média potência (definição 3.2 da
+IEC 60076-7:2018), resfriamento ONAF, rodando em paralelo a uma planta térmica
+simulada num ESP32 (Wokwi), com detecção de falhas incipientes via CUSUM sobre o
+resíduo térmico e estimativa de perda de vida útil da isolação. O modelo é a forma
+reduzida das equações (5) a (8) da norma, com k11 = k21 = k22 = 1; a §4.1 da
+[spec](docs/spec-twin-transformador.md) declara essa redução e os demais pontos de
+conformidade com a IEC 60076-7:2018.
 
 **Status:** o código das Fases 0 a 5 está na `main` — detecção, diagnóstico, suíte de sistema,
 métricas e relatório por run (ver [`CHANGELOG.md`](CHANGELOG.md) para o que cada tarefa entregou).
@@ -115,12 +118,15 @@ LSODA. Também estima dois estados iniciais de incômodo, sem supor equilíbrio:
 óleo e gradiente hotspot − óleo. A primeira leitura apenas inicia a busca;
 seu ruído não fica fixado como condição inicial de toda a janela.
 
-Os limites de busca térmica para esta unidade ONAN de referência são τ_o =
+Os limites de busca térmica para esta unidade ONAF de referência são τ_o =
 1.800–21.600 s, τ_w = 60–1.800 s, Δθ_or = 10–100 K e Δθ_hr = 5–60 K. São
 exclusão dura: um ótimo a menos de 1e-6 da faixa de um limite é recusado com
 `InvalidFit`, que lista todos os limites atingidos. São limites de engenharia
 que cercam os valores de placa e evitam ajustes absurdos; não são limites
-universais da IEC nem o critério posterior de qualificação de ±10%. R/x/y
+universais da IEC nem o critério posterior de qualificação de ±10%. Duas notas de
+conformidade sobre esses limites estão na §7 da spec: a Tabela 4 da norma não lista
+τ_w fora de 4–10 min, e um τ̂_w abaixo de 120 s deixaria a cadência de 60 s fora da
+regra de passo das cláusulas 6.4 e 8.2.3. R/x/y
 seguem fixos na placa, e os dois estados iniciais permanecem sem limites. A
 API não muda. A tarefa #21 trata separadamente da aceitação em ±10% da placa.
 

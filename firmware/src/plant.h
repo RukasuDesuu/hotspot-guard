@@ -25,7 +25,7 @@
 #include <stdint.h>
 
 // Parâmetros do modelo térmico. Valores nominais da unidade de referência de
-// 25 MVA ONAN (spec §4); ficam num struct, e não em constantes soltas, porque a
+// 25 MVA ONAF (spec §4); ficam num struct, e não em constantes soltas, porque a
 // injeção de falha da fase 4 age sobre eles (F-001 multiplica τ_o por 1.4).
 struct PlantParams {
   double tau_o_s;      // Constante de tempo do óleo, τ_o

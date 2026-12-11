@@ -37,7 +37,7 @@ h2{font-size:14px;margin:0 0 8px}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
 <body>
-<h1>Twin do transformador ONAN</h1>
+<h1>Twin do transformador ONAF</h1>
 <p id="status">Carregando…</p>
 <p class="notice">Visão parcial: a página busca o último estado a cada 0,75 s, e o ESP32 guarda uma amostra só. Amostras intermediárias, inclusive durante a drenagem do backlog, podem não aparecer. As linhas ligam apenas os pontos recebidos; não representam todas as amostras. Buracos na banda e no CUSUM são passos que o detector não pontuou.</p>
 <div class="card" id="alarm"><h2>Detecção</h2><p id="state">—</p><p id="hyp"></p><p id="why"></p></div>

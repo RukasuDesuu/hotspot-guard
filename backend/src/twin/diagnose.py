@@ -14,7 +14,7 @@ four patterns, and each one is a branch here:
 
 The spec's fourth pattern, a rise of σ_r with no bias, has no member in the
 contract's enum and spec §8 calls it "menos aplicável a trafo" (it describes a
-forced-oil pump, which an ONAN unit does not have), so it is deliberately not
+forced-oil pump, which an ONAF unit does not have), so it is deliberately not
 a branch. `None` is answered only while the alarm is `none`. Under an alarm
 the tree always names something, and what is left after the three tests is
 `cooling_loss`: a deviation on both channels that was not already in the day

@@ -1,13 +1,14 @@
 ---
 title: Digital Twin de Transformador de Potência com Detecção de Falhas
 plataforma: ESP32 (Wokwi) + serviço Python (FastAPI)
-norma-base: IEC 60076-7 (loading guide for oil-immersed transformers)
+norma-base: IEC 60076-7:2018 (loading guide for oil-immersed transformers)
 versão: 0.1
 ---
 
 # 1. Objetivo
 
-Implementar um digital twin de um transformador de potência (classe distribuição, ONAN) rodando em paralelo a uma planta simulada num ESP32, detectando falhas incipientes via análise estatística do resíduo térmico e estimando perda de vida útil da isolação.
+Implementar um digital twin de um transformador de potência (média potência pela definição 3.2 da
+IEC 60076-7:2018, resfriamento ONAF) rodando em paralelo a uma planta simulada num ESP32, detectando falhas incipientes via análise estatística do resíduo térmico e estimando perda de vida útil da isolação.
 
 # 2. Escopo
 
@@ -42,30 +43,123 @@ Implementar um digital twin de um transformador de potência (classe distribuiç
                                                     └──────────────────┘
 ```
 
-# 4. Modelo físico (IEC 60076-7)
+# 4. Modelo físico (IEC 60076-7:2018)
 
-**Óleo de topo:**
+O modelo é a **forma reduzida** das equações (5) a (8) da IEC 60076-7:2018: as três
+constantes térmicas da norma ficam em `k11 = k21 = k22 = 1`. A §4.1 declara essa redução,
+o que ela custa e por que ela é a escolha deste projeto — a norma a admite como caso
+particular, mas recomenda outros valores (Tabela 4), então a redução é declarada aqui em
+vez de ser descoberta por quem abrir o código.
+
+**Óleo de topo** — equação (5) da norma, com `k11 = 1`:
 $$\tau_o \frac{d\theta_o}{dt} = -(\theta_o - \theta_a) + \Delta\theta_{or}\left[\frac{1 + R K^2}{1+R}\right]^x$$
 
-**Ponto quente (hotspot):**
+**Ponto quente (hotspot)** — equações (6) a (9) da norma, com `k21 = 1` (o que anula a
+equação (8) e deixa um gradiente só, em vez da diferença de dois) e `k22 = 1`:
 $$\tau_w \frac{d\Delta\theta_h}{dt} = -\Delta\theta_h + \Delta\theta_{hr} K^y$$
 $$\theta_h = \theta_o + \Delta\theta_h$$
 
-**Parâmetros nominais (unidade de referência 25 MVA ONAN):**
+**Parâmetros nominais (unidade de referência 25 MVA ONAF):**
 
-| Símbolo         | Valor típico | Descrição                                  |
-|-----------------|--------------|--------------------------------------------|
-| τ_o             | 150 min      | Constante de tempo do óleo                 |
-| τ_w             | 7 min        | Constante de tempo do enrolamento          |
-| Δθ_or           | 55 K         | Elevação nominal do óleo                   |
-| Δθ_hr           | 23 K         | Gradiente hotspot-óleo nominal             |
-| R               | 6            | Razão perdas em carga / perdas em vazio    |
-| x               | 0.8          | Expoente do óleo (ONAN)                    |
-| y               | 1.3          | Expoente do enrolamento (ONAN)             |
-| K = I/I_r       | 0–1.5        | Fator de carga instantâneo                 |
+| Símbolo         | Valor típico | Descrição                                  | Origem na IEC 60076-7:2018                         |
+|-----------------|--------------|--------------------------------------------|----------------------------------------------------|
+| τ_o             | 150 min      | Constante de tempo do óleo                 | Tabela 4, coluna ONAF de média potência            |
+| τ_w             | 7 min        | Constante de tempo do enrolamento          | Tabela 4, coluna ONAF de média potência            |
+| Δθ_or           | 55 K         | Elevação nominal do óleo                   | específico da unidade, de ensaio de aquecimento (8.1.2) |
+| Δθ_hr           | 23 K         | Gradiente hotspot-óleo nominal             | específico da unidade: Δθ_hr = H·g_r (8.1.2 c, 8.1.4)   |
+| R               | 6            | Razão perdas em carga / perdas em vazio    | específico da unidade (símbolo R, cláusula 4)      |
+| x               | 0.8          | Expoente do óleo                           | Tabela 4, ONAN e ONAF                              |
+| y               | 1.3          | Expoente do enrolamento                    | Tabela 4, média potência                           |
+| K = I/I_r       | 0–1.5        | Fator de carga instantâneo                 | topo = limite de corrente da Tabela 3 para carregamento normal cíclico |
 
-**Perda de vida (referência 98 °C):**
+Os dois pares acima são coerentes entre si de um jeito que vale registrar: Δθ_or + Δθ_hr
+= 78 K é a elevação de hotspot admissível da IEC 60076-2 para resfriamento ON, e à
+temperatura ambiente de 20 °C dos exemplos dos anexos H e J da norma isso põe o hotspot
+em 98 °C na carga nominal, isto é **V = 1 exatamente**, que é o ponto de referência da
+equação (2). O ambiente que o firmware usa é outro — ver §4.1 d).
+
+**Perda de vida (referência 98 °C, papel não termoestabilizado):**
 $$V = 2^{(\theta_h - 98)/6}, \qquad L(t) = \int_0^t V(\tau)\, d\tau$$
+
+## 4.1 Conformidade com a IEC 60076-7:2018
+
+Esta subseção existe para que a frase "modelo IEC 60076-7" não seja lida como
+"implementação integral da IEC 60076-7". Cada item diz o que o projeto faz, o que a
+norma diz, e onde a diferença aparece.
+
+**a) Forma reduzida das equações (5) a (8).** A norma modela o gradiente de hotspot como
+a *diferença* de duas exponenciais (equações (6) a (8)): uma rápida, com constante
+`k22·τ_w`, e uma lenta, com constante `τ_o/k22`, que representa a inércia mecânica do
+óleo passando pelo ponto quente. O efeito combinado é o sobressinal da Figura 14 da
+norma: depois de um degrau de carga, `Δθ_h(t)/Δθ_hr` passa de 1 antes de assentar. Para
+ONAN e ONAF de média potência a Tabela 4 recomenda `k11 = 0,5`, `k21 = 2,0` e
+`k22 = 2,0`; este projeto usa 1, 1 e 1, e **não reproduz esse sobressinal**.
+
+A justificativa é da própria norma: a cláusula 8.2.2 diz que `k21`, `k22` e `τ_w` "can be
+defined only if the transformer is equipped with fibre optic sensors". A planta simulada
+não tem instrumentação de fibra óptica no enrolamento, e a maioria das unidades em campo
+também não — logo as três constantes não são identificáveis pelo ensaio que o projeto
+realiza (§7), e fixá-las em 1 é a hipótese que não inventa dado que não existe.
+
+Duas consequências a ter em mente ao ler os resultados:
+
+1. Pela equação (5) a dinâmica do óleo responde com `k11·τ_o`. Com `k11 = 1`, o τ_o que a
+   identificação (§7) estima **é** a constante observável do projeto; ela não é
+   comparável, sem conversão, a um τ_o de placa que tenha sido declarado sob `k11 = 0,5`.
+2. O sinal de ensaio degrau + PRBS é justamente a excitação que evidenciaria o
+   sobressinal. Ele identifica τ_o, τ_w, Δθ_or e Δθ_hr; não identifica `k21` nem `k22`.
+
+Planta e twin integram a mesma forma reduzida, então o resíduo, o CUSUM, a curva ROC e a
+vida consumida permanecem internamente válidos. A forma completa é trabalho futuro.
+
+**b) Isolação: papel kraft não termoestabilizado.** A cláusula 6.3 dá duas leis de
+envelhecimento: a equação (2), `V = 2^((θ_h−98)/6)`, para papel **não** termoestabilizado
+(definição 3.12), e a equação (3), de forma de Arrhenius, para papel termoestabilizado
+(definição 3.13), cuja referência de `V = 1` é 110 °C e não 98 °C. Este projeto adota a
+equação (2). A escolha não é cosmética: a 103 °C de hotspot a equação (2) dá V = 1,78 e a
+equação (3) dá V ≈ 0,44.
+
+**c) Modelo governado apenas pela temperatura.** A cláusula 6.3 declara que o modelo da
+norma "is based only on the insulation temperature as the controlling parameter", e
+remete ao Anexo A para umidade, oxigênio e acidez. O projeto fica na cláusula 6.3: não
+modela nenhum dos três, e óleo mineral é hipótese implícita (o Anexo M trata de óleos
+alternativos e está fora do escopo).
+
+**d) Temperatura ambiente fixa em 25 °C.** O firmware mantém θ_a constante em 25 °C
+(`main.cpp`), à espera de um perfil. A cláusula 8.3.1 pede o perfil real para uso
+dinâmico, e a ambiente ponderada anual θ_E da equação (27) para cálculo de
+envelhecimento; os exemplos dos anexos H e J usam 20 °C. Consequência a declarar junto de
+qualquer número de vida consumida: no pico do perfil nominal (K = 1,0) os 25 °C põem o
+hotspot em 103 °C e V em 1,78, de modo que a run "nominal" envelhece ~1,8× mais rápido
+que a referência da norma — a 20 °C o mesmo pico daria V = 1,00.
+
+**e) Limites das cláusulas 7.1 e 7.2 não são verificados.** A Tabela 2 limita, em
+carregamento normal cíclico de transformador de média potência, o hotspot a 120 °C e o
+óleo de topo a 105 °C; a Tabela 3 limita a corrente a 1,5 p.u. Nenhum dos três é avaliado
+pelo twin hoje. Nos parâmetros desta spec e a 25 °C de ambiente, em regime permanente,
+K = 1,3 põe o óleo em 104,8 °C e o hotspot em 137,1 °C, isto é 17 K acima do limite da
+Tabela 2 — e é exatamente o pico da F-005 (§9). Implementar as Tabelas 2 e 3 é a regra de
+limite que a §9 dessa suíte precisa para o alarme crítico da F-005, que o CUSUM não pode
+dar (§9); está registrado como pendência, não como algo já feito.
+
+**f) Classe da unidade.** 25 MVA trifásico é um transformador de **média potência** pela
+definição 3.2 (até 100 MVA). A definição 3.1 classifica como "small power transformer" a
+unidade *sem radiadores, trocadores ou tubos*, independentemente da potência — não é o
+caso. Por isso as colunas de média potência da Tabela 2, da Tabela 3 e da Tabela 4 são as
+que valem aqui, e y = 1,3 (e não o 1,6 da coluna de transformadores pequenos).
+
+**g) Solução numérica.** A cláusula 8.2.1 oferece dois caminhos equivalentes em
+princípio, as equações exponenciais (8.2.2) e as equações de diferenças (8.2.3), e aponta
+a segunda como a mais adequada a monitoração em tempo real. Este projeto integra as EDOs
+diretamente — RK4 na planta, LSODA no twin —, o que a própria cláusula 8.2.3 aponta como
+mais exato que o seu esquema: "there are theoretically more accurate numerical analysis
+solution methods ..., for example trapezoidal or Runge-Kutta methods".
+
+**h) Passo de integração.** As cláusulas 6.4 e 8.2.3 exigem passo menor que metade da
+menor constante de tempo do modelo. Com τ_w de placa (7 min) o limite é 210 s, e a
+cadência de uma amostra por 60 s simulados o respeita com folga. O limite inferior de τ̂_w
+na identificação (§7) tem de respeitar a mesma regra: um τ̂_w abaixo de 120 s tornaria a
+cadência de 60 s não conforme.
 
 # 5. Firmware (ESP32)
 
@@ -206,6 +300,13 @@ muda.
   A correção controla o erro da família sem exigir independência entre os
   parâmetros ([NIST](https://itl.nist.gov/div898/handbook/prc/section4/prc473.htm)).
 - Critério de aceitação do twin: cada parâmetro identificado deve cair dentro de ±10 % do valor de placa; caso contrário, alerta e não entra em serviço.
+- Limites de busca: engenharia, não normativos. Dois deles merecem nota contra a
+  IEC 60076-7:2018. A Tabela 4 não lista τ_w fora de 4 a 10 min em nenhuma coluna de
+  nenhum modo de resfriamento, e as cláusulas 6.4 e 8.2.3 exigem passo de integração
+  menor que τ_w/2 — com a cadência de 60 s, um τ̂_w abaixo de 120 s deixa a integração
+  da perda de vida fora da regra da norma. O limite inferior em vigor é menor que isso
+  (ver `identify.THERMAL_LOWER`), e elevá-lo é pendência registrada, não decisão já
+  tomada: o piso novo tem de ser medido contra o ensaio, não suposto.
 
 # 8. Detecção de falhas
 
@@ -271,7 +372,7 @@ muda.
      abaixo do twin na descida de cada ciclo
      (`docs/validation/diagnosis-4-4.md`).
   O terceiro padrão da lista acima não é um ramo: não tem membro no enum do
-  contrato e descreve bomba de óleo forçado, que a unidade ONAN não tem. A
+  contrato e descreve bomba de óleo forçado, que a unidade ONAF não tem. A
   hipótese é `null` só quando o alarme é `none`.
 - Estados de alarme (WBS 4.3): `none` (CUSUM < h), `warning` (h ≤ CUSUM < 2h), `critical` (CUSUM ≥ 2h).
 
@@ -287,6 +388,24 @@ Cada teste roda 24 h simuladas com perfil de carga padrão + falha injetada em t
 | F-004  | Bias sensor hotspot          | +2 K constante             | Classificação correta > 80 %          |
 | F-005  | Sobrecarga cíclica           | K_pico 1.0 → 1.3           | Alarme crítico; vida > 2× nominal     |
 | N-001  | Sem falha (controle)         | —                          | Falso alarme < 1 em 30 dias sim       |
+
+**De onde vem o fator da F-001.** A Tabela 4 da IEC 60076-7:2018 dá τ_o = 150 min para
+ONAF e 210 min para ONAN de média potência, e 210/150 = 1,40. Ou seja: a F-001 é a
+degradação ONAF → ONAN que a perda da ventilação forçada produz, e o fator 1,4 é a razão
+entre as duas colunas da Tabela 4, não um número escolhido a dedo. A falha simplifica ao
+mover só τ_o: a perda dos ventiladores também levaria τ_w de 7 para 10 min (mesma tabela)
+e elevaria Δθ_or. Como a falha é injetada só na planta, essa simplificação não cria
+divergência artificial entre planta e twin — mas é simplificação.
+
+**O alarme crítico da F-005 não é do detector.** Planta e twin integram a mesma EDO com o
+mesmo K, então uma sobrecarga não deixa resíduo e o CUSUM não a vê. O que caracteriza a
+F-005 é temperatura fora de limite, e o limite é normativo: Tabela 2 da cláusula 7.1
+(hotspot 120 °C, óleo de topo 105 °C em carregamento normal cíclico de média potência).
+Nos parâmetros da §4 e a 25 °C de ambiente, o pico de K = 1,3 da F-005 põe o hotspot em
+137,1 °C — 17 K acima. Note que o mesmo K = 1,3 **não** excede o limite de corrente de
+1,5 p.u. da Tabela 3, logo um critério de corrente sozinho não detectaria a F-005: o
+critério tem de ser de temperatura. A §4.1 e) registra que esses limites ainda não são
+avaliados pelo twin.
 
 CI: `pytest` + `hypothesis` pra fuzzing dos parâmetros de ruído. Cada PR roda a suíte, gera curva ROC, compara com baseline.
 

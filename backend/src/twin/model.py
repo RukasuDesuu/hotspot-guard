@@ -39,7 +39,7 @@ LSODA_LOCK = Lock()
 
 @dataclass(frozen=True)
 class TwinParams:
-    """Thermal parameters. Defaults are the 25 MVA ONAN nameplate (spec §4).
+    """Thermal parameters. Defaults are the 25 MVA ONAF nameplate (spec §4).
 
     Frozen because the identification of Fase 3 replaces the whole parameter
     set atomically; a twin mutated field by field could step with a τ_o from
@@ -61,8 +61,11 @@ class TwinParams:
     dtheta_or_k: float = 55.0  # Δθ_or, rated top-oil rise over ambient
     dtheta_hr_k: float = 23.0  # Δθ_hr, rated hotspot-to-oil gradient
     r_ratio: float = 6.0  # R, load losses / no-load losses
-    x_exp: float = 0.8  # x, oil exponent (ONAN)
-    y_exp: float = 1.3  # y, winding exponent (ONAN)
+    # Table 4 of IEC 60076-7:2018, medium-power ONAF column. The whole set is the
+    # reduced form of the standard's Equations (5)-(8), with k11 = k21 = k22 = 1;
+    # spec §4.1 a) declares that reduction and what it costs.
+    x_exp: float = 0.8  # x, oil exponent
+    y_exp: float = 1.3  # y, winding exponent
 
     def __post_init__(self) -> None:
         # A zero or negative τ turns the decay into growth and LSODA will
