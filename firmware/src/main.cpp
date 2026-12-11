@@ -145,7 +145,7 @@ void setup() {
   SubmitSample();
 
   g_next_tick_ms = millis();
-  Serial.println(F("plant: IEC 60076-7 ONAF, RK4 dt=1 s sim, compressao 60x"));
+  Serial.println(F("plant: IEC 60076-7 ONAN/ONAF, RK4 dt=1 s sim, compressao 60x"));
   // Seed e sigma/bias dos sensores (DoD da 1.3): é com esta linha que a média e
   // o desvio das leituras no Parquet do backend são conferidos offline.
   char sensors_line[256];  // Mesmo tamanho validado em test_sensors no pior caso

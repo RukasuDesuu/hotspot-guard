@@ -11,6 +11,62 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Modificado
+- **A IEC 60076-1:2011 e a IEC 60076-2:2011 entram na conformidade declarada (documentação).**
+  O #119 deixara um item pendente: o 78 K que o repositório atribuía à IEC 60076-2 não era
+  verificável, porque a IEC 60076-7 só diz que o limite daquela norma é menor que o da sua
+  Tabela 2 e não repete o valor. Com os textos das partes 1 e 2 em mão, o item fecha —
+  **confirmado** — e mais seis pontos passam a ter citação normativa. Nada do contrato
+  `/twin/*` muda e nenhuma constante física muda de valor.
+  - **Tabela 1 da IEC 60076-2:2011 confirma o 78 K**: elevação de ponto quente do enrolamento
+    78 K, líquido de topo 60 K, elevação média de enrolamento 65 K para ON../OF.. e 70 K para
+    OD.. Logo Δθ_or + Δθ_hr = 55 + 23 = 78 K é o limite de ponto quente **cheio**, e os 55 K de
+    óleo ficam 5 K abaixo do limite de topo. Duas correções ao que o #119 dizia: o limite de
+    78 K **não** depende do modo de resfriamento (só o de elevação média depende), e a
+    cláusula 6.2 amarra os limites a "continuous rated power, and 20 °C average yearly
+    temperature of the external cooling medium" — ou seja, a ambiente de referência de 20 °C
+    que o repositório vinha citando dos anexos H e J da parte 7 é também normativa na parte 2.
+  - **A designação passa a ser ONAN/ONAF.** A cláusula 4.1 da IEC 60076-2:2011 define a quarta
+    letra do código como N para convecção natural e F para circulação forçada por ventiladores
+    ou bombas, o que fecha normativamente o argumento do #119 de que uma unidade ONAN não tem
+    ventilador para queimar; e o exemplo da cláusula 4.2 descreve exatamente esta unidade:
+    "ONAN/ONAF. The transformer has a set of fans which may be put into service as desired at
+    high loading." A potência assinalada é a do modo de maior capacidade, o ONAF, e é a ela que
+    K = I/I_r se refere. Nova simplificação declarada na spec §4.1 i): a F-001 move os
+    parâmetros térmicos para os valores ONAN, mas **não** reduz I_r à potência assinalada do
+    modo ONAN, menor numa unidade real.
+  - **Por que x = 0,8 e y = 1,3, e não 0,9 e 1,6.** As duas normas tabelam expoentes homônimos
+    com valores diferentes: a Tabela 3 da IEC 60076-2:2011 dá x = 0,9, y = 1,6 (elevação média
+    de enrolamento) e z = 1,6 (gradiente) para ONAN e ONAF de média potência, contra os 0,8 e
+    1,3 da Tabela 4 da parte 7. Não é divergência a resolver: os da parte 2 corrigem resultados
+    de ensaio, são declarados conservadores e "intended only for reporting the temperature rise
+    during a test", e o y das duas normas não é a mesma grandeza. Declarado na spec §4.1 j).
+  - **Δθ_hr = 23 K ganhou origem obrigatória.** A IEC 60076-2:2011 define Δθ_h = Δθ_o + H·g com
+    H = Q·S (definições 3.15 a 3.17, Anexos A e B; a Figura B.2 põe Q entre 1,0 e 1,8 e o texto
+    toma S = 1 para enrolamento em disco sem anéis desviadores), e a cláusula 7.10.1 **exige**
+    que acima de 20/3 MVA por fase a elevação de ponto quente seja sempre determinada por
+    cálculo a partir do ensaio de aquecimento. 25 MVA trifásico são 8,33 MVA por fase, então os
+    23 K são o resultado desse estudo e não um H e um g declarados à parte. Fecha o item que o
+    #119 deixara como "número cru".
+  - **Sistema de isolação declarado:** classe 105 °C pela IEC 60085, imersa em óleo mineral ou
+    líquido sintético com ponto de fogo ≤ 300 °C (primeira letra O). E uma nuance que corrige a
+    leitura do tipo de papel: a mesma cláusula 6.2 diz que os limites da Tabela 1 valem "for
+    both kraft and upgraded paper" — o tipo de papel entra na lei de envelhecimento, não no
+    limite térmico.
+  - **O ambiente fixo de 25 °C ficou mais bem situado.** Pela cláusula 4.2 b) da
+    IEC 60076-1:2011 ele é condição normal de serviço (o limite é 40 °C em qualquer instante,
+    30 °C de média do mês mais quente, 20 °C de média anual): é ponto de operação lícito, e o
+    que fica inflado é só a linha de base de vida. Nota nova, para o dia em que alguém ler os
+    25 °C como média anual: a Tabela 2 da parte 2 manda corrigir *todos* os limites em −5 K
+    nesse caso, o que poria o limite de ponto quente em 73 K contra os 78 K de hoje.
+  - **Segunda confirmação de que 25 MVA não é "distribuição":** a nota da Tabela 3 da
+    IEC 60076-2:2011 define, para efeito daquela tabela, transformador de distribuição como o
+    de potência assinalada até 2 500 kVA inclusive. São dez vezes menos.
+  - **A IEC 60076-11 não se aplica** — é a parte de transformadores a seco, e esta unidade é
+    imersa em líquido. Registrado na spec §4.1, no README e no `CLAUDE.md` para que ninguém a
+    cite por engano.
+  - O artigo ganhou os itens f) a i) na §4.10, que passou a se chamar "Conformidade normativa e
+    limitações do modelo", a **IEC 60076-1** nas referências (agora citada no corpo, via o
+    ambiente de serviço) e a nota da Tabela 1 reescrita com o limite confirmado.
 - **Alinhamento declarado com a IEC 60076-7:2018 (documentação).** A revisão da 2ª edição da
   norma contra o repositório achou dez divergências, nenhuma corrigível só no código, e esta
   entrada registra o que passou a estar **declarado** em vez de implícito. Nada do contrato
