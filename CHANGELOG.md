@@ -17,7 +17,8 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `/twin/*` muda; nenhuma constante física muda de valor.
   - A unidade de referência passa a ser declarada **ONAF de média potência** (definição 3.2 da
     norma), e não "classe distribuição, ONAN": τ_o = 150 min e τ_w = 7 min são exatamente a
-    coluna ONAF da Tabela 4 (a de ONAN é 210 min e 10 min), e um "ventilador queimado" — a
+    coluna ONAF da Tabela 4 (a de ONAN de média potência é 210 min e 10 min; a de
+    transformadores pequenos, 180 min e 4 min), e um "ventilador queimado" — a
     F-001 da spec §9 — não existe num resfriamento ONAN, que é óleo natural e ar natural. Pela
     definição 3.1 a unidade também não é "pequena", classificação que depende da ausência de
     radiadores e não da potência. Sem a reclassificação, y = 1,3 (coluna de média potência)
@@ -34,7 +35,7 @@ de API exige bump dessa versão e uma entrada neste arquivo.
     planta e twin integram a mesma forma reduzida, resíduo, ROC e vida seguem internamente
     válidos. A forma completa é pendência, não dívida escondida.
   - A mesma §4.1 declara os outros seis pontos: isolação de **papel kraft não termoestabilizado**
-    (a cláusula 6.3 tem duas leis, e a equação (3), de papel termoestabilizado, daria V ≈ 0,44
+    (a cláusula 6.3 tem duas leis, e a equação (3), de papel termoestabilizado, daria V ≈ 0,48
     onde a nossa dá 1,78); modelo governado só pela temperatura (6.3, com o Anexo A como o que
     fica fora); ambiente fixo em 25 °C sem base em 8.3.1, que infla a linha de base de vida em
     ~1,8× contra os 20 °C dos anexos H e J; **os limites das Tabelas 2 e 3 não são avaliados**;
@@ -52,9 +53,12 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   - O artigo ganhou a §4.10 ("Conformidade com a IEC 60076-7:2018 e limitações do modelo"), uma
     coluna de origem na Tabela 1, a declaração do tipo de papel na §3.2 e a **IEC 60076-2** nas
     referências. Registra-se também a coerência que o conjunto de parâmetros já tinha e que
-    ninguém havia escrito: Δθ_or + Δθ_hr = 78 K é a elevação de ponto quente da IEC 60076-2 para
-    resfriamento ON, e a 20 °C de ambiente isso dá ponto quente de 98 °C na carga nominal, isto
-    é V = 1 exatamente — o ponto de referência da lei de envelhecimento.
+    ninguém havia escrito: a 20 °C de ambiente, que é o dos exemplos dos anexos H e J,
+    Δθ_or + Δθ_hr = 78 K dá ponto quente de 98 °C na carga nominal, isto é V = 1 exatamente — o
+    ponto de referência da lei de envelhecimento. Se esses 78 K coincidem com a elevação
+    admissível da IEC 60076-2 para resfriamento ON ficou como pendência marcada e **não** como
+    afirmação: a IEC 60076-7 só diz que o limite daquela norma é menor que o da sua Tabela 2
+    (Anexo C a)), e não temos o texto dela para conferir o valor.
   - O título do artigo e o da ficha de dados perderam o "ONAN": o modo de resfriamento não é a
     contribuição do trabalho, e o título deixa de afirmar o que o corpo precisava corrigir.
   - A §4.6/§4.10 g) do artigo passa a citar o **Anexo F.2** da norma, que prescreve exatamente

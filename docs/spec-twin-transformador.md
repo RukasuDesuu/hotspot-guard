@@ -72,11 +72,14 @@ $$\theta_h = \theta_o + \Delta\theta_h$$
 | y               | 1.3          | Expoente do enrolamento                    | Tabela 4, média potência                           |
 | K = I/I_r       | 0–1.5        | Fator de carga instantâneo                 | topo = limite de corrente da Tabela 3 para carregamento normal cíclico |
 
-Os dois pares acima são coerentes entre si de um jeito que vale registrar: Δθ_or + Δθ_hr
-= 78 K é a elevação de hotspot admissível da IEC 60076-2 para resfriamento ON, e à
-temperatura ambiente de 20 °C dos exemplos dos anexos H e J da norma isso põe o hotspot
-em 98 °C na carga nominal, isto é **V = 1 exatamente**, que é o ponto de referência da
-equação (2). O ambiente que o firmware usa é outro — ver §4.1 d).
+As duas elevações são coerentes entre si de um jeito que vale registrar: à temperatura
+ambiente de 20 °C dos exemplos dos anexos H e J da norma, Δθ_or + Δθ_hr = 78 K põe o
+hotspot em 98 °C na carga nominal, isto é **V = 1 exatamente**, que é o ponto de
+referência da equação (2). O ambiente que o firmware usa é outro — ver §4.1 d). Fica
+pendente conferir se esses 78 K coincidem com a elevação de hotspot admissível da
+IEC 60076-2 para resfriamento ON: a IEC 60076-7 só diz que o limite de ponto quente
+daquela norma é *menor* que o da sua Tabela 2 (Anexo C a)), e não repete o valor, que
+não foi verificado contra o texto da própria IEC 60076-2.
 
 **Perda de vida (referência 98 °C, papel não termoestabilizado):**
 $$V = 2^{(\theta_h - 98)/6}, \qquad L(t) = \int_0^t V(\tau)\, d\tau$$
@@ -117,7 +120,7 @@ envelhecimento: a equação (2), `V = 2^((θ_h−98)/6)`, para papel **não** te
 (definição 3.12), e a equação (3), de forma de Arrhenius, para papel termoestabilizado
 (definição 3.13), cuja referência de `V = 1` é 110 °C e não 98 °C. Este projeto adota a
 equação (2). A escolha não é cosmética: a 103 °C de hotspot a equação (2) dá V = 1,78 e a
-equação (3) dá V ≈ 0,44.
+equação (3) dá V ≈ 0,48 — fator ~3,7.
 
 **c) Modelo governado apenas pela temperatura.** A cláusula 6.3 declara que o modelo da
 norma "is based only on the insulation temperature as the controlling parameter", e

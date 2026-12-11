@@ -154,7 +154,8 @@ integral dessa taxa no tempo. A cláusula 6.3 da norma oferece duas leis: a equa
 aqui, vale para papel **não** termoestabilizado (definição 3.12), e a equação (3), de forma de
 Arrhenius completa, para papel termoestabilizado (definição 3.13), cuja referência de V = 1 é
 110 °C e não 98 °C. Este trabalho supõe isolação de papel kraft não termoestabilizado, e a escolha
-não é cosmética: a 103 °C de ponto quente a primeira lei dá V = 1,78 e a segunda V ≈ 0,44.
+não é cosmética: a 103 °C de ponto quente a primeira lei dá V = 1,78 e a segunda V ≈ 0,48, um
+fator de cerca de 3,7 na vida consumida.
 
 <!-- Equação (3): V = 2^((θ_h - 98)/6), com θ_h em °C — é a única equação do artigo em que a
      temperatura não é diferença, então a unidade precisa estar explícita ao lado da equação;
@@ -235,12 +236,16 @@ Fonte: IEC (2018) e elaborado pelos autores (ano). Nota: os valores entre parên
 placa em minutos; o código usa o SI, e é o valor em segundos que aparece nos registros de ensaio.
 A coluna de origem refere as tabelas e cláusulas da IEC 60076-7:2018.
 
-As duas elevações térmicas são coerentes entre si de um modo que convém registrar: Δθ_or + Δθ_hr =
-78 K é a elevação de ponto quente admissível da IEC 60076-2 para resfriamento ON, e à temperatura
-ambiente de 20 °C usada nos exemplos dos anexos H e J da IEC 60076-7:2018 isso põe o ponto quente
-em 98 °C sob carga nominal, ou seja V = 1 exatamente, que é o ponto de referência da lei de
-envelhecimento da Seção 3.2. A planta deste trabalho opera a 25 °C fixos, e a Seção 4.10 c)
-registra o que essa diferença custa.
+As duas elevações térmicas são coerentes entre si de um modo que convém registrar: à temperatura
+ambiente de 20 °C usada nos exemplos dos anexos H e J da IEC 60076-7:2018, Δθ_or + Δθ_hr = 78 K põe
+o ponto quente em 98 °C sob carga nominal, ou seja V = 1 exatamente, que é o ponto de referência da
+lei de envelhecimento da Seção 3.2. A planta deste trabalho opera a 25 °C fixos, e a Seção 4.10 c)
+registra o que essa diferença custa. Os limites de elevação de temperatura em regime nominal são
+objeto da IEC 60076-2 (IEC, 2011), à qual a IEC 60076-7:2018 remete para a especificação de
+ensaios de aquecimento e para as definições de temperatura ambiente da cláusula 8.3.1.
+<!-- a conferir contra o texto da IEC 60076-2 antes da submissão: se a elevação de ponto quente
+     admissível para resfriamento ON é mesmo 78 K. A IEC 60076-7 só afirma, no Anexo C a), que o
+     limite de ponto quente daquela norma é menor que o da sua Tabela 2; não repete o valor. -->
 <!-- fonte: docs/spec-twin-transformador.md §4 -->
 
 ## 4.3 Sensores simulados e injeção de falhas
@@ -407,8 +412,9 @@ corrente não detectaria o cenário.
 **e) Passo de integração.** As cláusulas 6.4 e 8.2.3 exigem passo menor que metade da menor
 constante de tempo do modelo. Com τ_w de placa, 420 s, o limite é 210 s, e a cadência de uma
 amostra por 60 s simulados o respeita com folga, tanto na integração da perda de vida quanto na
-predição. O limite inferior de τ_w na identificação está sujeito à mesma regra, discutida na
-Seção 5.3.
+predição. O limite inferior admitido para τ_w na identificação está sujeito à mesma regra: um
+valor abaixo de 120 s tornaria essa cadência não conforme, e elevá-lo é objeto de trabalho em
+aberto no repositório, não uma decisão já tomada.
 
 **f) Solução numérica.** A cláusula 8.2.1 apresenta dois caminhos equivalentes em princípio, as
 equações exponenciais da cláusula 8.2.2 e as equações de diferenças da cláusula 8.2.3, e indica a
