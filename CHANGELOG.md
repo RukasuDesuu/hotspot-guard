@@ -11,6 +11,25 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **Suíte: fuzzing do σ do sensor na N-001 (#32, tarefa 5.4).** `twin.sigma_fuzz`
+  (`python -m twin.sigma_fuzz`, bateria em `backend/tests/test_sigma_fuzz_5_4.py`) roda **o cenário
+  de controle** — mesma planta, mesma rota, mesmo avaliador — com o σ do sensor **sorteado por
+  semente**, log-uniforme em [0,10; 0,60] K (um fator de dois para cada lado da placa de 0,3 K da
+  spec §5), declarado ao twin, e agrupa os episódios na taxa por 30 dias que a
+  `suite/scenarios/N-001.yaml` já define. A barra, as 100 sementes e as 24 h saem do YAML e o
+  veredito é o `twin.criteria.evaluate` da 5.2: a 5.4 não escreve uma segunda cópia da regra (o
+  defeito da #79). **Medido: 0,30 falso alarme por 30 dias** sobre 100 sementes e 100 dias
+  pontuados, contra < 1 da spec §12 — **passa** —, com o desvio de `z` em [0,961; 1,025] por
+  semente e sem tendência com σ, o que fecha a limitação declarada em `alarm-4-3.md` ("tudo está
+  calibrado para σ = 0,3 K"). Os 0,30 da planta real concordam com os 0,27 que o protocolo
+  sintético da 4.3 previu. Junto vai o que a invariância **não** cobre: com o σ mal declarado `z`
+  escala por `σ_planta/σ_twin` e a taxa é exponencial no limiar, então **8 % de subestimação de σ já
+  gasta o orçamento inteiro da spec §12** (6,80 por 30 dias a 20 %, 960 ao dobro) — achado de
+  operação registrado na #94, porque conferir o σ declarado contra o `rms_k` do ensaio é mudança de
+  contrato. A perna de σ mal declarado é também o controle positivo da bateria: uma varredura que
+  nunca pudesse ver um episódio relataria "zero falso alarme" sem medir nada. `/twin/*` não muda,
+  logo não há bump de versão da API.
+
 - **Suíte: métricas do detector — atraso, TPR, FPR e ROC (#31, tarefa 5.3).** `--metrics-dir <dir>`
   no runner escreve, a partir da execução que acabou de rodar, `metrics-summary.csv`,
   `detection-delay.csv` (uma linha por semente), `roc.csv` e dois PNGs de 300 dpi (ROC por cenário
@@ -393,6 +412,23 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 `/metrics` é operacional, não faz parte do contrato `/twin/*` — sem bump
 de versão.
+
+### Corrigido
+- **O denominador da taxa de falso alarme não conta mais o trecho que o detector não pontuou**
+  (achado da revisão do #111). `SeedRun.scored_span_s` devolvia o intervalo do primeiro ao último
+  passo pontuado, o que incluía uma lacuna no meio — o caminho do Wokwi perde amostras (#67/#68) e
+  o detector reinicia a carência depois de uma —, e a taxa saía otimista contra o que o docstring
+  afirmava. Agora é a soma dos intervalos entre passos pontuados **consecutivos**, e um par
+  separado por mais de duas cadências não conta, porque além disso a rota zera os acumuladores
+  (`CUSUM_RESET_GAP_S`) e nenhuma evidência atravessou o buraco. Nenhum número publicado se move:
+  o driver de host não tem lacunas.
+- **`run_suite.py` sai com 2, e não 1, quando a execução não aconteceu** (achado da revisão do
+  #111). A compilação da planta levanta `CalledProcessError`, que é `SubprocessError` e não
+  `OSError`, então um checkout sem compilador era relatado como "um critério reprovou" — justamente
+  a distinção que o job noturno da 5.5 precisa. A lista virou `twin.suite_run.RUN_ERRORS` (inclui
+  `BrokenProcessPool`, para um worker morto), e a escrita das métricas da 5.3 passou para dentro
+  dela: um `--metrics-dir` sem matplotlib é uma execução que não entregou o que foi pedido, e vira
+  erro de execução onde acontece, para que um import quebrado dentro do twin continue estourando.
 
 ### Alterado
 - `firmware/tools/plant_trajectory.cpp --fault` passa a usar a degradação de

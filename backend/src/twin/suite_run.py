@@ -57,10 +57,12 @@ import argparse
 import json
 import logging
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -93,6 +95,23 @@ SUITE_SESSION: Final = "suite"
 EXIT_OK: Final = 0
 EXIT_FAILED: Final = 1
 EXIT_ERROR: Final = 2
+
+# What "the suite could not be run at all" is made of, which is exit code 2 and
+# never 1. `CalledProcessError` and `BrokenProcessPool` are the two that were
+# missing and that matter most: a firmware checkout the C++ compiler refuses
+# raises the first (it is a `SubprocessError`, not an `OSError`), a worker the
+# kernel killed raises the second, and both used to surface as "the detector
+# failed a metric" — the one distinction the nightly job of 5.5 needs. A
+# missing dependency is not in this list: it is caught where it can happen, so
+# that a broken import inside the twin still raises instead of reading as "the
+# environment could not run this".
+RUN_ERRORS: Final = (
+    ScenarioError,
+    AssertionError,
+    OSError,
+    subprocess.SubprocessError,
+    BrokenProcessPool,
+)
 
 Driver = Literal["host", "recorded"]
 
@@ -196,13 +215,18 @@ def activate_nominal_fit(store: TwinStore, session: str = SUITE_SESSION) -> int:
     return trial
 
 
-def post_run(
+def step_responses(
     run: PlantRun,
     oil_meas_k: FloatArray,
     hs_meas_k: FloatArray,
     session: str = SUITE_SESSION,
-) -> list[Step]:
-    """Post a whole trajectory to `POST /twin/step` and keep what it answered.
+) -> Iterator[tuple[Step, api.StepResponse]]:
+    """Post a whole trajectory to `POST /twin/step`, yielding both readings of it.
+
+    `Step` is what the criteria judge; the response beside it is the whole
+    answer, for a caller that needs a field the criteria never look at — the
+    sigma fuzzing of 5.4 reads the residual and its sigma to measure the
+    detector's own input. Everything else wants the list, which is `post_run`.
 
     `I_load_before` is not sent: the harness prints the load the plant drew at
     each sample and the profile is continuous between its 60 s knots, so the
@@ -210,7 +234,6 @@ def post_run(
     steps (F-005). That is the same approximation the 4.3 and 4.4 batteries
     measured under.
     """
-    steps: list[Step] = []
     zero_c = api.ZERO_CELSIUS_K
     for i in range(run.t_s.size):
         answer = api.twin_step(
@@ -223,7 +246,7 @@ def post_run(
                 session_id=session,
             )
         )
-        steps.append(
+        yield (
             Step(
                 t=float(run.t_s[i]),
                 k_load=float(run.k_load[i]),
@@ -232,9 +255,19 @@ def post_run(
                 life_consumed_h=answer.life_consumed_h,
                 scored=answer.detection_eligible,
                 score=max(answer.cusum_pos, answer.cusum_neg),
-            )
+            ),
+            answer,
         )
-    return steps
+
+
+def post_run(
+    run: PlantRun,
+    oil_meas_k: FloatArray,
+    hs_meas_k: FloatArray,
+    session: str = SUITE_SESSION,
+) -> list[Step]:
+    """The steps of a whole trajectory posted to `POST /twin/step`."""
+    return [step for step, _ in step_responses(run, oil_meas_k, hs_meas_k, session)]
 
 
 # --- The plant side ----------------------------------------------------------
@@ -679,8 +712,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     `0` only when every scenario met every criterion — which is what the DoD of
     5.2 asks of the exit code. `1` means the suite ran and something failed the
     metric, `2` that it could not be run at all (a scenario that does not load,
-    a missing recording, no compiler for the plant). The two are different
-    because a nightly job has to tell a red detector from a broken checkout.
+    a missing recording, no compiler for the plant, a worker the kernel killed,
+    a `--metrics-dir` with no matplotlib to write it, which is turned into one
+    of them where it happens). The two are different
+    because a nightly job has to tell a red detector from a broken checkout —
+    see `RUN_ERRORS`, which is the list of the second kind.
     """
     args = _parser().parse_args(argv)
     _twin_log_level(args.twin_log)
@@ -743,13 +779,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                     result = _host_worker(task)
                     results.append(result)
                     _log_result(log, result)
-    except (ScenarioError, AssertionError, OSError) as error:
+        # Inside the try: the metrics never decide the verdict, but a
+        # `--metrics-dir` that could not be written (no matplotlib in the
+        # environment) is a run that did not produce what it was asked for,
+        # which is exit code 2 and not "a criterion failed".
+        if args.metrics_dir is not None:
+            try:
+                _write_metrics(log, scenarios, results, args.metrics_dir)
+            except ImportError as error:
+                raise ScenarioError(f"--metrics-dir needs matplotlib: {error}") from error
+    except RUN_ERRORS as error:
         log.write("suite_error", error=str(error))
         print(f"run_suite: {error}", file=sys.stderr)
         log.close()
         return EXIT_ERROR
-    if args.metrics_dir is not None:
-        _write_metrics(log, scenarios, results, args.metrics_dir)
     failed = [r.outcome.id for r in results if not r.outcome.passed]
     log.write(
         "suite",

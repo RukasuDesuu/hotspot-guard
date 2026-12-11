@@ -107,12 +107,38 @@ class SeedRun:
     def scored_span_s(self) -> float:
         """Simulated time the detector scored inside the window.
 
-        The span between the first and last scored step, not a count times the
-        cadence: a run with a sample gap scored less time than its steps
-        suggest, and the false-alarm denominator is time, not samples.
+        Time, not a count times the cadence, and only the time it actually
+        scored: the sum of the gaps between *consecutive* scored steps, so a
+        stretch in the middle that the detector did not score — the settling
+        grace it restarts after a dropped sample (#67/#68, the Wokwi leg) — is
+        not in the denominator of a false-alarm rate. Reading the span from the
+        first to the last scored step instead counted that stretch and made the
+        rate optimistic, which is what the review of #111 found.
+
+        A pair separated by more than two cadences contributes nothing. Two is
+        where the route resets the accumulators (`CUSUM_RESET_GAP_S`, two
+        sample periods), so beyond it no evidence crossed the hole. The cadence
+        is the run's own — the median spacing of its steps — and not that
+        constant, so that a recording at another rate is still measured against
+        itself; the two agree on every path that exists today, because the
+        firmware posts at the profile step. They would part on a recording
+        slower than the reset gap, where every step resets and this sum would
+        call contiguous a pair that carried nothing across. No episode can open
+        under that regime (an accumulator restarted at zero would need a single
+        sample past `h`), so the bound stays an upper one.
         """
-        scored = [s.t for s in self.measured if s.scored]
-        return 0.0 if len(scored) < 2 else scored[-1] - scored[0]
+        steps = self.measured
+        if len(steps) < 2:
+            return 0.0
+        spacings = [b.t - a.t for a, b in zip(steps, steps[1:], strict=False) if b.t > a.t]
+        if not spacings:
+            return 0.0
+        contiguous = 2.0 * statistics.median(spacings)
+        return sum(
+            b.t - a.t
+            for a, b in zip(steps, steps[1:], strict=False)
+            if a.scored and b.scored and 0.0 < b.t - a.t <= contiguous
+        )
 
     def first_at_least(self, level: Alarm, *, after_s: float | None) -> float | None:
         """Plant time of the first step inside the window at or above `level`."""

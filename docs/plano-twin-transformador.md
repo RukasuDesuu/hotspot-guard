@@ -479,6 +479,39 @@ O código é `twin.metrics`, acionado por `suite/run_suite.py --metrics-dir <dir
   limiar para levar a TPR de 45 min a 85 % custaria ~141 falsos alarmes por 30 dias contra o < 1 da
   spec §12. Definir a condição sob a qual esse prazo é medido segue item em aberto na #94.
 
+### Decisões da 5.4 (medidas, não escolhidas)
+
+Medições, tabelas e limitações em [`docs/validation/sigma-fuzz-5-4.md`](validation/sigma-fuzz-5-4.md).
+O código é `twin.sigma_fuzz` (`python -m twin.sigma_fuzz`), e a bateria é
+`backend/tests/test_sigma_fuzz_5_4.py`.
+
+- **A 5.4 não cria barra nova: ela roda a N-001.** As 100 sementes, as 24 h e o
+  `max_per_30_days: 1.0` saem de `suite/scenarios/N-001.yaml` e o veredito é o
+  `twin.criteria.evaluate` da 5.2, com o σ do sensor sorteado por semente no lugar do valor de
+  placa. A #79 é uma barra escrita em dois lugares, e ela não se repete aqui.
+- **σ é sorteado log-uniforme em [0,10; 0,60] K**, um fator de dois para cada lado da placa de
+  0,3 K da spec §5. O que um σ faz ao detector é a sua **razão** para o σ declarado, não a
+  diferença — por isso um fator, e não um intervalo linear. Um `default_rng` único sorteia o vetor,
+  então o σ da semente *i* se reproduz do número da semente (DoD da 5.4) e `--seeds 8` mede oito
+  dos cem.
+- **A taxa é σ-invariante, e isso é medido e não suposto.** Planta e twin partem dos mesmos
+  parâmetros, logo o resíduo é só ruído de sensor e `z = r/σ_r` com σ_r ≈ σ declarado: **0,30 falso
+  alarme por 30 dias** sobre as 100 sementes (100 dias pontuados, 1 episódio), contra os 0,27 que o
+  protocolo A da 4.3 previu sobre `z` sintético — duas medições independentes que concordam. O
+  desvio de `z` fica em [0,961; 1,025] por semente e não ordena com σ.
+- **Um controle positivo faz parte da bateria.** "Zero episódios" só é evidência se um episódio era
+  alcançável; a perna de σ mal declarado (planta em σ, twin em σ/1,5) produz 23 episódios em 4 dias
+  pela mesma rota, o que prova que a varredura vê um falso alarme quando ele existe.
+- **O que a invariância não cobre é o σ mal declarado**, e aí não há folga: `z` escala por
+  `f = σ_planta/σ_twin` e a taxa é exponencial no limiar, então **8 % de subestimação de σ já gasta
+  o < 1 por mês da spec §12** (1,08 por 30 dias em `f` = 1,08; 6,80 em 1,20; 960 em 2,00). O σ é
+  uma entrada de configuração que hoje ninguém confere, e o twin já mede o número que trairia o
+  erro (o `rms_k` do ensaio, que sob planta sadia é o próprio σ do sensor). Comparar os dois é
+  mudança de contrato e fica como item na #94.
+- **A bateria declara a sua própria taxa de reprovação.** A 0,30 por 30 dias, a barra admite até 3
+  episódios nos 100 dias somados e um detector correto reprova em ~1 % das execuções. Declarado, e
+  não escondido, como a 5.2 fez com os outros critérios.
+
 ---
 
 ## Fase 6 — Entrega (12 h)
