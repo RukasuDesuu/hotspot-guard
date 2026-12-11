@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Task 4.4 measured a second thing the detector cannot do:** an overload is invisible to it. Plant and twin integrate the same ODE from the same K, so F-005 (K peak 1.0 → 1.3) leaves nothing but sensor noise in the residual and never alarms — spec §9 asks that scenario for a *critical alarm*, which needs a load or hotspot limit rule that is not the CUSUM's and not Fase 4's. The hypothesis tree, its measured thresholds and the accuracy they buy (117/120 at the first alarmed sample over the scenarios the detector does see, and ≥ 98.4 % over every alarmed sample of an episode; both windows are anchored on origins the detector carries per step, not on fixed spans, and count only steps the detector scored) are in `docs/validation/diagnosis-4-4.md`.
 
-Other known gaps are tracked as issues rather than fixed inline, so do not re-solve them inside a WBS task: **#67** (a sample gap is invisible to the detector because `dt` is in neither the response nor the log), **#71** (the plant has no per-boot run identity: it restarts at `t = 0` with a fixed sensor seed, so a reboot under the same `session_id` replays the previous run's samples and gets their stored responses back with 200. What stalls is the twin's own history in SQLite: it does not advance until plant time passes the old session's last `t`, and anything at or below that which is not a byte-identical replay gets 409 — a `t` the first run never recorded as much as a different reading at one it did. The Parquet sample log is written before that check, so it keeps every POST, replays and refusals included, but carries no `session_id` to tell the runs apart; **#68** reports the same defect), **#76** (the OpenAPI of `POST /twin/step` declares neither 409 nor 503) and three left over from closing Fase 3: **#79** (the gate's bar is the literal `>= 19` in `backend/tests/test_gate_3_4.py` while the 3.4 battery computes its own with `stats.binom.ppf`, so the repo holds two rules for one question; the probability of a correct estimator failing a 20-seed battery against 19/20 measures ~8.8 %), **#88** (`test_under_excited_window_is_refused` no longer asserts *why* an under-excited window was refused) and **#89** (the gate battery runs unmarked in both matrix legs, so the backend CI job went from ~6 min to 12–16 min per push).
+Other known gaps are tracked as issues rather than fixed inline, so do not re-solve them inside a WBS task: **#67** (a sample gap is invisible to the detector because `dt` is in neither the response nor the log), **#71** (the plant has no per-boot run identity: it restarts at `t = 0` with a fixed sensor seed, so a reboot under the same `session_id` replays the previous run's samples and gets their stored responses back with 200. What stalls is the twin's own history in SQLite: it does not advance until plant time passes the old session's last `t`, and anything at or below that which is not a byte-identical replay gets 409 — a `t` the first run never recorded as much as a different reading at one it did. The Parquet sample log is written before that check, so it keeps every POST, replays and refusals included, but carries no `session_id` to tell the runs apart; **#68** reports the same defect), **#76** (the OpenAPI of `POST /twin/step` declares neither 409 nor 503) and three left over from closing Fase 3: **#79** (the gate's bar is the literal `>= 19` in `backend/tests/test_gate_3_4.py` while the 3.4 battery computes its own with `stats.binom.ppf`, so the repo holds two rules for one question; the probability of a correct estimator failing a 20-seed battery against 19/20 measures ~8.8 %), **#88** (`test_under_excited_window_is_refused` no longer asserts *why* an under-excited window was refused). **#89** (the gate battery running unmarked in both matrix legs) was closed by #115, which moved the `slow` batteries to `suite-nightly.yml`; since the post-merge review of that PR they also run on a `pull_request` that touches the files they measure, so the Gate 3 → 4 evidence no longer depends on somebody remembering to dispatch the job.
 
 The two files under `docs/` remain the authoritative source of truth for what to build and how:
 
@@ -77,9 +77,11 @@ firmware/    PlatformIO project (Arduino-ESP32). Thermal plant ODE + RK4 (`plant
              `POST /fault/inject` (task 4.5); the degradation itself is inline in
              `fault_inject.h` so that the host harness `tools/plant_trajectory.cpp --fault`
              shares it instead of copying it. The CUSUM/band/hypothesis overlay on the panel is
-             task 4.6.
+             `dashboard_view.cpp` (task 4.6, merged in #100).
 backend/     FastAPI. `src/twin/api.py` serves `/health`, `POST /twin/step` (prediction, residual,
-             consumed life and the residual σ), `GET /twin/state` and `POST /twin/identify`;
+             consumed life and the residual σ), `GET /twin/state`, `POST /twin/identify` and
+             `GET /report/latest` (the newest report of `TWIN_REPORT_DIR`, a PDF preferred over an
+             HTML of the same run);
              `model.py` is the IEC ODE on LSODA, `life.py` the
              Arrhenius integration, `storage.py` the SQLite state plus the Parquet dump,
              `link_report.py` the Gate 1 → 2 report and `instrumentation.py` the JSON log + `/metrics`.
@@ -90,7 +92,8 @@ backend/     FastAPI. `src/twin/api.py` serves `/health`, `POST /twin/step` (pre
              band on the residual (task 4.1). `detect.py` is the bilateral CUSUM (task 4.2),
              `alarm.py` the none/warning/critical state machine with hysteresis (task 4.3) and
              `diagnose.py` the heuristic hypothesis from the residual pattern and the load
-             (task 4.4); what remains of Fase 4 is the panel overlay (4.6).
+             (task 4.4). The panel overlay of 4.6 merged in #100, so the code of Fase 4 is
+             complete and what remains of the phase is the Gate 4 → 5 measurement.
              The 20-seed battery that closed
              Gate 3 → 4 is `tests/test_gate_3_4.py`, marked `slow`.
 wokwi/       diagram.json (ESP32 devkit + SSD1306 OLED + 4 LEDs), wokwi.toml, run_gate_1_2.sh
@@ -101,15 +104,17 @@ suite/       system test suite: the F-001..F-005 and N-001 scenarios in YAML (5.
              the nightly baseline (5.5).
 Makefile     the repository's entry point (task 6.3): `make` lists the targets and `make demo`
              goes from a fresh clone to the PDF report — dependencies, the six scenarios against
-             the C++ plant, the 5.3 metrics and the 6.1 report, measured at 10 min 22 s. It judges
-             the run against `suite/known-failures.yaml` and says so while it runs; `make suite`
-             is the verdict without the baseline
+             the C++ plant, the 5.3 metrics and the 6.1 report. `make demo` prints the raw verdict
+             (exit 1 today, on the two failures of #94, which it names while it runs); `make suite`
+             is the regression ratchet, judged against `suite/known-failures.yaml`. What the Gate 6
+             tolerates is for the PR that measures it, not for these targets
 docker-compose.yml   InfluxDB + Grafana (optional), with healthchecks
 .github/workflows/ci.yml   per push: backend (Python 3.11 and 3.12, `-m "not slow"`) + firmware
              (pio check/run, clang-format)
 .github/workflows/suite-nightly.yml   schedule + workflow_dispatch: the whole system suite with
              the 5.3 metrics as artifacts, judged against `suite/known-failures.yaml`, and the
-             `slow` batteries the push job deselects (task 5.5)
+             `slow` batteries the push job deselects (task 5.5). It also runs on a `pull_request`
+             that touches what those batteries measure, and then runs the batteries alone
 CHANGELOG.md   Keep a Changelog; it carries the backend API version, which is the `/twin/*`
              contract version — a contract change bumps it and adds an entry here. The number
              itself lives in `FastAPI(version=...)` and in this file, not in a third place
@@ -146,8 +151,8 @@ The planned surface, from §6 of the spec. `GET /health`, `POST /twin/step`, `GE
 - `GET /twin/state` — the active twin params with their marginal intervals, the latest `candidate`, `qualification`, `detection_eligible`, the residual σ of the uncertainty band and the accumulated life.
 - `POST /tests/run` *(Fase 5)* — triggers the fault-injection test suite against the simulated plant.
 - `GET /report/latest` — serves the newest report in `TWIN_REPORT_DIR` (`.pdf` or `.html`, newest by
-  mtime), 404 when there is none. The backend does not generate it: a report is of a *suite run*,
-  and `suite/report_gen.py` writes it.
+  mtime, a PDF preferred over an HTML of the same run), 404 when there is none. The backend does not
+  generate it: a report is of a *suite run*, and `suite/report_gen.py` writes it.
 
 ## Definition of done (global, from the plan §7)
 

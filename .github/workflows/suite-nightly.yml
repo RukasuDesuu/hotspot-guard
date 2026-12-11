@@ -13,16 +13,36 @@
 #   * `batteries` — the `slow` pytest markers: the 20-seed Gate 3 → 4 battery
 #     (#89: it used to run in both matrix legs of every push, 22 min of runner
 #     per push for a result that only moves when the identification, the plant
-#     or the sensors do) and the 100-seed sigma fuzzing of 5.4.
+#     or the sensors do), the 40-seed Monte Carlo of the 95 % intervals in
+#     `test_identify.py`, and the 100-seed sigma fuzzing of 5.4.
 #
-# `workflow_dispatch` runs it on any branch, which is how a PR that touches the
-# identification or the detector gets its battery before merging.
+# `pull_request` runs the batteries — and only them — when the PR touches the
+# files they measure, so the Gate 3 → 4 evidence no longer depends on somebody
+# remembering (review of #115). `workflow_dispatch` runs the whole thing on any
+# branch.
 name: Suite (nightly)
 
 on:
   schedule:
     # 06:17 UTC = 03:17 in BRT, off the hour so as not to queue with everyone.
     - cron: "17 6 * * *"
+  pull_request:
+    # What the slow batteries actually measure. A PR that touches none of it
+    # cannot move their result, and pays nothing.
+    paths:
+      - backend/src/twin/identify.py
+      - backend/src/twin/identification_trial.py
+      - backend/src/twin/detect.py
+      - backend/src/twin/alarm.py
+      - backend/src/twin/model.py
+      - backend/src/twin/sigma_fuzz.py
+      - backend/tests/test_gate_3_4.py
+      - backend/tests/test_identify.py
+      - backend/tests/test_sigma_fuzz_5_4.py
+      - firmware/src/plant.*
+      - firmware/src/sensors.*
+      - firmware/src/trial_signal.*
+      - suite/scenarios/**
   workflow_dispatch:
     inputs:
       scenarios:
@@ -41,12 +61,17 @@ permissions:
   contents: read
 
 concurrency:
-  # One nightly at a time per ref; a manual run supersedes a queued one.
-  group: suite-nightly-${{ github.ref }}
+  # One run at a time per ref *and per trigger*: the badge reads the scheduled
+  # run, and a manual dispatch used to be able to supersede the queued schedule
+  # (review of #115).
+  group: suite-nightly-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 jobs:
   suite:
+    # Not on a pull request: eleven minutes of simulation per push is what 5.5
+    # moved off the per-push path. A PR gets the batteries only.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # Measured at ~11 min for the whole suite (docs/validation/metrics-5-3.md),
     # with F-003 as the critical path; the margin is for a slower runner.
@@ -77,7 +102,11 @@ jobs:
           set -euo pipefail
           args=(--log "$RUNNER_TEMP/suite.jsonl" --metrics-dir "$RUNNER_TEMP/metrics")
           args+=(--known-failures suite/known-failures.yaml)
-          for id in $SCENARIOS; do args+=(--scenario "$id"); done
+          # `read -ra` and not an unquoted expansion: the input is split on
+          # spaces on purpose, globbed against the repository root by accident
+          # (review of #115).
+          read -ra ids <<<"$SCENARIOS"
+          for id in "${ids[@]}"; do args+=(--scenario "$id"); done
           if [ -n "$SEEDS" ]; then args+=(--seeds "$SEEDS"); fi
           uv run --project backend python suite/run_suite.py "${args[@]}"
 

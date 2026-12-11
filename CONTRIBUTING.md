@@ -124,12 +124,14 @@ automaticamente; localmente, limpe com `git fetch --prune`.
 Se o PR ficar pronto mas faltar CI, `gh pr merge --auto --squash` agenda o merge para quando os
 checks passarem.
 
-As baterias de minutos (`pytest -m slow`: Gate 3 → 4, ensaio completo do firmware, fuzzing de σ) e
-a suíte de sistema **não** rodam nesses três jobs desde a tarefa 5.5 — rodam em
-`suite-nightly.yml`, por agendamento, e não são check obrigatório. Se o seu PR mexe no que elas
-medem (identificação, planta, sensores, detector, cenários), rode-as no seu branch antes de pedir
-review: aba **Actions → Suite (nightly) → Run workflow**, escolhendo o branch. O badge da suíte no
-README só lê as execuções agendadas, então um dispatch desses não mexe nele.
+As baterias de minutos (`pytest -m slow`: a bateria do Gate 3 → 4, o Monte Carlo de 40 sementes dos
+intervalos de 95 % em `test_identify.py` e o fuzzing de σ da 5.4) e a suíte de sistema **não** rodam
+nos três jobs de push desde a tarefa 5.5 — rodam em `suite-nightly.yml`. Desde a revisão do #115 as
+baterias também disparam em `pull_request`, quando o PR toca os arquivos que elas medem
+(identificação, planta, sensores, detector, cenários), então o Gate 3 → 4 não depende mais de alguém
+lembrar. Para rodar a suíte inteira num branch, use a aba **Actions → Suite (nightly) → Run
+workflow**. O badge da suíte no README só lê as execuções agendadas, então nem o dispatch nem o
+disparo por PR mexem nele.
 
 ## Definition of Done
 

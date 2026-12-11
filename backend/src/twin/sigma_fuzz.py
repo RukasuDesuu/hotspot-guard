@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -51,15 +52,18 @@ import numpy as np
 
 import twin.api as api
 from twin import host_plant, suite_run
-from twin.alarm import Alarm, AlarmConfig, default_release, next_alarm
+from twin.alarm import Alarm, next_alarm
 from twin.criteria import DAY_S, ScenarioOutcome, SeedRun, Step, evaluate
-from twin.detect import CusumConfig, CusumState
+from twin.detect import PROFILE_STEP_S, CusumState
 from twin.host_plant import PlantRun
 from twin.scenario import DEFAULT_DURATION_S, FalseAlarmRate, Scenario, load_scenario
 
 # Where the fuzzed sensor σ of a seed may land, in kelvin: a factor of two
-# either side of the nameplate `sensors::kDefaultSigmaK` (spec §5).
-SIGMA_LOW_K: Final = 0.1
+# either side of the nameplate `sensors::kDefaultSigmaK` (spec §5), which the
+# low end did not keep — 0.10 K is a factor of *three* below 0.3 K, and it is
+# the end that stresses the detector, so the battery was quietly harder than
+# its own description (review of #114).
+SIGMA_LOW_K: Final = 0.15
 SIGMA_HIGH_K: Final = 0.6
 # The σ draw's own stream, and a seed block disjoint from the suite's (5_200
 # for a scenario, 6_200 for a matched nominal arm), so a run of this module
@@ -133,13 +137,29 @@ def declared_sigma(sigma_k: float) -> Iterator[None]:
         api.observation_sigmas = previous
 
 
+@contextmanager
+def _quiet_twin_log() -> Iterator[None]:
+    """Silence the twin's per-alarm log for the sweep, then put it back.
+
+    `jobs=1` runs in the caller's own process — pytest's — and the level used to
+    be lowered and never restored, so every later test in the session lost its
+    warnings (review of #114).
+    """
+    logger = logging.getLogger("twin")
+    previous = logger.level
+    logger.setLevel(logging.ERROR)
+    try:
+        yield
+    finally:
+        logger.setLevel(previous)
+
+
 def _run_seed(task: SigmaTask) -> tuple[SigmaSeed, SeedRun]:
     """Post one noise realization through the shipped route at a given σ."""
-    suite_run._twin_log_level(False)
     oil, hs = task.plant.measure(task.seed, sigma_k=task.sigma_plant_k)
     steps: list[Step] = []
     z: list[float] = []
-    with declared_sigma(task.sigma_twin_k), suite_run.twin_session() as store:
+    with _quiet_twin_log(), declared_sigma(task.sigma_twin_k), suite_run.twin_session() as store:
         suite_run.activate_nominal_fit(store)
         for step, answer in suite_run.step_responses(task.plant, oil, hs):
             steps.append(step)
@@ -296,8 +316,11 @@ def mismatch_rate_per_30_days(
     It walks `CusumState.advance` and `next_alarm` — the functions the route
     calls — and counts entries into an alarm, which is what the suite counts.
     """
-    config = CusumConfig()
-    alarm_config = AlarmConfig(h=config.h, release=default_release(config.h, config.k))
+    # The configuration the route is actually running, not a default pair: with
+    # `TWIN_CUSUM_H` or `TWIN_ALARM_RELEASE` set, a default `CusumConfig` would
+    # measure a detector nobody ships (review of #114).
+    config = api.cusum_config
+    alarm_config = api.alarm_config
     rng = np.random.default_rng(rng_seed)
     state, alarm, episodes = CusumState(), Alarm.none, 0
     done = 0
@@ -310,7 +333,8 @@ def mismatch_rate_per_30_days(
             episodes += nxt is not Alarm.none and alarm is Alarm.none
             alarm = nxt
         done += chunk
-    samples_per_30_days = 30 * 24 * 60
+    # The cadence the plant posts at, not a hard-coded minute.
+    samples_per_30_days = 30 * DAY_S / PROFILE_STEP_S
     return episodes / samples * samples_per_30_days
 
 
@@ -353,7 +377,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             rng_seed=args.rng_seed,
             jobs=args.jobs,
         )
-    except suite_run.RUN_ERRORS as error:
+    except (*suite_run.RUN_ERRORS, ValueError) as error:
+        # `ValueError` too: `--mismatch 0` and `--seeds 0` are a run that cannot
+        # happen, and exit 1 is reserved for a measured failure (review of #114).
         print(f"sigma_fuzz: {error}", file=sys.stderr)
         return suite_run.EXIT_ERROR
     print(json.dumps(report.log_fields(), sort_keys=False))

@@ -60,7 +60,18 @@ O FPR daqui é **probabilidade por exposição**, que não é o critério da N-0
 Execução completa da suíte em `76ddd1d` + a 5.2, driver `host`, 331,25 dias
 simulados nos cenários mais 150 dias do braço casado da F-003, **11 min 4 s** de
 parede (a F-003 sozinha são 11 min e é o caminho crítico), `h = 12`, aquecimento
-de 1 dia:
+de 1 dia.
+
+> **Reexecutada depois dos consertos da revisão pós-merge** (os achados 1, 3, 5
+> e 9 do #112 e o 1 do #114): **nenhum número desta tabela se moveu** — as AUC,
+> as TPR/FPR na janela e os atrasos medianos são os mesmos, e o veredito segue
+> F-001 e F-005 reprovando. O que mudou foi o denominador do FPR, que agora é a
+> mesma função que o veredito da spec §9 usa (`criteria.scored_exposure_s`): os
+> 100 dias nominais passaram a 100,069 dias pontuados, 0,07 % de diferença,
+> porque uma amostra vale o intervalo que ela abre. **Tempo de parede**, medido
+> agora nesta máquina: **12 min 33 s com `--metrics-dir`** e **8 min 34 s sem**,
+> porque o braço casado da F-003 — 5 runs de 30 dias simulados, que só a ROC lê —
+> deixou de rodar quando ninguém pediu as métricas (achado 2 do #112).
 
 | Cenário | Sementes | Janela | Negativos | TPR na janela | FPR na janela | **AUC** | AUC sem prazo | Atraso mediano |
 |---|---|---|---|---|---|---|---|---|
@@ -80,7 +91,7 @@ alarme depois da injeção, sem prazo — na F-001 ele lê 20/20 (100 %) enquant
 TPR da ROC, que só conta alarme dentro dos 45 min, lê 15 %. São duas perguntas,
 não uma contradição; qual delas a spec §9 quer é item da #94.
 
-FPR agregado medido sobre 100 dias nominais pontuados, na menor janela da
+FPR agregado medido sobre 100,069 dias nominais pontuados, na menor janela da
 execução (45 min): **0 de 3 200 exposições**, coerente com os 0,27 falsos
 alarmes por 30 dias que calibraram `h = 12` (`alarm-4-3.md` §1) — 45 min é
 1/960 de 30 dias, então o esperado é ~0,0003 por exposição.
@@ -119,7 +130,7 @@ lição: **uma semente não mede uma AUC.**
 **Sementes dos cenários.** F-003 passou de 1 para 5 e F-005 de 1 para 20 nos
 YAMLs. A F-003 não vai às 20 dos outros por custo de relógio: cada semente são
 30 dias simulados a ~2,6 s por dia, e a ROC ainda roda o braço casado da mesma
-duração — 5 + 5 runs põem a F-003 em 11 min, 20 + 20 seriam ~45. A AUC da F-003
+duração — 5 + 5 runs põem a F-003 em ~12 min, 20 + 20 seriam ~45. A AUC da F-003
 é, portanto, 5 positivos contra 5 negativos: 25 pares, intervalo largo, e é o
 que diz a linha `positives`/`negatives` do CSV.
 

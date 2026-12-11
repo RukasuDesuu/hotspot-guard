@@ -325,6 +325,11 @@ class SessionModel:
     candidate: TrialRecord | None = None
     covariance: tuple[tuple[float, ...], ...] | None = None
     uncertainty_seed: int = 0
+    # The trial whose parameters are active, when there is one. `candidate` is
+    # the *latest* trial, which during a re-identification is a different row:
+    # a report that read the fit's RMS off `candidate` printed the new
+    # candidate's numbers beside the old active parameters (review of #116).
+    active: TrialRecord | None = None
 
     @property
     def detection_eligible(self) -> bool:
@@ -445,7 +450,30 @@ class TwinStore:
     the restart resumes exactly where the log ends, never one step off.
     """
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, *, read_only: bool = False) -> None:
+        """Open the store at `path`, creating and migrating it unless read-only.
+
+        `read_only` is how a recording is *judged*: the suite's `recorded`
+        driver and the report of 6.1 read a run somebody else wrote, and
+        opening it the normal way created the file when the path had a typo,
+        switched it to WAL and ran migrations over the evidence (reviews of
+        #111 and #116). A read-only store refuses a path that does not exist,
+        connects with SQLite's own `mode=ro`, and runs no DDL — so a database
+        older than the current schema raises instead of being rewritten.
+        """
+        self._read_only = read_only
+        if read_only:
+            if path == MEMORY or not Path(path).is_file():
+                raise FileNotFoundError(f"{path}: no such twin store to read")
+            self._path = path
+            self._conn = sqlite3.connect(
+                f"file:{Path(path).as_posix()}?mode=ro",
+                uri=True,
+                check_same_thread=False,
+                timeout=WRITE_LOCK_TIMEOUT_S,
+            )
+            self._lock = threading.RLock()
+            return
         if path != MEMORY:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._path = path
@@ -1047,6 +1075,7 @@ class TwinStore:
             candidate,
             covariance,
             0 if active is None else active.seed,
+            active,
         )
 
     def load_trial(self, trial_id: int) -> TrialRecord | None:

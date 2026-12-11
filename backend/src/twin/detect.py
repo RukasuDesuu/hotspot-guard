@@ -3,6 +3,23 @@
 import math
 import os
 from dataclasses import dataclass
+from typing import Final
+
+# --- Cadence of the plant's samples -----------------------------------------
+#
+# Here and not in `twin.api`, because the suite's evaluator (`twin.criteria`)
+# and the metrics of 5.3 need the same two numbers and must not import the app
+# to get them. The review of #114 found the two copies measuring the same rate
+# against different denominators, which is the defect this placement removes.
+
+# Spacing of the load profile's points and of the plant's samples alike. The
+# firmware ties both to 60 s: load_profile.h's kSampleIntervalS, and one 1 Hz
+# tick = kPlantTimeCompression (60) x kPlantDtS (1 s) in plant.h. Change either
+# and samples stop landing on profile points, K is no longer a straight line
+# between two samples, and the ~1e-3 K midpoint error grows.
+PROFILE_STEP_S: Final = 60.0
+# Allow one missed reading at the nominal cadence before clearing evidence.
+CUSUM_RESET_GAP_S: Final = 2 * PROFILE_STEP_S
 
 
 @dataclass(frozen=True, slots=True)

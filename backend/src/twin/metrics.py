@@ -79,7 +79,7 @@ from typing import Final
 import numpy as np
 
 from twin.alarm import Alarm
-from twin.criteria import DAY_S, SeedRun
+from twin.criteria import DAY_S, SeedRun, scored_exposure_s
 from twin.detect import CusumConfig
 from twin.scenario import DetectionDelay, Scenario
 
@@ -190,6 +190,9 @@ class SuiteMetrics:
     fpr: float | None
     nominal_runs: int
     nominal_days: float
+    # Which construction produced the aggregate's negatives, instead of the
+    # literal "blocks" the CSV used to print whatever it was (review of #112).
+    negatives_from: str = "none"
     note: str = ""
     missing: tuple[str, ...] = field(default_factory=tuple)
 
@@ -238,17 +241,20 @@ def seed_statistic(scenario_id: str, run: SeedRun, exposure: float) -> SeedStati
 def nominal_peaks(runs: Sequence[SeedRun]) -> list[tuple[float, list[tuple[float, float]]]]:
     """Per control run, the time it covers and the (t, score) pairs inside it.
 
-    The time covered is the span between the first and last scored step plus
-    one cadence, because a sample stands for the interval it opens: 1,440
-    samples a minute apart are a day of exposure, not a day minus a minute.
+    The time covered is `twin.criteria.scored_exposure_s`, the same function the
+    false-alarm criterion of spec §9 divides by: it counts each contiguous
+    stretch of scored steps from its first sample to one cadence past its last
+    and drops the holes between them. Measuring from the first to the last
+    scored step, as this did, put the settling grace the detector restarts after
+    a dropped sample back into the denominator and made the FPR of 5.3
+    disagree with the verdict (the review of #114).
     """
     out: list[tuple[float, list[tuple[float, float]]]] = []
     for run in runs:
         inside = [(t, score) for t, score, _ in _scored_in(run, -math.inf, math.inf)]
         if len(inside) < 2:
             continue
-        t = [pair[0] for pair in inside]
-        out.append((t[-1] - t[0] + _cadence_s(t), inside))
+        out.append((scored_exposure_s(run.measured), inside))
     return out
 
 
@@ -264,13 +270,17 @@ def nominal_statistics(
     *,
     draws: int = DEFAULT_POOLED_DRAWS,
     seed: int = POOLING_SEED,
+    peaks: Sequence[tuple[float, list[tuple[float, float]]]] | None = None,
 ) -> tuple[list[float], str]:
     """Peaks of healthy-plant exposures of length `exposure` (choice 3).
 
     Returns the negatives and which construction produced them, so the report
     can say whether they were cut from the recorded runs or resampled.
     """
-    scored = nominal_peaks(runs)
+    # `peaks` is the same arm already measured by the caller: the control runs
+    # are swept once per scenario and once for the aggregate, and recomputing
+    # them each time walked every N-001 step ten times over (review of #112).
+    scored = nominal_peaks(runs) if peaks is None else list(peaks)
     if not scored:
         return [], "none"
     covered = min(span for span, _ in scored)
@@ -368,6 +378,7 @@ def scenario_metrics(
     h: float,
     draws: int = DEFAULT_POOLED_DRAWS,
     matched: Sequence[SeedRun] = (),
+    control_peaks: Sequence[tuple[float, list[tuple[float, float]]]] | None = None,
 ) -> ScenarioMetrics:
     """Delay, TPR, FPR and ROC of one faulted scenario.
 
@@ -380,18 +391,31 @@ def scenario_metrics(
     resampled: list[float] = []
     if matched:
         negatives, negatives_from = nominal_statistics(matched, exposure, draws=draws)
-        negatives_from = "matched"
-        resampled, _ = nominal_statistics(control, exposure, draws=draws)
+        # Only when it yielded one: a matched arm whose runs could not cover the
+        # exposure returns nothing, and labelling that "matched" announced an
+        # arm the report does not have.
+        negatives_from = "matched" if negatives else negatives_from
+        resampled, _ = nominal_statistics(control, exposure, draws=draws, peaks=control_peaks)
     else:
-        negatives, negatives_from = nominal_statistics(control, exposure, draws=draws)
-    positives = [s.peak_score for s in seeds]
+        negatives, negatives_from = nominal_statistics(
+            control, exposure, draws=draws, peaks=control_peaks
+        )
+    # A seed the detector never scored inside the window carries no statistic:
+    # it used to enter the curve as a peak of 0.0, which is a measured negative
+    # the run never measured (the review of #112). The nominal arm already
+    # drops an exposure it could not score, so this is the same rule on both
+    # sides of the curve.
+    positives = [s.peak_score for s in seeds if s.scored_steps]
     curve = roc_curve(positives, negatives, negatives_from)
     cross_check = roc_curve(positives, resampled, "pooled_runs") if resampled else None
     full = scenario.timeline.duration_s - (scenario.timeline.inject_at_s or 0.0)
     unbounded = None
     if deadline and full > exposure:
-        wide = [seed_statistic(scenario.id, run, full).peak_score for run in runs]
-        wide_negatives, wide_from = nominal_statistics(control, full, draws=draws)
+        wide_seeds = [seed_statistic(scenario.id, run, full) for run in runs]
+        wide = [st.peak_score for st in wide_seeds if st.scored_steps]
+        wide_negatives, wide_from = nominal_statistics(
+            control, full, draws=draws, peaks=control_peaks
+        )
         unbounded = roc_curve(wide, wide_negatives, wide_from)
     delays = [s.delay_warning_s for s in seeds if s.delay_warning_s is not None]
     return ScenarioMetrics(
@@ -431,6 +455,7 @@ def suite_metrics(
     threshold = CusumConfig().h if h is None else h
     control_entry = runs_by_scenario.get(CONTROL_ID)
     control = list(control_entry[1]) if control_entry is not None else []
+    control_peaks = nominal_peaks(control)
     measured: list[ScenarioMetrics] = []
     for scenario_id, (scenario, runs) in sorted(runs_by_scenario.items()):
         if scenario_id == CONTROL_ID or not runs:
@@ -443,12 +468,17 @@ def suite_metrics(
                 h=threshold,
                 draws=draws,
                 matched=() if matched is None else matched.get(scenario_id, ()),
+                control_peaks=control_peaks,
             )
         )
-    pooled = [s.peak_score for m in measured for s in m.seeds]
-    nominal = nominal_peaks(control)
+    pooled = [s.peak_score for m in measured for s in m.seeds if s.scored_steps]
+    nominal = control_peaks
     shortest = min((m.exposure_s for m in measured), default=0.0)
-    negatives, _ = nominal_statistics(control, shortest, draws=draws) if shortest else ([], "none")
+    negatives, negatives_from = (
+        nominal_statistics(control, shortest, draws=draws, peaks=control_peaks)
+        if shortest
+        else ([], "none")
+    )
     note = "" if control else f"{CONTROL_ID} was not part of this run: no FPR and no ROC"
     return SuiteMetrics(
         h=threshold,
@@ -457,6 +487,7 @@ def suite_metrics(
         fpr=rate_at(negatives, threshold),
         nominal_runs=len(nominal),
         nominal_days=sum(span for span, _ in nominal) / DAY_S,
+        negatives_from=negatives_from,
         note=note,
         missing=tuple(m.id for m in measured if m.roc.auc is None),
     )
@@ -501,7 +532,9 @@ def write_csv(metrics: SuiteMetrics, directory: Path) -> list[Path]:
             "scenario",
             "name",
             "seeds",
-            "detected",
+            # Seeds that alarmed *inside the decision window*, which is not the
+            # 20/20 the criterion of 5.2 reads over the whole run (review of #112).
+            "detected_in_window",
             "exposure_s",
             "exposure_from",
             "h",
@@ -560,7 +593,7 @@ def write_csv(metrics: SuiteMetrics, directory: Path) -> list[Path]:
                 None,
                 None,
                 None,
-                "blocks",
+                metrics.negatives_from,
                 None,
                 None,
             )
@@ -654,7 +687,9 @@ def plot(metrics: SuiteMetrics, directory: Path) -> list[Path]:
     plt.close(figure)
     written.append(directory / ROC_PNG)
 
-    delayed = [m for m in metrics.scenarios if any(s.delay_warning_s for s in m.seeds)]
+    # `is not None` and not truthiness: a delay of exactly 0 s is a measurement
+    # and used to drop its scenario from the figure (the review of #112).
+    delayed = [m for m in metrics.scenarios if any(s.delay_warning_s is not None for s in m.seeds)]
     figure, axes = plt.subplots(figsize=(6.5, 4.5))
     for index, m in enumerate(delayed):
         minutes = [s.delay_warning_s / 60.0 for s in m.seeds if s.delay_warning_s is not None]
@@ -673,7 +708,9 @@ def plot(metrics: SuiteMetrics, directory: Path) -> list[Path]:
         fontsize=8,
     )
     axes.set_ylabel("atraso até `warning` (min)")
-    axes.set_yscale("log")
+    # Symlog and not log: a log axis cannot draw a delay of 0 min, which is what
+    # a seed alarmed on the first scored sample after the injection measures.
+    axes.set_yscale("symlog", linthresh=1.0)
     axes.set_title("Atraso de detecção por semente (vermelho: prazo da spec §9)")
     axes.grid(alpha=0.3, axis="y")
     figure.tight_layout()
@@ -739,7 +776,7 @@ def log_fields(metrics: SuiteMetrics) -> dict[str, object]:
                 "negatives_from": m.roc.negatives_from,
                 "delay_median_s": m.delay_median_s,
                 "delay_worst_s": m.delay_worst_s,
-                "detected": m.detected,
+                "detected_in_window": m.detected,
                 "seeds": len(m.seeds),
             }
             for m in metrics.scenarios

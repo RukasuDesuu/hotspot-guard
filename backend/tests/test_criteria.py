@@ -13,7 +13,7 @@ from typing import Any, Final
 import pytest
 
 from twin.alarm import Alarm
-from twin.criteria import DAY_S, SeedRun, Step, evaluate, evaluate_criterion
+from twin.criteria import DAY_S, SEEDS_KIND, SeedRun, Step, evaluate, evaluate_criterion
 from twin.diagnose import FaultHypothesis
 from twin.scenario import FalseAlarmRate, Scenario
 
@@ -28,8 +28,9 @@ def _steps(
     scored_from_s: float = 0.0,
     k_load: float = 0.8,
     life_per_step_h: float = 0.0,
+    period_s: float = PERIOD_S,
 ) -> tuple[Step, ...]:
-    """One step per 60 s, taking its alarm and hypothesis from `pattern`."""
+    """One step per `period_s` (60 s by default), with the alarm `pattern` gives."""
     steps: list[Step] = []
     t = start_s
     life = 0.0
@@ -46,7 +47,7 @@ def _steps(
                     scored=scored,
                 )
             )
-            t += PERIOD_S
+            t += period_s
             life += life_per_step_h
     return tuple(steps)
 
@@ -361,11 +362,29 @@ def test_a_short_run_fails_every_frequency_and_still_measures_the_rest() -> None
     )
     runs = [_run([(1440 + 5, *QUIET), (10, *WARN)], seed=i) for i in range(2)]
     outcome = evaluate(scenario, runs)
-    delay, rate = outcome.outcomes
+    short, delay, rate = outcome.outcomes
+    assert short.kind == SEEDS_KIND and not short.passed
+    assert "2 of the 20 seeds" in short.detail
     assert delay.passed
     assert not rate.passed and "2 of the 20 seeds" in rate.detail
     assert not outcome.passed
     assert outcome.seeds_run == 2 and outcome.seeds_required == 20
+
+
+def test_a_short_run_of_a_scenario_with_no_frequency_still_fails() -> None:
+    """F-003 and F-005 declare no frequency, and used to pass over one seed.
+
+    Every criterion they have is deterministic, so nothing in `evaluate` marked
+    the run as short and `passed` read green off a single seed (review of #111).
+    """
+    scenario = _scenario(
+        {"kind": "detection_delay", "alarm": "warning", "max_delay_s": 1800},
+        seeds=20,
+    )
+    outcome = evaluate(scenario, [_run([(1440 + 5, *QUIET), (10, *WARN)], seed=0)])
+    assert not outcome.passed
+    assert [o.kind for o in outcome.outcomes] == [SEEDS_KIND, "detection_delay"]
+    assert outcome.outcomes[1].passed
 
 
 def test_a_scenario_with_no_run_at_all_fails() -> None:
@@ -373,7 +392,9 @@ def test_a_scenario_with_no_run_at_all_fails() -> None:
         _scenario({"kind": "detection_delay", "alarm": "warning", "max_delay_s": 1800}), []
     )
     assert not outcome.passed
-    assert outcome.outcomes[0].detail == "the scenario produced no run"
+    # The shortfall first, then the criterion that had nothing to measure.
+    assert outcome.outcomes[0].kind == SEEDS_KIND
+    assert outcome.outcomes[1].detail == "the scenario produced no run"
 
 
 def test_simulated_days_adds_the_windows_up() -> None:
@@ -401,10 +422,11 @@ def test_scored_span_leaves_out_a_stretch_the_detector_did_not_score() -> None:
         window_to_s=480 * PERIOD_S,
         injected_at_s=None,
     )
-    # Two scored hours, not the eight the window spans. The two boundary pairs
-    # (scored, unscored) carry no evidence either, so each hour counts the 59
-    # gaps inside it.
-    assert run.scored_span_s == pytest.approx(2 * 59 * PERIOD_S)
+    # Two scored hours, not the eight the window spans. Each stretch counts
+    # from its first sample to one cadence past its last, because a sample
+    # stands for the interval it opens — the rule the nominal arm of 5.3 shares
+    # since the review of #114.
+    assert run.scored_span_s == pytest.approx(2 * 60 * PERIOD_S)
 
 
 def test_scored_span_does_not_bridge_a_hole_between_two_scored_steps() -> None:
@@ -423,10 +445,31 @@ def test_scored_span_does_not_bridge_a_hole_between_two_scored_steps() -> None:
         window_to_s=3600.0 + 10 * PERIOD_S,
         injected_at_s=None,
     )
-    assert run.scored_span_s == pytest.approx(2 * 9 * PERIOD_S)
+    assert run.scored_span_s == pytest.approx(2 * 10 * PERIOD_S)
 
 
 def test_scored_span_of_an_uninterrupted_run_is_still_its_whole_window() -> None:
-    """The host driver has no gaps, so the published N-001 number does not move."""
+    """The host driver has no gaps: a day of samples is a day of exposure."""
     run = _run([(1440, *QUIET)], injected_at_s=None)
-    assert run.scored_span_s == pytest.approx(1439 * PERIOD_S)
+    assert run.scored_span_s == pytest.approx(1440 * PERIOD_S)
+
+
+def test_scored_span_uses_the_route_constant_and_not_the_runs_own_median() -> None:
+    """A recording slower than the reset gap must not read as contiguous.
+
+    The gap used to be inferred as twice the run's median spacing, so at a
+    90 s cadence a 150 s hole — past the 120 s where the route restarts the
+    accumulators — counted as time the detector was watching, and the rate came
+    out optimistic (review of #114).
+    """
+    before = _steps([(3, *QUIET)], start_s=0.0, period_s=90.0)
+    after = _steps([(3, *QUIET)], start_s=3 * 90.0 + 150.0, period_s=90.0)
+    run = SeedRun(
+        seed=1,
+        steps=before + after,
+        window_from_s=0.0,
+        window_to_s=1000.0,
+        injected_at_s=None,
+    )
+    # Two stretches of three samples at 90 s: 2 x (2 gaps + one cadence).
+    assert run.scored_span_s == pytest.approx(2 * 3 * 90.0)

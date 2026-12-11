@@ -56,7 +56,12 @@ def test_the_fuzzed_sigmas_cover_the_declared_range_by_factor() -> None:
     """Log-uniform: what a sigma does to `z` is its ratio to the declared one."""
     sigmas = sigma_fuzz.fuzzed_sigmas(100)
     assert all(sigma_fuzz.SIGMA_LOW_K <= s <= sigma_fuzz.SIGMA_HIGH_K for s in sigmas)
-    assert min(sigmas) < 0.15 and max(sigmas) > 0.5
+    assert min(sigmas) < 0.2 and max(sigmas) > 0.5
+    # The range is symmetric around the nameplate 0.3 K by a factor of two, in
+    # both directions: the low end used to be 0.10 K, a factor of three, which
+    # made the battery harder than its own description (review of #114).
+    assert sigma_fuzz.SIGMA_LOW_K == pytest.approx(0.3 / 2, rel=0.01)
+    assert sigma_fuzz.SIGMA_HIGH_K == pytest.approx(0.3 * 2, rel=0.01)
     # Half the draws below the geometric centre of the range, within the
     # spread of a hundred samples; a uniform draw would sit at 0.35 instead.
     centre = (sigma_fuzz.SIGMA_LOW_K * sigma_fuzz.SIGMA_HIGH_K) ** 0.5

@@ -6,6 +6,13 @@
 #   * a failure that is NOT listed here turns the nightly red;
 #   * a failure listed here that starts PASSING also turns it red, so that the
 #     line has to be deleted instead of outliving the defect;
+#   * a failure listed here that gets WORSE than the number its entry records
+#     (`worse_than`/`better_than`, over the keys of the criterion's own
+#     `measured`) turns it red too. Without those numbers the tolerance was of
+#     the criterion and not of the defect: F-001's delay could go from 54 min to
+#     three hours and the badge would still read "no new regression" (review of
+#     #115). The ceilings below are the measured worst case plus a margin for
+#     the noise seeds, not the bar the spec asks for;
 #   * nothing is silenced: the run still prints and logs the failure, and the
 #     exit code of a run without `--known-failures` is unchanged.
 #
@@ -18,6 +25,9 @@ failures:
   - scenario: F-001
     criterion: detection_delay
     issue: https://github.com/RukasuDesuu/hotspot-guard/issues/94
+    # 69 min was the worst seed of the 5.2 battery; 90 min leaves room for the
+    # noise without leaving room for a regression.
+    worse_than: {worst_delay_s: 5400.0}
     reason: >-
       54 min of median (31-69) against the 45 min of spec §9, measured in 5.2.
       The detector sees the fault (AUC 1.000 with the deadline lifted, 0.895
@@ -27,6 +37,9 @@ failures:
   - scenario: F-005
     criterion: alarm_reached
     issue: https://github.com/RukasuDesuu/hotspot-guard/issues/94
+    # Nothing to get worse than: the criterion measures how many seeds reached
+    # `critical` and the answer is zero. `better_than` would fire if a seed ever
+    # did, and that is the `stale` branch's job, not this one's.
     reason: >-
       An overload leaves nothing in the residual: plant and twin integrate the
       same ODE from the same K, so the CUSUM sees sensor noise only (AUC 0.574,

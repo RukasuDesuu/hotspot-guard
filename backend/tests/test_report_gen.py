@@ -18,9 +18,7 @@ from twin.suite_run import activate_nominal_fit
 
 client = TestClient(twin.api.app)
 
-SAMPLE = Sample(
-    t=60.0, I_load=0.8, theta_amb=298.15, theta_oil_meas=341.55, theta_hs_meas=357.35
-)
+SAMPLE = Sample(t=60.0, I_load=0.8, theta_amb=298.15, theta_oil_meas=341.55, theta_hs_meas=357.35)
 
 
 def _log_lines() -> list[dict[str, Any]]:
@@ -325,9 +323,7 @@ def test_the_name_and_the_header_carry_the_same_reading(tmp_path: Path) -> None:
     """One `Provenance` per report: a second `git` call could disagree with the first."""
     stamp = report_gen.provenance()
     out = tmp_path / report_gen.default_name(stamp)
-    report_gen.build(
-        _write_log(tmp_path / "run.jsonl"), out=out, stamp=stamp, html_too=True
-    )
+    report_gen.build(_write_log(tmp_path / "run.jsonl"), out=out, stamp=stamp, html_too=True)
     html = out.with_suffix(".html").read_text(encoding="utf-8")
     assert f"{stamp.generated_at:%Y-%m-%d %H:%M}" in html
     assert stamp.generated_at.strftime("%Y%m%dT%H%M%SZ") in out.name
