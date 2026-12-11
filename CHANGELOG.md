@@ -11,6 +11,59 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Modificado
+- **Alinhamento declarado com a IEC 60076-7:2018 (documentação).** A revisão da 2ª edição da
+  norma contra o repositório achou dez divergências, nenhuma corrigível só no código, e esta
+  entrada registra o que passou a estar **declarado** em vez de implícito. Nada do contrato
+  `/twin/*` muda; nenhuma constante física muda de valor.
+  - A unidade de referência passa a ser declarada **ONAF de média potência** (definição 3.2 da
+    norma), e não "classe distribuição, ONAN": τ_o = 150 min e τ_w = 7 min são exatamente a
+    coluna ONAF da Tabela 4 (a de ONAN de média potência é 210 min e 10 min; a de
+    transformadores pequenos, 180 min e 4 min), e um "ventilador queimado" — a
+    F-001 da spec §9 — não existe num resfriamento ONAN, que é óleo natural e ar natural. Pela
+    definição 3.1 a unidade também não é "pequena", classificação que depende da ausência de
+    radiadores e não da potência. Sem a reclassificação, y = 1,3 (coluna de média potência)
+    também ficaria sem respaldo: a coluna de transformadores pequenos pede 1,6.
+  - **O fator 1,4 da F-001 ganhou origem:** 210/150 = 1,40, a razão entre as colunas ONAN e ONAF
+    da Tabela 4. A falha é a degradação ONAF → ONAN da perda de ventilação forçada. Fica
+    registrado que ela simplifica ao mover só τ_o — a mesma tabela levaria τ_w de 7 a 10 min, e
+    Δθ_or subiria.
+  - **A nova §4.1 da spec declara a forma reduzida do modelo:** as equações do projeto são as
+    (5) a (8) da norma com `k11 = k21 = k22 = 1`, enquanto a Tabela 4 recomenda 0,5, 2,0 e 2,0
+    para ONAN/ONAF. O custo é não reproduzir o sobressinal de ponto quente da Figura 14, e a
+    justificativa é da própria cláusula 8.2.2: k21, k22 e τ_w "can be defined only if the
+    transformer is equipped with fibre optic sensors", instrumentação que a planta não tem. Como
+    planta e twin integram a mesma forma reduzida, resíduo, ROC e vida seguem internamente
+    válidos. A forma completa é pendência, não dívida escondida.
+  - A mesma §4.1 declara os outros seis pontos: isolação de **papel kraft não termoestabilizado**
+    (a cláusula 6.3 tem duas leis, e a equação (3), de papel termoestabilizado, daria V ≈ 0,48
+    onde a nossa dá 1,78); modelo governado só pela temperatura (6.3, com o Anexo A como o que
+    fica fora); ambiente fixo em 25 °C sem base em 8.3.1, que infla a linha de base de vida em
+    ~1,8× contra os 20 °C dos anexos H e J; **os limites das Tabelas 2 e 3 não são avaliados**;
+    a classe da unidade; a escolha da forma contínua contra as equações de diferenças de 8.2.3;
+    e a regra de passo de 6.4/8.2.3.
+  - **A F-005 ganhou o critério que lhe faltava, como pendência nomeada.** Nos parâmetros da
+    spec §4 e a 25 °C, o pico de K = 1,3 põe o óleo em 104,8 °C e o ponto quente em 137,1 °C,
+    17 K acima do limite da Tabela 2 (cláusula 7.1) para carregamento normal cíclico. Essa é a
+    "regra de limite de carga ou hotspot" que a §9 pede para o alarme crítico e que o CUSUM não
+    pode dar. O mesmo K = 1,3 **não** excede o limite de corrente de 1,5 p.u. da Tabela 3, logo
+    o critério tem de ser de temperatura.
+  - A §7 da spec anota que a Tabela 4 não lista τ_w fora de 4–10 min em nenhuma coluna, e que um
+    τ̂_w abaixo de 120 s deixaria a cadência de 60 s fora da regra de passo das cláusulas 6.4 e
+    8.2.3 — relevante para o limite inferior em `identify.THERMAL_LOWER`.
+  - O artigo ganhou a §4.10 ("Conformidade com a IEC 60076-7:2018 e limitações do modelo"), uma
+    coluna de origem na Tabela 1, a declaração do tipo de papel na §3.2 e a **IEC 60076-2** nas
+    referências. Registra-se também a coerência que o conjunto de parâmetros já tinha e que
+    ninguém havia escrito: a 20 °C de ambiente, que é o dos exemplos dos anexos H e J,
+    Δθ_or + Δθ_hr = 78 K dá ponto quente de 98 °C na carga nominal, isto é V = 1 exatamente — o
+    ponto de referência da lei de envelhecimento. Se esses 78 K coincidem com a elevação
+    admissível da IEC 60076-2 para resfriamento ON ficou como pendência marcada e **não** como
+    afirmação: a IEC 60076-7 só diz que o limite daquela norma é menor que o da sua Tabela 2
+    (Anexo C a)), e não temos o texto dela para conferir o valor.
+  - O título do artigo e o da ficha de dados perderam o "ONAN": o modo de resfriamento não é a
+    contribuição do trabalho, e o título deixa de afirmar o que o corpo precisava corrigir.
+  - A §4.6/§4.10 g) do artigo passa a citar o **Anexo F.2** da norma, que prescreve exatamente
+    regressão não linear por mínimos quadrados partindo da Tabela 4: é o procedimento que a
+    `identify.py` já seguia sem dizer.
 - **API 0.15.0 — `GET /report/latest`.** Serve o relatório mais recente de `TWIN_REPORT_DIR`
   (`.pdf` ou `.html`), escolhido por `mtime` e não por nome, com 404 e a instrução de gerar um
   quando o diretório está vazio ou não foi configurado. O backend não gera o relatório: um

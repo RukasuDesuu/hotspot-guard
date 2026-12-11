@@ -16,7 +16,7 @@ from scipy.optimize import least_squares
 
 from twin.model import NOMINAL, FloatArray, TwinParams, simulate
 
-# Engineering search limits for this reference ONAN unit: they surround the
+# Engineering search limits for this reference ONAF unit: they surround the
 # nameplate values while excluding fits that cannot describe this transformer.
 # They are not universal IEC limits or the later ±10% qualification criterion.
 THERMAL_PARAMETER_NAMES = ("tau_o_s", "tau_w_s", "dtheta_or_k", "dtheta_hr_k")

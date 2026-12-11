@@ -6,7 +6,7 @@ Requisitos da entrega: ../requisitos-entrega.md
 Escrito na forma de avaliação às cegas: sem nomes, instituição ou câmpus no corpo.
 -->
 
-# GÊMEO DIGITAL DE UM TRANSFORMADOR DE POTÊNCIA ONAN PARA DETECÇÃO DE FALHAS INCIPIENTES POR CUSUM SOBRE O RESÍDUO TÉRMICO
+# GÊMEO DIGITAL DE UM TRANSFORMADOR DE POTÊNCIA PARA DETECÇÃO DE FALHAS INCIPIENTES POR CUSUM SOBRE O RESÍDUO TÉRMICO
 
 Autor 1<sup>1</sup>, Autor 2<sup>2</sup>, Autor 3<sup>3</sup>, Orientador<sup>4</sup>
 
@@ -30,7 +30,7 @@ Escrever por último. Este é um rascunho: o resultado de detecção depende da 
 A falha de um transformador de potência raramente é súbita: ela é precedida por semanas ou meses de
 degradação térmica da isolação, que nem a proteção elétrica convencional nem o monitoramento por
 limiar fixo de temperatura observam, porque o limiar só dispara quando o dano já está feito. Este
-trabalho apresenta um gêmeo digital de transformador de distribuição ONAN de 25 MVA, modelado
+trabalho apresenta um gêmeo digital de transformador de potência ONAF de 25 MVA, modelado
 conforme a IEC 60076-7, que detecta falhas incipientes de refrigeração e de instrumentação pelo
 desvio entre a temperatura medida e a prevista. Uma
 planta térmica simulada em um microcontrolador ESP32, integrada por Runge-Kutta de quarta ordem com
@@ -50,7 +50,7 @@ Conclui-se que [ conclusão em uma frase, com o número principal ].
 
 <!-- Tradução fiel, escrita por último. -->
 
-DIGITAL TWIN OF AN ONAN POWER TRANSFORMER FOR INCIPIENT FAULT DETECTION BY CUSUM ON THE THERMAL RESIDUAL
+DIGITAL TWIN OF A POWER TRANSFORMER FOR INCIPIENT FAULT DETECTION BY CUSUM ON THE THERMAL RESIDUAL
 
 **ABSTRACT:** [ Tradução do resumo para o inglês, com o mesmo conteúdo e a mesma ordem de frases. ]
 
@@ -73,7 +73,7 @@ A contagem ao lado de cada linha é o que tem de caber. -->
 Toda afirmação que não é nossa precisa de citação. Evitar primeira pessoa. -->
 
 [ Contexto: papel do transformador de potência no sistema elétrico, custo e tempo de reposição de
-uma unidade de distribuição, e o peso da degradação térmica da isolação entre as causas de falha.
+uma unidade de média potência, e o peso da degradação térmica da isolação entre as causas de falha.
 Precisa de dado com fonte — relatório de concessionária, CIGRÉ ou IEEE. ]
 
 [ Problema: a proteção elétrica atua sobre a falta já estabelecida, e o monitoramento térmico por
@@ -92,7 +92,7 @@ não se pode provocar em uma unidade em serviço, e permite medir o tempo de det
 instante de injeção conhecido, que em campo não existe. ]
 
 Neste contexto, este trabalho apresenta o projeto, a implementação e a validação de um gêmeo digital
-de transformador ONAN com identificação paramétrica, propagação de incerteza e detecção de falhas
+de transformador ONAF com identificação paramétrica, propagação de incerteza e detecção de falhas
 incipientes por soma cumulativa (CUSUM) sobre o resíduo térmico normalizado. A Seção 2 apresenta os
 objetivos; a Seção 3, a fundamentação teórica; a Seção 4, os materiais e métodos de cada subsistema;
 a Seção 5, os resultados dos ensaios; e a Seção 6, as conclusões.
@@ -101,7 +101,7 @@ a Seção 5, os resultados dos ensaios; e a Seção 6, as conclusões.
 
 ## 2.1 Objetivo geral
 
-Desenvolver e validar um gêmeo digital de transformador de potência ONAN, baseado na IEC 60076-7,
+Desenvolver e validar um gêmeo digital de transformador de potência ONAF, baseado na IEC 60076-7,
 capaz de detectar falhas térmicas incipientes a partir do resíduo entre a temperatura medida e a
 prevista, sem participar da malha de controle.
 
@@ -133,7 +133,9 @@ O modelo de duas constantes de tempo descreve a temperatura do óleo de topo θ_
 o ponto quente e o óleo Δθ_h por duas equações diferenciais de primeira ordem, nas quais K = I/I_r é
 o fator de carga instantâneo, θ_a a temperatura ambiente, Δθ_or a elevação nominal do óleo, Δθ_hr o
 gradiente nominal do ponto quente, R a razão entre perdas em carga e em vazio, e x e y os expoentes
-de refrigeração (IEC, 2018).
+de refrigeração (IEC, 2018). As duas equações abaixo são a **forma reduzida** das equações (5) a
+(8) da norma: nela as três constantes térmicas do modelo, k11, k21 e k22, valem 1. A Seção 4.10 a)
+declara essa redução, a justificativa normativa para adotá-la e o que ela deixa de reproduzir.
 
 <!-- Equação (1): τ_o dθ_o/dt = -(θ_o - θ_a) + Δθ_or [(1 + R K²)/(1 + R)]^x -->
 <!-- Equação (2): τ_w dΔθ_h/dt = -Δθ_h + Δθ_hr K^y, com θ_h = θ_o + Δθ_h -->
@@ -148,7 +150,12 @@ sistema rígido, o que condiciona a escolha do integrador (Seção 4).
 
 A taxa relativa de envelhecimento da isolação celulósica dobra a cada 6 K acima da referência de
 98 °C, conforme a lei de Arrhenius na forma simplificada adotada pela norma, e a vida consumida é a
-integral dessa taxa no tempo.
+integral dessa taxa no tempo. A cláusula 6.3 da norma oferece duas leis: a equação (2), adotada
+aqui, vale para papel **não** termoestabilizado (definição 3.12), e a equação (3), de forma de
+Arrhenius completa, para papel termoestabilizado (definição 3.13), cuja referência de V = 1 é
+110 °C e não 98 °C. Este trabalho supõe isolação de papel kraft não termoestabilizado, e a escolha
+não é cosmética: a 103 °C de ponto quente a primeira lei dá V = 1,78 e a segunda V ≈ 0,48, um
+fator de cerca de 3,7 na vida consumida.
 
 <!-- Equação (3): V = 2^((θ_h - 98)/6), com θ_h em °C — é a única equação do artigo em que a
      temperatura não é diferença, então a unidade precisa estar explícita ao lado da equação;
@@ -208,23 +215,37 @@ margem de estabilidade |λ_max·dt| para os parâmetros nominais. O laço princi
 compressão de tempo de 1 s real para 60 s simulados, de modo que 24 h simuladas levam 24 min.
 
 A entrada é um perfil diário de carga residencial embarcado em memória de programa. Os valores de
-placa da unidade de referência, um transformador ONAN de 25 MVA, são os da Tabela 1.
+placa da unidade de referência, um transformador ONAF de 25 MVA — de média potência pela definição
+3.2 da norma, já que 25 MVA trifásico está abaixo dos 100 MVA, e não "pequeno" pela definição 3.1,
+que classifica assim a unidade sem radiadores independentemente da potência —, são os da Tabela 1.
 
 **Tabela 1 – Parâmetros de placa da unidade de referência**
 
-| Símbolo | Valor | Descrição |
-|---|---|---|
-| τ_o | 9 000 s (150 min) | Constante de tempo do óleo |
-| τ_w | 420 s (7 min) | Constante de tempo do enrolamento |
-| Δθ_or | 55 K | Elevação nominal do óleo |
-| Δθ_hr | 23 K | Gradiente nominal ponto quente–óleo |
-| R | 6 | Razão perdas em carga / perdas em vazio |
-| x | 0,8 | Expoente do óleo (ONAN) |
-| y | 1,3 | Expoente do enrolamento (ONAN) |
-| K | 0 a 1,5 | Fator de carga instantâneo |
+| Símbolo | Valor | Descrição | Origem |
+|---|---|---|---|
+| τ_o | 9 000 s (150 min) | Constante de tempo do óleo | Tabela 4, coluna ONAF de média potência |
+| τ_w | 420 s (7 min) | Constante de tempo do enrolamento | Tabela 4, coluna ONAF de média potência |
+| Δθ_or | 55 K | Elevação nominal do óleo | específico da unidade, de ensaio de aquecimento (8.1.2) |
+| Δθ_hr | 23 K | Gradiente nominal ponto quente–óleo | específico da unidade: Δθ_hr = H·g_r (8.1.2, 8.1.4) |
+| R | 6 | Razão perdas em carga / perdas em vazio | específico da unidade |
+| x | 0,8 | Expoente do óleo | Tabela 4, ONAN e ONAF |
+| y | 1,3 | Expoente do enrolamento | Tabela 4, média potência |
+| K | 0 a 1,5 | Fator de carga instantâneo | topo = limite de corrente da Tabela 3 (normal cíclico) |
 
 Fonte: IEC (2018) e elaborado pelos autores (ano). Nota: os valores entre parênteses são os de
 placa em minutos; o código usa o SI, e é o valor em segundos que aparece nos registros de ensaio.
+A coluna de origem refere as tabelas e cláusulas da IEC 60076-7:2018.
+
+As duas elevações térmicas são coerentes entre si de um modo que convém registrar: à temperatura
+ambiente de 20 °C usada nos exemplos dos anexos H e J da IEC 60076-7:2018, Δθ_or + Δθ_hr = 78 K põe
+o ponto quente em 98 °C sob carga nominal, ou seja V = 1 exatamente, que é o ponto de referência da
+lei de envelhecimento da Seção 3.2. A planta deste trabalho opera a 25 °C fixos, e a Seção 4.10 c)
+registra o que essa diferença custa. Os limites de elevação de temperatura em regime nominal são
+objeto da IEC 60076-2 (IEC, 2011), à qual a IEC 60076-7:2018 remete para a especificação de
+ensaios de aquecimento e para as definições de temperatura ambiente da cláusula 8.3.1.
+<!-- a conferir contra o texto da IEC 60076-2 antes da submissão: se a elevação de ponto quente
+     admissível para resfriamento ON é mesmo 78 K. A IEC 60076-7 só afirma, no Anexo C a), que o
+     limite de ponto quente daquela norma é menor que o da sua Tabela 2; não repete o valor. -->
 <!-- fonte: docs/spec-twin-transformador.md §4 -->
 
 ## 4.3 Sensores simulados e injeção de falhas
@@ -338,6 +359,77 @@ falha, como controle. Métricas: tempo até o alarme, acerto da classificação 
 
 <!-- fonte: docs/spec-twin-transformador.md §9; docs/validation/gate-3-4.md -->
 
+## 4.10 Conformidade com a IEC 60076-7:2018 e limitações do modelo
+
+Esta subseção delimita o que significa, neste trabalho, "modelo conforme a IEC 60076-7:2018". Cada
+item declara o que foi implementado, o que a norma prescreve ou recomenda, e onde a diferença
+aparece nos resultados da Seção 5.
+
+**a) Forma reduzida das equações (5) a (8).** A norma modela o gradiente de ponto quente como a
+diferença de duas exponenciais: uma rápida, de constante k22·τ_w, e uma lenta, de constante
+τ_o/k22, que representa a inércia mecânica do óleo em escoamento junto ao ponto quente. O efeito
+combinado é o sobressinal da Figura 14 da norma, em que Δθ_h(t)/Δθ_hr excede a unidade após um
+degrau de carga antes de assentar. Para ONAN e ONAF de média potência a Tabela 4 recomenda
+k11 = 0,5, k21 = 2,0 e k22 = 2,0; este trabalho adota k11 = k21 = k22 = 1, e portanto não reproduz
+esse sobressinal.
+
+A justificativa é da própria norma: a cláusula 8.2.2 estabelece que k21, k22 e τ_w "can be defined
+only if the transformer is equipped with fibre optic sensors". A planta simulada não dispõe de
+instrumentação de fibra óptica no enrolamento — como não dispõe a maior parte das unidades em
+serviço —, de modo que as três constantes não são identificáveis pelo ensaio da Seção 4.6. Fixá-las
+na unidade é a hipótese que não introduz informação indisponível. Duas consequências devem ser
+consideradas na leitura da Seção 5.3: pela equação (5), a dinâmica do óleo responde com k11·τ_o, de
+forma que o τ_o estimado é a constante observável sob k11 = 1 e não é comparável, sem conversão, a
+um valor de placa declarado sob k11 = 0,5; e o sinal de ensaio em degrau com PRBS, que seria a
+excitação mais favorável para evidenciar o sobressinal, identifica τ_o, τ_w, Δθ_or e Δθ_hr, mas não
+k21 nem k22. Como planta e gêmeo integram a mesma forma reduzida, o resíduo, a curva ROC e a vida
+consumida permanecem internamente consistentes; a forma completa fica como trabalho futuro.
+
+**b) Fatores de envelhecimento não modelados.** A cláusula 6.3 declara que o modelo da norma
+baseia-se apenas na temperatura da isolação como parâmetro de controle, e remete ao Anexo A para
+umidade, oxigênio e acidez. Este trabalho permanece na cláusula 6.3: nenhum dos três é modelado, e
+óleo mineral é hipótese implícita, já que óleos alternativos são objeto do Anexo M.
+
+**c) Temperatura ambiente fixa.** A planta opera com θ_a constante em 25 °C. A cláusula 8.3.1 pede
+o perfil real de temperatura para uso dinâmico e a ambiente ponderada anual θ_E da equação (27)
+para cálculo de envelhecimento; os exemplos dos anexos H e J adotam 20 °C. A consequência é
+quantificável e deve acompanhar os números da Seção 5.7: no pico do perfil nominal (K = 1,0) os
+25 °C põem o ponto quente em 103 °C e V em 1,78, de modo que a condição nominal deste trabalho
+envelhece cerca de 1,8 vez mais rápido que a referência da norma; a 20 °C o mesmo pico daria
+V = 1,00.
+
+**d) Limites das cláusulas 7.1 e 7.2.** A Tabela 2 limita, em carregamento normal cíclico de
+transformador de média potência, o ponto quente a 120 °C e o óleo de topo a 105 °C; a Tabela 3
+limita a corrente a 1,5 p.u. O gêmeo deste trabalho não avalia nenhum dos três. A consequência
+aparece no cenário de sobrecarga cíclica: nos parâmetros da Tabela 1 e a 25 °C, em regime
+permanente, K = 1,3 põe o óleo em 104,8 °C e o ponto quente em 137,1 °C, isto é 17 K acima do
+limite da Tabela 2. Esse é também o motivo pelo qual o cenário de sobrecarga não produz alarme pelo
+detector (Seção 5.5): planta e gêmeo integram a mesma equação com o mesmo K, logo a sobrecarga não
+deixa resíduo, e o critério que a caracteriza é de limite de temperatura, não de resíduo. Note que
+o mesmo K = 1,3 não excede o limite de corrente de 1,5 p.u., de forma que um critério baseado em
+corrente não detectaria o cenário.
+
+**e) Passo de integração.** As cláusulas 6.4 e 8.2.3 exigem passo menor que metade da menor
+constante de tempo do modelo. Com τ_w de placa, 420 s, o limite é 210 s, e a cadência de uma
+amostra por 60 s simulados o respeita com folga, tanto na integração da perda de vida quanto na
+predição. O limite inferior admitido para τ_w na identificação está sujeito à mesma regra: um
+valor abaixo de 120 s tornaria essa cadência não conforme, e elevá-lo é objeto de trabalho em
+aberto no repositório, não uma decisão já tomada.
+
+**f) Solução numérica.** A cláusula 8.2.1 apresenta dois caminhos equivalentes em princípio, as
+equações exponenciais da cláusula 8.2.2 e as equações de diferenças da cláusula 8.2.3, e indica a
+segunda como mais adequada à monitoração em tempo real. Este trabalho integra as equações
+diferenciais diretamente — Runge-Kutta de quarta ordem na planta e LSODA no gêmeo —, opção que a
+própria cláusula 8.2.3 aponta como mais exata que o seu esquema de diferenças, ao observar que
+existem métodos teoricamente mais precisos, "for example trapezoidal or Runge-Kutta methods".
+
+**g) Procedimento de identificação.** O estimador da Seção 4.6 segue o procedimento do Anexo F.2
+da norma, que prescreve regressão não linear minimizando a soma dos quadrados das diferenças entre
+a curva calculada e a medida, partindo dos valores da Tabela 4 como estimativa inicial. As
+diferenças em relação ao anexo são a excitação, aqui um ensaio em degrau com PRBS em lugar do
+ensaio de aquecimento prolongado, e o conjunto estimado, aqui τ_o, τ_w, Δθ_or e Δθ_hr em lugar de
+k11, k21 e k22, pela razão dada no item a).
+
 # 5 Resultados e Discussão
 
 ## 5.1 Planta e sensores
@@ -398,7 +490,7 @@ cíclica de F-005, que deve superar o dobro do nominal. ]
 específico sem repetir os dados da Seção 5. Fecha com limitações e trabalhos futuros.
 Sem informação nova e sem citações. -->
 
-[ Este trabalho desenvolveu um gêmeo digital de transformador ONAN conforme a IEC 60076-7 e
+[ Este trabalho desenvolveu um gêmeo digital de transformador ONAF conforme a IEC 60076-7 e
 [ atingiu / atingiu parcialmente ] o objetivo proposto. A identificação recuperou os quatro
 parâmetros térmicos dentro dos intervalos simultâneos de 95 % em 20 de 20 execuções, com
 condicionamento cerca de 23 vezes abaixo do teto adotado, e o resíduo do ajuste ficou no piso
@@ -454,6 +546,9 @@ formatação em si não entra na lista: só entra referência citada no corpo do
 
 INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-7:** power transformers — part 7: loading
 guide for mineral-oil-immersed power transformers. 2. ed. Genebra: IEC, 2018.
+
+INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-2:** power transformers — part 2:
+temperature rise for liquid-immersed transformers. 3. ed. Genebra: IEC, 2011.
 
 PAGE, E. S. Continuous inspection schemes. **Biometrika**, v. 41, n. 1-2, p. 100-115, 1954.
 DOI: 10.1093/biomet/41.1-2.100.

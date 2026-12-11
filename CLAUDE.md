@@ -27,7 +27,14 @@ Work phase by phase as laid out in the plan (`## Fase 0` through `## Fase 6`), a
 
 ## What this project is
 
-A digital twin of a distribution-class ONAN power transformer, modeled per **IEC 60076-7** (loading guide for oil-immersed transformers). Two independent processes run in parallel and are compared to detect incipient faults:
+A digital twin of a medium-power ONAF transformer (25 MVA; "medium power" is definition 3.2 of the
+standard), modeled per **IEC 60076-7:2018** (loading guide for oil-immersed transformers). The model is
+the standard's **reduced form**: Equations (5) to (8) with the three thermal constants at
+k11 = k21 = k22 = 1, which Table 4 does not recommend for ONAN/ONAF and which costs the hot-spot
+overshoot of Figure 14. `docs/spec-twin-transformador.md` §4.1 declares that reduction and the other
+seven conformance points (paper type, fixed ambient, the Clause 7 limits that are *not* evaluated, the
+integration-step rule of 6.4/8.2.3); do not restate them here, and do not "fix" one of them inside an
+unrelated task. Two independent processes run in parallel and are compared to detect incipient faults:
 
 1. **ESP32 firmware** (Wokwi-simulated) runs a simulated thermal *plant* — the "real" transformer — with configurable sensor noise and fault injection.
 2. **Python backend** (FastAPI) runs the *twin* — a nominal IEC 60076-7 model with no faults — and compares its prediction against what the plant reports.

@@ -14,7 +14,7 @@ próprio repositório.
 
 | Campo | Preenchimento |
 |---|---|
-| Título do projeto | Gêmeo digital de um transformador de potência ONAN para detecção de falhas incipientes por CUSUM sobre o resíduo térmico |
+| Título do projeto | Gêmeo digital de um transformador de potência para detecção de falhas incipientes por CUSUM sobre o resíduo térmico |
 | Grande área (CNPq) | Engenharias |
 | Área | Engenharia Elétrica |
 | Subárea | Sistemas Elétricos de Potência |

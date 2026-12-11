@@ -53,7 +53,7 @@ A árvore, na ordem em que decide (`backend/src/twin/diagnose.py`):
 
 O quarto padrão da spec §8 — aumento de σ_r sem viés, folga mecânica — **não** é um ramo: não tem
 membro no enum do contrato (spec §6) e a própria §8 o marca como "menos aplicável a trafo", já
-que descreve bomba de óleo forçado, que a unidade ONAN de referência não tem.
+que descreve bomba de óleo forçado, que a unidade ONAF de referência não tem.
 
 ## Protocolo
 
