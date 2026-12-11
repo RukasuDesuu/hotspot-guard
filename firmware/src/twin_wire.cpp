@@ -10,15 +10,12 @@ constexpr double kZeroCelsiusK = 273.15;
 
 // Capacidades fixas dos documentos ArduinoJson. StaticJsonDocument vive na
 // pilha de quem chama, sem heap: a DoD da issue #4 proíbe alocação em runtime.
-// 7 membros no request (I_load_before opcional); 12 lidos da resposta. Como o corpo chega como
-// const char*, o parser duplica no pool toda string, chaves inclusive; 256 bytes
-// cobrem chaves, `alarm` e `fault_hypothesis` com folga.
+// 7 membros no request (I_load_before opcional). Como o corpo chega como
+// const char*, o parser duplica no pool toda string, chaves inclusive.
 constexpr size_t kRequestDocCapacity = JSON_OBJECT_SIZE(7);
-constexpr size_t kReplyDocCapacity = JSON_OBJECT_SIZE(12) + 256;
 
-// Só as chaves que o decoder lê entram no documento. Sem o filtro, o pool
-// dependia de quantos campos o backend manda, e um 13º campo compatível
-// esgotava o pool e derrubava a resposta inteira, curvas térmicas inclusive (#105).
+// Só as chaves que o decoder lê entram no documento (#105): o valor de um campo
+// desconhecido é percorrido por skipVariant, sem custo de pool.
 const char* const kReplyKeys[] = {"theta_oil_pred",      "theta_hs_pred",
                                   "residual_oil",        "residual_hs",
                                   "cusum_pos",           "cusum_neg",
@@ -26,9 +23,24 @@ const char* const kReplyKeys[] = {"theta_oil_pred",      "theta_hs_pred",
                                   "fault_hypothesis",    "sigma_residual_oil_k",
                                   "sigma_residual_hs_k", "detection_eligible"};
 constexpr size_t kReplyKeyCount = sizeof(kReplyKeys) / sizeof(kReplyKeys[0]);
-static_assert(kReplyKeyCount == 12, "kReplyDocCapacity é dimensionado para 12 membros");
 // Chaves como const char* literais ficam por ponteiro, sem cópia no pool.
 constexpr size_t kReplyFilterCapacity = JSON_OBJECT_SIZE(kReplyKeyCount);
+
+// As 12 chaves lidas mais `critical` e `cooling_loss` medem 195 B copiados.
+constexpr size_t kReplyStringBytes = 256;
+// A chave de um campo desconhecido NÃO é de graça, ao contrário do que o #110
+// afirmava (achado do Polol8): JsonDeserializer::parseObject chama parseKey
+// antes de consultar o filtro, e parseKey copia a chave na zona livre do pool
+// (StringCopier) — só o `save()` é que o filtro evita. Se a zona livre não
+// couber a chave, o pool é marcado como estourado e a resposta inteira volta
+// como NoMemory, que é a #105 de novo. Com 256 B sobravam ~61 B depois dos
+// campos conhecidos, e um campo novo de chave mais longa que isso, serializado
+// *depois* deles (o Pydantic emite na ordem do modelo, então campo novo tende
+// a ir no fim), derrubava tudo. Medido em test_twin_wire: este orçamento é a
+// maior chave desconhecida tolerada, em qualquer posição do corpo.
+constexpr size_t kUnknownKeyBudget = 128;
+constexpr size_t kReplyDocCapacity =
+    JSON_OBJECT_SIZE(kReplyKeyCount) + kReplyStringBytes + kUnknownKeyBudget;
 
 double ToCelsius(double kelvin) { return kelvin - kZeroCelsiusK; }
 
@@ -92,9 +104,13 @@ size_t twin_wire_encode(const TwinSample& s, char* out, size_t out_len) {
 }
 
 bool twin_wire_decode(const char* body, size_t len, TwinReply& out) {
-  StaticJsonDocument<kReplyFilterCapacity> filter;
-  for (const char* key : kReplyKeys) {
-    filter[key] = true;
+  // Montado uma vez: o filtro é o mesmo em toda resposta, e só a task de envio
+  // decodifica. Fica em .bss, não na pilha dela.
+  static StaticJsonDocument<kReplyFilterCapacity> filter;
+  if (filter.isNull()) {
+    for (const char* key : kReplyKeys) {
+      filter[key] = true;
+    }
   }
   StaticJsonDocument<kReplyDocCapacity> doc;
   if (deserializeJson(doc, body, len, DeserializationOption::Filter(filter)) !=

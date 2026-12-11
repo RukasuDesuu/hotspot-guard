@@ -74,6 +74,18 @@ static_assert(sizeof(kTwinSessionId) > 1 && sizeof(kTwinSessionId) - 1 <= 64,
 // cobre t_sim de vários anos simulados.
 constexpr size_t kTwinRequestMaxLen = 320;
 
+// Teto do corpo de resposta que o twin_client lê do stream (kReplyMaxLen - 1
+// bytes úteis). Fica aqui, e não em twin_client.cpp, para o teste do decode
+// poder medir o pior caso contra ele em vez de repetir o número à mão.
+//
+// Depois do filtro de desserialização (#105) o pool do documento não depende
+// mais de quantos campos o backend manda — mas este buffer sim: corpo maior
+// que ele é truncado e cai em bad_reply, perdendo a resposta inteira, curvas
+// térmicas incluídas. Com 512 o pior caso de 447 B deixava 64 B de folga, e um
+// único campo novo um pouco mais verboso que isso reabriria a #105 pela outra
+// porta. 768 dá ~320 B de folga, medida em test_twin_wire, por 256 B de .bss.
+constexpr size_t kReplyMaxLen = 768;
+
 // Política de envio (issue #4): até 3 retries após a primeira tentativa, com
 // espera dobrando a partir de 100 ms. kTwinAttemptTimeoutMs vai para
 // setConnectTimeout e setTimeout do HTTPClient, mas NÃO é um prazo de 500 ms

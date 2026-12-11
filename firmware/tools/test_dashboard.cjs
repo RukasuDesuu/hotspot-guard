@@ -333,6 +333,75 @@ test('erro HTTP ou corpo inválido do ESP32 não é rotulado como falta de conex
   assert.match(p.elements.why.textContent, /ESP32 respondeu com erro/);
 });
 
+test('o card perde a cor e o rótulo quando o painel para de renderizar', async () => {
+  const p = await page(response(60, 0, { alarm: 'critical', hypothesis: 'cooling_loss' }));
+  assert.equal(p.elements.alarm.className, 'card a-crit');
+  // Falha no desenho, não no link: o Chart.js morre depois de a resposta chegar.
+  p.charts[0].update = () => { throw new Error('chart.js morreu'); };
+  p.state.data = response(180, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
+  p.state.timers[0]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.elements.alarm.className, 'card', 'a tarja não pode sobreviver ao painel');
+  // A cor é um dos dois sinais; quem não distingue cor lê o rótulo, e ele
+  // também não pode afirmar que o crítico é de agora.
+  assert.match(p.elements.state.textContent, /Último estado: Crítico/);
+  assert.match(p.elements.why.textContent, /painel falhou ao desenhar \(chart\.js morreu\)/);
+  assert.match(p.elements.status.textContent, /Erro no painel \(chart\.js morreu\)/);
+  // E o ESP32 não leva a culpa de uma falha do navegador.
+  assert.doesNotMatch(p.elements.status.textContent + p.elements.why.textContent,
+    /ESP32/);
+  assert.equal(p.state.timers.length, 2, 'o laço reagendou a próxima busca');
+
+  // O poll seguinte repete `t` (a página pergunta a 750 ms, a planta posta a
+  // 1 s): ele chama renderAlarm e volta antes do render, e não pode devolver a
+  // cor de um painel que continua quebrado.
+  p.state.timers[p.state.timers.length - 1]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.elements.alarm.className, 'card', 'a cor não volta sem render');
+  assert.match(p.elements.state.textContent, /Último estado/);
+
+  // E volta quando o render volta a funcionar.
+  p.charts[0].update = () => {};
+  p.state.data = response(240, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
+  p.state.timers[p.state.timers.length - 1]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.elements.alarm.className, 'card a-crit');
+  assert.equal(p.elements.why.textContent, '');
+});
+
+test('falha do painel com resposta boa não é rotulada como erro do ESP32', async () => {
+  const p = await page(response(60, 0, { alarm: 'warning', hypothesis: 'cooling_loss' }));
+  // Resposta válida; o que quebra é o render do card, antes de qualquer gráfico.
+  // Só a primeira chamada lança, para que o rótulo que o tratamento de erro
+  // escolher apareça de verdade no card.
+  vm.runInContext(
+    'const _ra=renderAlarm;let n=0;'
+      + 'renderAlarm=(...a)=>{if(n++===0)throw new Error("boom");return _ra(...a)}',
+    p.context);
+  p.state.data = response(180, 0, { alarm: 'warning', hypothesis: 'cooling_loss' });
+  p.state.timers[0]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.match(p.elements.status.textContent, /Erro no painel \(boom\)/);
+  assert.doesNotMatch(p.elements.status.textContent, /Resposta inválida do ESP32/);
+  assert.match(p.elements.why.textContent, /painel falhou ao desenhar/);
+  assert.doesNotMatch(p.elements.why.textContent, /ESP32 respondeu com erro/);
+});
+
+test('o erro do painel não apaga a causa primária na linha de status', async () => {
+  const p = await page();
+  p.context.fetch = async () => { throw new Error('offline'); };
+  vm.runInContext('renderAlarm=()=>{throw new Error("boom")}', p.context);
+  p.state.timers[0]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  // O poll já havia diagnosticado a falha de rede; o erro do painel é sintoma.
+  assert.match(p.elements.status.textContent, /Sem conexão com o ESP32 \(offline\)/);
+  assert.match(p.elements.status.textContent, /Erro no painel \(boom\)/);
+  // E não acumula a cada ciclo.
+  p.state.timers[p.state.timers.length - 1]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.elements.status.textContent.match(/Erro no painel/g).length, 1);
+});
+
 test('uma exceção no tratamento de erro do poll não encerra o laço', async () => {
   const p = await page();
   assert.equal(p.state.timers.length, 1);
@@ -342,6 +411,8 @@ test('uma exceção no tratamento de erro do poll não encerra o laço', async (
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(p.state.timers.length, 2, 'o laço reagendou a próxima busca');
   assert.match(p.elements.status.textContent, /boom/);
+  assert.equal(p.elements.alarm.className, 'card', 'sem render não há cor que valha');
+  assert.match(p.elements.state.textContent, /Último estado/, 'nem rótulo de agora');
 });
 
 test('a legenda esconde o limite de baixo da banda, que repetiria o rótulo', async () => {

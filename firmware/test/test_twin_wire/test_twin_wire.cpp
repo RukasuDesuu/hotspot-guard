@@ -4,6 +4,7 @@
 // idênticos aos de StepRequest/StepResponse em backend/src/twin/api.py. Um
 // campo trocado não quebra nada no firmware — só faz toda amostra voltar 422.
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <unity.h>
 
@@ -159,10 +160,13 @@ void test_decode_reads_detection_ineligible() {
 // Campos que o decoder não lê não podem custar a resposta: o backend pode
 // acrescentar um campo compatível sem que o firmware perca as curvas (#105).
 void test_decode_ignores_unknown_fields() {
-  char body[sizeof(kReply) + 128];
-  strcpy(body,
-         "{\"model_version\":\"0.9.0-extra-field-with-a-long-string-value\","
-         "\"extra_a\":1,\"extra_b\":[1,2,3],\"extra_c\":{\"x\":1},");
+  // Dimensionado pelo prefixo, e não por uma folga mágica: um campo novo em
+  // kReply amanhã estouraria um buffer de pilha em silêncio.
+  const char kUnknown[] =
+      "{\"model_version\":\"0.9.0-extra-field-with-a-long-string-value\","
+      "\"extra_a\":1,\"extra_b\":[1,2,3],\"extra_c\":{\"x\":1},";
+  char body[sizeof(kReply) + sizeof(kUnknown)];
+  strcpy(body, kUnknown);
   strcat(body, kReply + 1);
   TwinReply r;
   TEST_ASSERT_TRUE(twin_wire_decode(body, strlen(body), r));
@@ -170,10 +174,47 @@ void test_decode_ignores_unknown_fields() {
   TEST_ASSERT_TRUE(r.detection_eligible);
 }
 
+// A chave de um campo desconhecido passa pelo pool mesmo sendo descartada
+// (parseKey copia antes de o filtro decidir), e o pior caso é ela vir *depois*
+// dos campos conhecidos, com a zona livre já gasta: com os 256 B de string de
+// antes sobravam ~61 B e uma chave maior derrubava a resposta inteira — a #105
+// de novo (achado do Polol8 na revisão desta integração). kUnknownKeyBudget
+// existe para isso, e é aqui que ele é medido, nas duas posições.
+void test_decode_tolerates_a_long_unknown_key_in_any_position() {
+  const char kKnown[] =
+      "\"sigma_residual_oil_k\":1.2345678901234567e+100,"
+      "\"sigma_residual_hs_k\":1.2345678901234567e+100,"
+      "\"theta_oil_pred\":-1.2345678901234567e+100,"
+      "\"theta_hs_pred\":1.2345678901234567e+100,"
+      "\"residual_oil\":-1.2345678901234567e+100,"
+      "\"residual_hs\":1.2345678901234567e+100,"
+      "\"cusum_pos\":1.2345678901234567e+100,\"cusum_neg\":1.2345678901234567e+100,"
+      "\"alarm\":\"critical\",\"fault_hypothesis\":\"cooling_loss\","
+      "\"life_consumed_h\":1.2345678901234567e+100,\"detection_eligible\":true";
+  // 120 B de chave: dentro do orçamento, e muito além de qualquer nome de campo
+  // que o contrato use hoje (o mais longo tem 20 B).
+  char key[121];
+  memset(key, 'k', sizeof(key) - 1);
+  key[sizeof(key) - 1] = '\0';
+
+  char tail[sizeof(kKnown) + sizeof(key) + 32];
+  snprintf(tail, sizeof(tail), "{%s,\"%s\":123}", kKnown, key);
+  TwinReply r;
+  TEST_ASSERT_TRUE(twin_wire_decode(tail, strlen(tail), r));
+  TEST_ASSERT_EQUAL_STRING("critical", r.alarm);
+
+  char head[sizeof(tail)];
+  snprintf(head, sizeof(head), "{\"%s\":123,%s}", key, kKnown);
+  TwinReply r2;
+  TEST_ASSERT_TRUE(twin_wire_decode(head, strlen(head), r2));
+  TEST_ASSERT_EQUAL_STRING("critical", r2.alarm);
+}
+
 // O corpo mais longo que o backend pode emitir (floats de 17 dígitos
 // significativos com expoente, `critical` e `cooling_loss`) tem de caber no
 // buffer de leitura do twin_client e no pool do ArduinoJson: medido em
-// 447 bytes contra os 511 utilizáveis de kReplyMaxLen.
+// 447 bytes, contra os 767 utilizáveis de kReplyMaxLen desde a revisão desta
+// integração (eram 511, e a folga de 64 B não cabia um campo novo).
 void test_decode_worst_case_response_fits_the_document_pool() {
   const char worst[] =
       "{\"sigma_residual_oil_k\":1.2345678901234567e+100,"
@@ -185,11 +226,38 @@ void test_decode_worst_case_response_fits_the_document_pool() {
       "\"cusum_pos\":1.2345678901234567e+100,\"cusum_neg\":1.2345678901234567e+100,"
       "\"alarm\":\"critical\",\"fault_hypothesis\":\"cooling_loss\","
       "\"life_consumed_h\":1.2345678901234567e+100,\"detection_eligible\":true}";
-  TEST_ASSERT_LESS_THAN(512, sizeof(worst));
+  TEST_ASSERT_LESS_THAN(kReplyMaxLen, sizeof(worst));
   TwinReply r;
   TEST_ASSERT_TRUE(twin_wire_decode(worst, strlen(worst), r));
   TEST_ASSERT_EQUAL_STRING("critical", r.alarm);
   TEST_ASSERT_EQUAL_STRING("cooling_loss", r.fault_hypothesis);
+  TEST_ASSERT_TRUE(r.detection_eligible);
+}
+
+// A folga do buffer de leitura é o teto que sobrou depois do filtro (#105): o
+// pool não cresce mais com os campos que o firmware ignora, mas um corpo acima
+// de kReplyMaxLen - 1 é truncado pelo twin_client e perde a resposta inteira.
+// Aqui o pior caso carrega um 13º campo verboso e ainda tem de caber.
+void test_worst_case_with_a_new_field_still_fits_the_read_buffer() {
+  const char worst_with_extra[] =
+      "{\"model_version\":\"0.15.0-rc1+build.20261210\","
+      "\"sigma_residual_oil_k\":1.2345678901234567e+100,"
+      "\"sigma_residual_hs_k\":1.2345678901234567e+100,"
+      "\"theta_oil_pred\":-1.2345678901234567e+100,"
+      "\"theta_hs_pred\":1.2345678901234567e+100,"
+      "\"residual_oil\":-1.2345678901234567e+100,"
+      "\"residual_hs\":1.2345678901234567e+100,"
+      "\"cusum_pos\":1.2345678901234567e+100,\"cusum_neg\":1.2345678901234567e+100,"
+      "\"alarm\":\"critical\",\"fault_hypothesis\":\"cooling_loss\","
+      "\"life_consumed_h\":1.2345678901234567e+100,\"detection_eligible\":true}";
+  TEST_ASSERT_LESS_THAN(kReplyMaxLen, sizeof(worst_with_extra));
+  // E a folga que sobra é orçamento declarado, não sorte: pelo menos 256 B
+  // acima do pior caso de hoje. Com os 512 B de antes sobravam 64 B, e um
+  // campo novo um pouco mais verboso truncava o corpo inteiro.
+  TEST_ASSERT_GREATER_OR_EQUAL(256u, kReplyMaxLen - sizeof(worst_with_extra));
+  TwinReply r;
+  TEST_ASSERT_TRUE(twin_wire_decode(worst_with_extra, strlen(worst_with_extra), r));
+  TEST_ASSERT_EQUAL_STRING("critical", r.alarm);
   TEST_ASSERT_TRUE(r.detection_eligible);
 }
 
@@ -281,6 +349,8 @@ int main() {
   RUN_TEST(test_decode_reads_detection_ineligible);
   RUN_TEST(test_decode_worst_case_response_fits_the_document_pool);
   RUN_TEST(test_decode_ignores_unknown_fields);
+  RUN_TEST(test_worst_case_with_a_new_field_still_fits_the_read_buffer);
+  RUN_TEST(test_decode_tolerates_a_long_unknown_key_in_any_position);
   RUN_TEST(test_decode_fault_hypothesis_string);
   RUN_TEST(test_decode_rejects_missing_field_and_garbage);
   RUN_TEST(test_backoff_doubles_from_base);

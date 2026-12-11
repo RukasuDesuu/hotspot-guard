@@ -25,14 +25,15 @@ constexpr uint32_t kOutageBackoffMs = 1000;
 // submit roda no loop da planta.
 constexpr uint32_t kOverflowLogEvery = 60;
 
+// Teto do trecho de corpo que o diagnóstico do primeiro 422 escreve na serial.
+constexpr size_t kReplyLogMaxLen = 511;
+
 // HTTPClient + WiFiClient + lwIP consomem ~5 KB de pilha num POST; 8 KB deixa
 // margem para o log de erro.
 constexpr uint32_t kTaskStackWords = 8192 / sizeof(StackType_t);
 // Core 0 é onde roda a pilha WiFi; o loop() do Arduino (e a planta) fica no 1.
 constexpr BaseType_t kTaskCore = 0;
 constexpr UBaseType_t kTaskPriority = 1;
-
-constexpr size_t kReplyMaxLen = 512;
 
 // 300 * sizeof(TwinSample) em .bss. Protegido por g_lock: push vem do loop (core 1), peek/pop da
 // task de envio (core 0).
@@ -88,9 +89,13 @@ int PostOnce(HTTPClient& http, WiFiClient& tcp, const char* body, size_t body_le
   }
   if (report_422) {
     g_logged_first_422 = true;
+    // O trecho logado tem teto próprio, e não o do buffer de leitura: quando
+    // kReplyMaxLen cresceu para caber campos novos da resposta (revisão do
+    // #110), o diagnóstico não tem motivo para despejar mais serial.
+    const size_t logged = reply_len < kReplyLogMaxLen ? reply_len : kReplyLogMaxLen;
     Serial.printf(
         "twin: primeiro HTTP 422; ensaio requer backend API >= 0.7.0; corpo (ate %u bytes): %.*s\n",
-        static_cast<unsigned>(kReplyMaxLen - 1), static_cast<int>(reply_len), reply);
+        static_cast<unsigned>(kReplyLogMaxLen), static_cast<int>(logged), reply);
   }
   // Sem http.end() no 2xx/4xx: o corpo não lido fica no socket, e é o próprio
   // HTTPClient::connect() que o drena (while available() read()) antes de
