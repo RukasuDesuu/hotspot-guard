@@ -12,5 +12,7 @@ def fresh_twin_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[TwinStore]:
     # posting the same `t` would replay (or conflict with) another test's step.
     store = TwinStore(MEMORY)
     monkeypatch.setattr(twin.api, "store", store)
+    # Keep tests isolated from any TWIN_INFLUX_URL set in the developer's shell.
+    monkeypatch.setattr(twin.api, "influx_sink", None)
     yield store
     store.close()

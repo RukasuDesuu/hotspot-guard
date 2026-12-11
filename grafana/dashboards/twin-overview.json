@@ -1,0 +1,1317 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Visão geral do Digital Twin térmico IEC 60076-7: temperaturas medidas vs. previstas, carga, resíduos, banda ±1,96 σ, CUSUM bilateral, alarme e vida útil consumida.",
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": true,
+      "keepTime": true,
+      "tags": [
+        "twin-trafo"
+      ],
+      "targetBlank": false,
+      "title": "Dashboards Twin Trafo",
+      "type": "dashboards"
+    }
+  ],
+  "panels": [
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Estado atual da máquina de alarme (none < h, warning >= h, critical >= 2h).",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "options": {
+                "0": {
+                  "color": "green",
+                  "index": 0,
+                  "text": "Sem alarme"
+                },
+                "1": {
+                  "color": "orange",
+                  "index": 1,
+                  "text": "Atenção (warning)"
+                },
+                "2": {
+                  "color": "red",
+                  "index": 2,
+                  "text": "Crítico (critical)"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "noValue": "Aguardando",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 2
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"alarm_level\")\n  |> last()\n  |> keep(columns: [\"_time\", \"_value\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Alarme",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Hipótese heurística classificada sob alarme (árvore de decisão WBS 4.4).",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "options": {
+                "aging": {
+                  "color": "orange",
+                  "index": 3,
+                  "text": "Envelhecimento do óleo"
+                },
+                "cooling_loss": {
+                  "color": "red",
+                  "index": 1,
+                  "text": "Perda de refrigeração"
+                },
+                "none": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "—"
+                },
+                "overload": {
+                  "color": "red",
+                  "index": 4,
+                  "text": "Sobrecarga"
+                },
+                "sensor_bias": {
+                  "color": "yellow",
+                  "index": 2,
+                  "text": "Deriva de sensor"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "noValue": "—"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"fault_hypothesis\")\n  |> last()\n  |> keep(columns: [\"_time\", \"_value\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Hipótese de falha",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Temperatura medida do ponto quente (referência IEC 60076-7: 98 °C).",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 98
+              },
+              {
+                "color": "red",
+                "value": 110
+              }
+            ]
+          },
+          "unit": "celsius"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 0
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"theta_hs_meas\")\n  |> keep(columns: [\"_time\", \"_value\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Hotspot medido",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Temperatura medida do óleo de topo.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              },
+              {
+                "color": "red",
+                "value": 95
+              }
+            ]
+          },
+          "unit": "celsius"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 0
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"theta_oil_meas\")\n  |> keep(columns: [\"_time\", \"_value\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Óleo de topo medido",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Fator de carga instantâneo K = I / I_r (nominal <= 1,0 p.u.).",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1.0
+              },
+              {
+                "color": "red",
+                "value": 1.2
+              }
+            ]
+          },
+          "unit": " p.u."
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 0
+      },
+      "id": 5,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"I_load\")\n  |> keep(columns: [\"_time\", \"_value\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Carga (K)",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Vida útil da isolação acumulada na sessão via lei de Arrhenius/Montsinger.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 3,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "h"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "id": 6,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"life_consumed_h\")\n  |> keep(columns: [\"_time\", \"_value\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Vida consumida",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Curvas de óleo de topo e ponto quente medidas na planta vs. previstas pelo twin IEC 60076-7, com temperatura ambiente.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "unit": "celsius"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/theta_oil_meas/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Óleo medido"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#1f77b4",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/theta_oil_pred/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Óleo previsto"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#1f77b4",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    8,
+                    4
+                  ],
+                  "fill": "dash"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/theta_hs_meas/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Hotspot medido"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#d62728",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/theta_hs_pred/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Hotspot previsto"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#d62728",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    8,
+                    4
+                  ],
+                  "fill": "dash"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/theta_amb/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Ambiente"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#8c8c8c",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    2,
+                    4
+                  ],
+                  "fill": "dot"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 16,
+        "x": 0,
+        "y": 4
+      },
+      "id": 7,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) =>\n    r._field == \"theta_oil_meas\" or\n    r._field == \"theta_oil_pred\" or\n    r._field == \"theta_hs_meas\" or\n    r._field == \"theta_hs_pred\" or\n    r._field == \"theta_amb\"\n  )\n  |> keep(columns: [\"_time\", \"_value\", \"_field\", \"session_id\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Temperaturas: medido vs. previsto (°C)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Fator de carga normalizado K = I / I_r. Limiares em 1,00 p.u. (nominal) e 1,05 p.u. (ramo de sobrecarga da árvore 4.4).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "#2e7d32",
+            "mode": "fixed"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 12,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "max": 1.5,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1.0
+              },
+              {
+                "color": "red",
+                "value": 1.05
+              }
+            ]
+          },
+          "unit": " p.u."
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/I_load/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Carga K"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 4
+      },
+      "id": 8,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"I_load\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\", \"session_id\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Fator de carga K (p.u.)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Resíduo térmico (medido − previsto) com banda preditiva ±1,96 σ_r centrada em zero. Lacunas indicam passos sem banda disponível.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "unit": "kelvin"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/residual_oil/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Resíduo óleo"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#1f77b4",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/residual_hs/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Resíduo hotspot"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#d62728",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/band_oil_(upper|lower)/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "±1,96 σ óleo"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#1f77b4",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    3,
+                    3
+                  ],
+                  "fill": "dash"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/band_hs_(upper|lower)/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "±1,96 σ hotspot"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#d62728",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    3,
+                    3
+                  ],
+                  "fill": "dash"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 12
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"residual_oil\" or r._field == \"residual_hs\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\", \"session_id\"])",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"sigma_residual_oil_k\" or r._field == \"sigma_residual_hs_k\")\n  |> map(fn: (r) => ({\n    r with\n    _value: 1.96 * r._value,\n    _field: if r._field == \"sigma_residual_oil_k\" then \"band_oil_upper\" else \"band_hs_upper\"\n  }))\n  |> keep(columns: [\"_time\", \"_value\", \"_field\", \"session_id\"])",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"sigma_residual_oil_k\" or r._field == \"sigma_residual_hs_k\")\n  |> map(fn: (r) => ({\n    r with\n    _value: -1.96 * r._value,\n    _field: if r._field == \"sigma_residual_oil_k\" then \"band_oil_lower\" else \"band_hs_lower\"\n  }))\n  |> keep(columns: [\"_time\", \"_value\", \"_field\", \"session_id\"])",
+          "refId": "C"
+        }
+      ],
+      "title": "Resíduo térmico e banda ±1,96 σ (K)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Acumuladores CUSUM bilaterais (Page) em σ acumulados, comparados aos limiares ativos h (warning) e 2h (critical). Lacunas indicam passos inelegíveis.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": " σ"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/cusum_pos/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CUSUM +"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#1f77b4",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/cusum_neg/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CUSUM −"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#7f7f7f",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    4,
+                    4
+                  ],
+                  "fill": "dash"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/cusum_h/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Limiar h (warning)"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#ef6c00",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    6,
+                    4
+                  ],
+                  "fill": "dash"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/cusum_2h/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Limiar 2h (critical)"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#c62828",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    6,
+                    4
+                  ],
+                  "fill": "dash"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 12
+      },
+      "id": 10,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"cusum_pos\" or r._field == \"cusum_neg\" or r._field == \"cusum_h\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\", \"session_id\"])",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"cusum_h\")\n  |> map(fn: (r) => ({ r with _value: 2.0 * r._value, _field: \"cusum_2h\" }))\n  |> keep(columns: [\"_time\", \"_value\", \"_field\", \"session_id\"])",
+          "refId": "B"
+        }
+      ],
+      "title": "CUSUM bilateral (σ acumulados)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Evolução temporal do nível de alarme e da elegibilidade do detector (carência pós-ativação/lacuna vs. pontuado).",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/alarm_level/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Alarme"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "0": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "Sem alarme"
+                      },
+                      "1": {
+                        "color": "orange",
+                        "index": 1,
+                        "text": "Atenção"
+                      },
+                      "2": {
+                        "color": "red",
+                        "index": 2,
+                        "text": "Crítico"
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/detection_eligible/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Detector"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "0": {
+                        "color": "semi-dark-gray",
+                        "index": 0,
+                        "text": "Indisponível / carência"
+                      },
+                      "1": {
+                        "color": "blue",
+                        "index": 1,
+                        "text": "Elegível"
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 20
+      },
+      "id": 11,
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"alarm_level\" or r._field == \"detection_eligible\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\", \"session_id\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Linha do tempo: alarme e elegibilidade",
+      "type": "state-timeline"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Consumo acumulado de vida útil térmica da isolação (IEC 60076-7, referência 98 °C).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "#6a1b9a",
+            "mode": "fixed"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "h"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/life_consumed_h/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Vida consumida"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 20
+      },
+      "id": 12,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"life_consumed_h\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\", \"session_id\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Vida útil consumida (Arrhenius / Montsinger)",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": [
+    "twin-trafo",
+    "iec-60076-7"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".+",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "influxdb",
+          "uid": "twin-influxdb"
+        },
+        "definition": "import \"influxdata/influxdb/schema\"\nschema.tagValues(bucket: \"twin\", tag: \"session_id\", predicate: (r) => r._measurement == \"twin_step\", start: v.timeRangeStart, stop: v.timeRangeStop)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Sessão",
+        "multi": false,
+        "name": "session_id",
+        "options": [],
+        "query": "import \"influxdata/influxdb/schema\"\nschema.tagValues(bucket: \"twin\", tag: \"session_id\", predicate: (r) => r._measurement == \"twin_step\", start: v.timeRangeStart, stop: v.timeRangeStop)",
+        "refresh": 2,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Twin do Transformador — Visão Geral",
+  "uid": "twin-overview",
+  "version": 1,
+  "weekStart": ""
+}

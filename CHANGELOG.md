@@ -127,6 +127,18 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `/twin/*` muda.
 
 ### Adicionado
+- **Infra: dashboards Grafana e datasource InfluxDB provisionados via arquivo (#35, tarefa 6.2).**
+  `grafana/provisioning/datasources/influxdb.yaml` provisiona o datasource Flux (`uid: twin-influxdb`)
+  contra `http://influxdb:8086` (org `twin-trafo`, bucket `twin`), e
+  `grafana/provisioning/dashboards/dashboards.yaml` monta dois dashboards versionados em JSON
+  (`grafana/dashboards/twin-overview.json`, configurado como página inicial do Grafana, e
+  `grafana/dashboards/twin-diagnostics.json`). O `docker-compose.yml` monta ambos em modo somente
+  leitura e abre o Grafana pronto em `http://localhost:3000` sem configuração manual. Para alimentar
+  os painéis sem alterar o caminho crítico de `POST /twin/step`, `twin.influx` acrescenta um sink
+  opcional em Line Protocol (ativado apenas quando `TWIN_INFLUX_URL` está definida, em thread de
+  fundo com fila limitada e sem novas dependências). `/twin/*` não muda, logo não há bump de versão
+  da API.
+
 - **`Makefile`: do clone ao relatório num comando (#36, tarefa 6.3).** `make` lista os alvos e
   `make demo` faz o caminho inteiro — instala as dependências, roda os seis cenários da spec §9
   contra a planta C++ do firmware, escreve as métricas da 5.3 e gera o PDF da 6.1. **Medido:

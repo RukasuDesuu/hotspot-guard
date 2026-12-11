@@ -423,6 +423,31 @@ efeito.
 docker compose up -d
 ```
 
+O `docker-compose.yml` sobe o InfluxDB 2.7 (porta `8086`, org `twin-trafo`, bucket `twin`) e o
+Grafana 11.2.0 (porta `3000`) já provisionados por arquivo (`grafana/provisioning/` e
+`grafana/dashboards/`), sem passos manuais no navegador:
+
+- **Datasource:** `InfluxDB` (Flux, `uid: twin-influxdb`, padrão) apontando para
+  `http://influxdb:8086`.
+- **Painéis versionados em JSON:**
+  - `grafana/dashboards/twin-overview.json` — página inicial do Grafana (`http://localhost:3000`),
+    com KPIs de alarme/hipótese/temperaturas/carga/vida, curvas medido vs. previsto, resíduo com
+    banda `±1,96 σ`, CUSUM bilateral com limiares `h`/`2h`, linha do tempo de alarme e vida útil.
+  - `grafana/dashboards/twin-diagnostics.json` — resíduo normalizado `z = r / σ_r`, incerteza
+    preditiva `σ_r`, gradiente hotspot–óleo `Δθ_h` e tabela de eventos de alarme.
+
+Para enviar as amostras confirmadas de `POST /twin/step` ao InfluxDB, suba o backend com
+`TWIN_INFLUX_URL`:
+
+```bash
+TWIN_INFLUX_URL=http://localhost:8086 uv run --project backend uvicorn twin.api:app --reload
+```
+
+Variáveis opcionais (os padrões já coincidem com o `docker-compose.yml`): `TWIN_INFLUX_TOKEN`
+(`dev-only-token`), `TWIN_INFLUX_ORG` (`twin-trafo`), `TWIN_INFLUX_BUCKET` (`twin`) e
+`TWIN_INFLUX_TIMEOUT_S` (`2.0`). A escrita corre numa thread de fundo sem bloquear `/twin/step`;
+com `TWIN_INFLUX_URL` ausente, o sink fica desligado.
+
 ## Testes
 
 ```bash

@@ -1,0 +1,575 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Painel analítico para diagnóstico de falhas: resíduo normalizado z = r/σ_r, incerteza preditiva σ_r, gradiente hotspot–óleo e tabela de eventos de alarme.",
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": true,
+      "keepTime": true,
+      "tags": [
+        "twin-trafo"
+      ],
+      "targetBlank": false,
+      "title": "Dashboards Twin Trafo",
+      "type": "dashboards"
+    }
+  ],
+  "panels": [
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Resíduo normalizado z(t) = r(t) / σ_r(t) alimentado no CUSUM bilateral (spec §8). Sob planta sã, z ~ N(0, 1).",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1.96
+              },
+              {
+                "color": "red",
+                "value": 3.0
+              }
+            ]
+          },
+          "unit": " σ"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/z_oil/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "z óleo"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#1f77b4",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/z_hs/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "z hotspot"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#d62728",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean",
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) =>\n    r._field == \"residual_oil\" or\n    r._field == \"sigma_residual_oil_k\" or\n    r._field == \"residual_hs\" or\n    r._field == \"sigma_residual_hs_k\"\n  )\n  |> pivot(rowKey: [\"_time\", \"session_id\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> filter(fn: (r) => exists r.sigma_residual_oil_k and exists r.sigma_residual_hs_k)\n  |> map(fn: (r) => ({\n    _time: r._time,\n    session_id: r.session_id,\n    z_oil: r.residual_oil / r.sigma_residual_oil_k,\n    z_hs: r.residual_hs / r.sigma_residual_hs_k\n  }))",
+          "refId": "A"
+        }
+      ],
+      "title": "Resíduo normalizado z = r / σ_r",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Desvio padrão preditivo σ_r = √(s²_ensemble + σ²_sensor) propagado pelo ensemble Monte Carlo (N=500, WBS 4.1).",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "kelvin"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/sigma_residual_oil_k/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "σ_r óleo"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#1f77b4",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/sigma_residual_hs_k/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "σ_r hotspot"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#d62728",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) => r._field == \"sigma_residual_oil_k\" or r._field == \"sigma_residual_hs_k\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\", \"session_id\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Incerteza preditiva do resíduo σ_r (K)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Gradiente Δθ_h = θ_hs − θ_oil medido vs. previsto: separa falhas de sensor de hotspot (F-004) de desvios no óleo.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "unit": "kelvin"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/delta_theta_hs_meas/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Δθ_h medido"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#d62728",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/delta_theta_hs_pred/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Δθ_h previsto"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#d62728",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    8,
+                    4
+                  ],
+                  "fill": "dash"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) =>\n    r._field == \"theta_oil_meas\" or\n    r._field == \"theta_hs_meas\" or\n    r._field == \"theta_oil_pred\" or\n    r._field == \"theta_hs_pred\"\n  )\n  |> pivot(rowKey: [\"_time\", \"session_id\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> filter(fn: (r) => exists r.theta_oil_meas and exists r.theta_hs_meas and exists r.theta_oil_pred and exists r.theta_hs_pred)\n  |> map(fn: (r) => ({\n    _time: r._time,\n    session_id: r.session_id,\n    delta_theta_hs_meas: r.theta_hs_meas - r.theta_oil_meas,\n    delta_theta_hs_pred: r.theta_hs_pred - r.theta_oil_pred\n  }))",
+          "refId": "A"
+        }
+      ],
+      "title": "Gradiente hotspot–óleo Δθ_h (K)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "twin-influxdb"
+      },
+      "description": "Amostras recentes com alarme ativo (warning ou critical), ordenadas da mais recente para a mais antiga.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "alarm"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Alarme"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "critical": {
+                        "color": "red",
+                        "index": 1,
+                        "text": "critical"
+                      },
+                      "warning": {
+                        "color": "orange",
+                        "index": 0,
+                        "text": "warning"
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "fault_hypothesis"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Hipótese"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "t_sim_s"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "t sim (s)"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "residual_oil"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Res. óleo (K)"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "residual_hs"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Res. hotspot (K)"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cusum_pos"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CUSUM +"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cusum_neg"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CUSUM −"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "I_load"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Carga K"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "id": 4,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "twin-influxdb"
+          },
+          "query": "from(bucket: \"twin\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"twin_step\")\n  |> filter(fn: (r) => r.session_id =~ /^${session_id}$/)\n  |> filter(fn: (r) =>\n    r._field == \"t_sim_s\" or\n    r._field == \"alarm\" or\n    r._field == \"alarm_level\" or\n    r._field == \"fault_hypothesis\" or\n    r._field == \"cusum_pos\" or\n    r._field == \"cusum_neg\" or\n    r._field == \"residual_oil\" or\n    r._field == \"residual_hs\" or\n    r._field == \"I_load\"\n  )\n  |> pivot(rowKey: [\"_time\", \"session_id\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> filter(fn: (r) => exists r.alarm_level and r.alarm_level > 0)\n  |> sort(columns: [\"_time\"], desc: true)\n  |> limit(n: 200)\n  |> keep(columns: [\"_time\", \"session_id\", \"t_sim_s\", \"alarm\", \"fault_hypothesis\", \"cusum_pos\", \"cusum_neg\", \"residual_oil\", \"residual_hs\", \"I_load\"])",
+          "refId": "A"
+        }
+      ],
+      "title": "Eventos de alarme",
+      "type": "table"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": [
+    "twin-trafo",
+    "iec-60076-7"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".+",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "influxdb",
+          "uid": "twin-influxdb"
+        },
+        "definition": "import \"influxdata/influxdb/schema\"\nschema.tagValues(bucket: \"twin\", tag: \"session_id\", predicate: (r) => r._measurement == \"twin_step\", start: v.timeRangeStart, stop: v.timeRangeStop)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Sessão",
+        "multi": false,
+        "name": "session_id",
+        "options": [],
+        "query": "import \"influxdata/influxdb/schema\"\nschema.tagValues(bucket: \"twin\", tag: \"session_id\", predicate: (r) => r._measurement == \"twin_step\", start: v.timeRangeStart, stop: v.timeRangeStop)",
+        "refresh": 2,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Twin do Transformador — Diagnóstico e Detecção",
+  "uid": "twin-diagnostics",
+  "version": 1,
+  "weekStart": ""
+}

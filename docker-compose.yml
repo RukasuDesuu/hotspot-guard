@@ -10,7 +10,7 @@ services:
       DOCKER_INFLUXDB_INIT_PASSWORD: twin12345
       DOCKER_INFLUXDB_INIT_ORG: twin-trafo
       DOCKER_INFLUXDB_INIT_BUCKET: twin
-      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: dev-only-token
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUXDB_TOKEN:-dev-only-token}
     volumes:
       - influxdb-data:/var/lib/influxdb2
     healthcheck:
@@ -28,8 +28,14 @@ services:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
       GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/twin-overview.json
+      INFLUXDB_TOKEN: ${INFLUXDB_TOKEN:-dev-only-token}
     volumes:
       - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
     depends_on:
       influxdb:
         condition: service_healthy
