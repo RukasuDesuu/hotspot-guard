@@ -11,6 +11,23 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
+- **CI: a suíte vira job noturno com badge de saúde (#33, tarefa 5.5).**
+  `.github/workflows/suite-nightly.yml` roda, por `schedule` (03:17 BRT) e por
+  `workflow_dispatch`, a suíte de sistema inteira (`suite/run_suite.py --metrics-dir`) e as
+  baterias marcadas `slow`, publicando como artefatos da run o log JSONL e os CSV/PNG de 300 dpi
+  da 5.3 — inclusive quando a run falha. Em troca, o job de push passou a rodar `-m "not slow"`:
+  é a opção 1 da #89, que mediu a bateria do Gate 3 → 4 rodando nas **duas** pernas da matriz a
+  cada push (job de ~6 min para 12–16 min, ~22 min de runner por push) para um resultado que só
+  muda quando a identificação, a planta ou os sensores mudam. O `workflow_dispatch` é o que devolve
+  essas baterias a um branch, sob demanda. O badge novo no README é desse workflow e afirma
+  **"nenhuma regressão nova"**, não "a suíte está verde": a suíte reprova hoje em dois critérios
+  medidos e em aberto na #94, então o veredito noturno é comparado com o baseline nominal
+  `suite/known-failures.yaml` (`--known-failures`, código em `twin.known_failures`), que é uma
+  **catraca e não um silenciador** — falha fora da lista reprova, falha da lista que volte a passar
+  **também** reprova com "tire do baseline", cada entrada tem de nomear a issue que a rastreia, e
+  nenhuma falha deixa de ser impressa e registrada. Sem a opção, o código de saída da 5.2 (0/1/2)
+  não muda. `/twin/*` não muda, logo não há bump de versão da API.
+
 - **Suíte: fuzzing do σ do sensor na N-001 (#32, tarefa 5.4).** `twin.sigma_fuzz`
   (`python -m twin.sigma_fuzz`, bateria em `backend/tests/test_sigma_fuzz_5_4.py`) roda **o cenário
   de controle** — mesma planta, mesma rota, mesmo avaliador — com o σ do sensor **sorteado por

@@ -20,7 +20,20 @@ Populada na Fase 5 — ver `docs/plano-twin-transformador.md` §3, "Fase 5 — S
   episódios na taxa por 30 dias do próprio YAML. O código é `twin.sigma_fuzz` e a bateria de 100
   sementes é `backend/tests/test_sigma_fuzz_5_4.py` (marcada `slow`, 1 min 17 s). Números e o que
   um σ **mal declarado** custa em `docs/validation/sigma-fuzz-5-4.md`.
+- `known-failures.yaml` — o baseline que o job noturno da 5.5 tolera: as falhas já medidas e em
+  aberto na #94, uma a uma, com a issue que rastreia cada uma. Semântica e por que ele existe em
+  `backend/src/twin/known_failures.py`; é um catraca, não um silenciador — uma falha fora da lista
+  reprova, e uma da lista que volte a passar **também** reprova. Passado ao runner com
+  `--known-failures`; sem a opção, o código de saída é o da 5.2, sem mudança.
 - `report_gen.py` — relatório PDF por run (Fase 6, tarefa 6.1).
+
+## Onde isso roda (tarefa 5.5)
+
+A suíte **não** roda a cada push: `.github/workflows/suite-nightly.yml` a dispara por `schedule`
+(03:17 BRT) e por `workflow_dispatch`, com o log JSONL e os CSV/PNG da 5.3 como artefatos da run,
+e no mesmo workflow rodam as baterias `slow` que o job de push deixou de rodar (#89). O badge da
+suíte no README é desse workflow, e o que ele afirma é "nenhuma regressão nova". Medições e
+limitações em `docs/validation/ci-nightly-5-5.md`.
 
 Precisa do ambiente do backend (o twin é importado) e de um compilador C++ (a planta é a do
 firmware, compilada na hora):

@@ -1,0 +1,35 @@
+# Which failing criteria the nightly job of 5.5 tolerates — and nothing else.
+#
+# This file is the Gate 5 → 6 debt in machine-readable form, and it exists to be
+# emptied. Semantics (`backend/src/twin/known_failures.py`):
+#
+#   * a failure that is NOT listed here turns the nightly red;
+#   * a failure listed here that starts PASSING also turns it red, so that the
+#     line has to be deleted instead of outliving the defect;
+#   * nothing is silenced: the run still prints and logs the failure, and the
+#     exit code of a run without `--known-failures` is unchanged.
+#
+# Both entries below are the same measurement in two places, and neither is a
+# detector bug: the F-001 delay is the hour the spec injects at (48 min of
+# median at 06 h against 22 min at 18 h, `docs/validation/alarm-4-3.md` §3), and
+# F-005 is invisible to a residual whose plant and twin integrate the same ODE
+# from the same reported K (`docs/validation/diagnosis-4-4.md`).
+failures:
+  - scenario: F-001
+    criterion: detection_delay
+    issue: https://github.com/RukasuDesuu/hotspot-guard/issues/94
+    reason: >-
+      54 min of median (31-69) against the 45 min of spec §9, measured in 5.2.
+      The detector sees the fault (AUC 1.000 with the deadline lifted, 0.895
+      within it); what the 45 min do not match is the 06 h injection. The
+      condition the deadline is measured under is an open item on the #94 and
+      belongs to a gate PR of its own.
+  - scenario: F-005
+    criterion: alarm_reached
+    issue: https://github.com/RukasuDesuu/hotspot-guard/issues/94
+    reason: >-
+      An overload leaves nothing in the residual: plant and twin integrate the
+      same ODE from the same K, so the CUSUM sees sensor noise only (AUC 0.574,
+      5.3). Spec §9 asks a critical alarm here, which needs a load or hotspot
+      limit rule that is not the CUSUM's. Open on the #94; the scenario's
+      `life_ratio` criterion passes (19.96x) and is not tolerated here.

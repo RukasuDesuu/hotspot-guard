@@ -45,7 +45,11 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["slow: multi-minute fit batteries; deselect locally with -m 'not slow'"]
+markers = [
+    # Deselected on every push (`ci.yml`) and run by `suite-nightly.yml`
+    # instead; locally, `-m "not slow"`.
+    "slow: multi-minute batteries (Gate 3 -> 4 fits, sigma fuzzing); nightly in CI",
+]
 
 [tool.ruff]
 line-length = 100

@@ -1,0 +1,122 @@
+#
+# The slow evidence of the project, moved off the per-push path (WBS 5.5, #33).
+#
+# `ci.yml` runs on every push and deselects `-m slow`; everything that costs
+# minutes runs here, once a night and on demand:
+#
+#   * `suite` — the six scenarios of spec §9 through the host driver (~11 min),
+#     with the CSV and PNG metrics of 5.3 kept as artifacts of the run. Its
+#     verdict is judged against `suite/known-failures.yaml`, so the badge means
+#     "no new regression" and not "nothing ever failed": see
+#     `backend/src/twin/known_failures.py`.
+#   * `batteries` — the `slow` pytest markers: the 20-seed Gate 3 → 4 battery
+#     (#89: it used to run in both matrix legs of every push, 22 min of runner
+#     per push for a result that only moves when the identification, the plant
+#     or the sensors do) and the 100-seed sigma fuzzing of 5.4.
+#
+# `workflow_dispatch` runs it on any branch, which is how a PR that touches the
+# identification or the detector gets its battery before merging.
+name: Suite (nightly)
+
+on:
+  schedule:
+    # 06:17 UTC = 03:17 in BRT, off the hour so as not to queue with everyone.
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: "Scenario ids to run, space separated (default: all six)"
+        required: false
+        default: ""
+      seeds:
+        # Expect red: a frequency criterion measured over fewer seeds than its
+        # scenario declares fails as unmeasured (5.2), which the baseline reads
+        # as a new failure. Useful for a smoke test of the job, not a verdict.
+        description: "Cap the noise seeds per scenario (fewer than the YAML asks fails on purpose)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  # One nightly at a time per ref; a manual run supersedes a queued one.
+  group: suite-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    # Measured at ~11 min for the whole suite (docs/validation/metrics-5-3.md),
+    # with F-003 as the critical path; the margin is for a slower runner.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Sync dependencies
+        working-directory: backend
+        # --all-groups brings matplotlib and pyyaml, which the suite needs and
+        # the twin itself does not.
+        run: uv sync --all-groups
+
+      - name: Run the system suite
+        id: run
+        env:
+          # Through the environment, never interpolated into the script: these
+          # are dispatch inputs, and `${{ }}` inside a `run` is an injection.
+          SCENARIOS: ${{ inputs.scenarios }}
+          SEEDS: ${{ inputs.seeds }}
+        run: |
+          set -euo pipefail
+          args=(--log "$RUNNER_TEMP/suite.jsonl" --metrics-dir "$RUNNER_TEMP/metrics")
+          args+=(--known-failures suite/known-failures.yaml)
+          for id in $SCENARIOS; do args+=(--scenario "$id"); done
+          if [ -n "$SEEDS" ]; then args+=(--seeds "$SEEDS"); fi
+          uv run --project backend python suite/run_suite.py "${args[@]}"
+
+      - name: Preserve the run and its metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/suite.jsonl
+            ${{ runner.temp }}/metrics
+          if-no-files-found: warn
+
+  batteries:
+    runs-on: ubuntu-latest
+    # The Gate 3 → 4 battery measured 5 min locally and 16 min in CI; the
+    # sigma fuzzing of 5.4 adds ~1.5 min.
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Sync dependencies
+        run: uv sync --all-groups
+
+      - name: Slow batteries (pytest -m slow)
+        run: uv run pytest -q -m slow --basetemp=${{ runner.temp }}/pytest-slow
+
+      - name: Preserve Gate 3 -> 4 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-3-4-${{ github.run_id }}
+          path: ${{ runner.temp }}/pytest-slow/gate-3-4.json
+          if-no-files-found: warn
