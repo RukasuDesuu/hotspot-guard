@@ -29,7 +29,10 @@ on:
         required: false
         default: ""
       seeds:
-        description: "Cap the noise seeds per scenario (default: what the YAML asks)"
+        # Expect red: a frequency criterion measured over fewer seeds than its
+        # scenario declares fails as unmeasured (5.2), which the baseline reads
+        # as a new failure. Useful for a smoke test of the job, not a verdict.
+        description: "Cap the noise seeds per scenario (fewer than the YAML asks fails on purpose)"
         required: false
         default: ""
 
