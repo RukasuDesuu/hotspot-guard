@@ -73,3 +73,16 @@ def test_the_nightly_is_scheduled_and_can_be_dispatched() -> None:
     # by key rather than by name.
     triggers = _workflow("suite-nightly.yml")[True]
     assert "schedule" in triggers and "workflow_dispatch" in triggers
+
+
+def test_the_nightly_builds_the_report_of_the_run_it_just_made() -> None:
+    """The report of 6.1 is of a run, and the nightly is where a full run happens."""
+    steps = _steps(_workflow("suite-nightly.yml"), "suite")
+    report = [s for s in steps if "report_gen.py" in str(s.get("run", ""))]
+    assert len(report) == 1
+    # `always()`: the report of a red run is the one worth reading, and
+    # `continue-on-error` so a failed render cannot turn a measured suite
+    # failure into a broken job.
+    assert report[0].get("if") == "always()" and report[0].get("continue-on-error")
+    upload = next(s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact"))
+    assert "reports" in str(upload["with"]["path"])

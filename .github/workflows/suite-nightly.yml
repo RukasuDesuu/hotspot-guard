@@ -8,7 +8,8 @@
 #     with the CSV and PNG metrics of 5.3 kept as artifacts of the run. Its
 #     verdict is judged against `suite/known-failures.yaml`, so the badge means
 #     "no new regression" and not "nothing ever failed": see
-#     `backend/src/twin/known_failures.py`.
+#     `backend/src/twin/known_failures.py`. The PDF report of 6.1 is built from
+#     that run's log and uploaded beside them.
 #   * `batteries` — the `slow` pytest markers: the 20-seed Gate 3 → 4 battery
 #     (#89: it used to run in both matrix legs of every push, 22 min of runner
 #     per push for a result that only moves when the identification, the plant
@@ -80,7 +81,19 @@ jobs:
           if [ -n "$SEEDS" ]; then args+=(--seeds "$SEEDS"); fi
           uv run --project backend python suite/run_suite.py "${args[@]}"
 
-      - name: Preserve the run and its metrics
+      # After the suite and outside its `set -e`: the report is of whatever the
+      # run produced, red included, and a report that failed to render must
+      # not turn a measured suite failure into a broken job.
+      - name: Build the run's PDF report (6.1)
+        if: always()
+        continue-on-error: true
+        run: |
+          uv run --project backend python suite/report_gen.py \
+            "$RUNNER_TEMP/suite.jsonl" \
+            --metrics-dir "$RUNNER_TEMP/metrics" \
+            --out "$RUNNER_TEMP/reports"
+
+      - name: Preserve the run, its metrics and its report
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -88,6 +101,7 @@ jobs:
           path: |
             ${{ runner.temp }}/suite.jsonl
             ${{ runner.temp }}/metrics
+            ${{ runner.temp }}/reports
           if-no-files-found: warn
 
   batteries:

@@ -84,8 +84,11 @@ backend/     FastAPI. `src/twin/api.py` serves `/health`, `POST /twin/step` (pre
              The 20-seed battery that closed
              Gate 3 → 4 is `tests/test_gate_3_4.py`, marked `slow`.
 wokwi/       diagram.json (ESP32 devkit + SSD1306 OLED + 4 LEDs), wokwi.toml, run_gate_1_2.sh
-suite/       system test suite: README + empty scenarios/;
-             F-001..F-005, N-001 and run_suite.py arrive in Fase 5, report_gen.py in Fase 6.
+suite/       system test suite: the F-001..F-005 and N-001 scenarios in YAML (5.1), the headless
+             runner `run_suite.py` (5.2, code in `twin.suite_run`/`twin.criteria`) and
+             `report_gen.py` (6.1, code in `twin.report_gen`): the per-run PDF, built from a run's
+             JSONL log with weasyprint, served by `GET /report/latest`. `known-failures.yaml` is
+             the nightly baseline (5.5).
 docker-compose.yml   InfluxDB + Grafana (optional), with healthchecks
 .github/workflows/ci.yml   per push: backend (Python 3.11 and 3.12, `-m "not slow"`) + firmware
              (pio check/run, clang-format)
@@ -120,13 +123,16 @@ docs/        the spec and the plan
 
 ## API contract (backend)
 
-The planned surface, from §6 of the spec. `GET /health`, `POST /twin/step`, `GET /twin/state` and `POST /twin/identify` are served today (plus `GET /metrics`, registered by `instrumentation.py` and out of the contract); the phase that adds each of the others is marked, so a route listed here is not a route to call yet. The served version lives in `FastAPI(version=...)` and in the CHANGELOG, and is deliberately not repeated here.
+The planned surface, from §6 of the spec. `GET /health`, `POST /twin/step`, `GET /twin/state`, `POST /twin/identify` and
+`GET /report/latest` are served today (plus `GET /metrics`, registered by `instrumentation.py` and out of the contract); the phase that adds each of the others is marked, so a route listed here is not a route to call yet. The served version lives in `FastAPI(version=...)` and in the CHANGELOG, and is deliberately not repeated here.
 
 - `POST /twin/step` — plant posts a sample, twin returns prediction + residual + CUSUM state + alarm + life consumed (the CUSUM, alarm and hypothesis fields stay quiet until Fase 4). See §6 of the spec for the exact JSON shape — treat it as the canonical contract; bump a version and add a CHANGELOG entry on any change.
 - `POST /twin/identify` — runs least-squares identification over a test-signal window (step + PRBS) and returns the fitted params with both the marginal `confidence_95` and the simultaneous `confidence_simultaneous_95` (Bonferroni over the four parameters), plus `qualification` and `activated`.
 - `GET /twin/state` — the active twin params with their marginal intervals, the latest `candidate`, `qualification`, `detection_eligible`, the residual σ of the uncertainty band and the accumulated life.
 - `POST /tests/run` *(Fase 5)* — triggers the fault-injection test suite against the simulated plant.
-- `GET /report/latest` *(Fase 6)* — latest run's PDF/HTML report.
+- `GET /report/latest` — serves the newest report in `TWIN_REPORT_DIR` (`.pdf` or `.html`, newest by
+  mtime), 404 when there is none. The backend does not generate it: a report is of a *suite run*,
+  and `suite/report_gen.py` writes it.
 
 ## Definition of done (global, from the plan §7)
 

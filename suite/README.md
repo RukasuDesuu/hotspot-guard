@@ -25,7 +25,13 @@ Populada na Fase 5 — ver `docs/plano-twin-transformador.md` §3, "Fase 5 — S
   `backend/src/twin/known_failures.py`; é um catraca, não um silenciador — uma falha fora da lista
   reprova, e uma da lista que volte a passar **também** reprova. Passado ao runner com
   `--known-failures`; sem a opção, o código de saída é o da 5.2, sem mudança.
-- `report_gen.py` — relatório PDF por run (Fase 6, tarefa 6.1).
+- `report_gen.py` — relatório PDF por run (tarefa 6.1). Lê o log JSONL que `run_suite.py --log`
+  escreveu e escreve um PDF autocontido: parâmetros ativos + IC, veredito de cada critério da
+  spec §9, métricas da 5.3, vida consumida por semente e hash do commit, com as três figuras de
+  300 dpi embutidas. Código em `backend/src/twin/report_gen.py`, servido por `GET /report/latest`
+  (`TWIN_REPORT_DIR`). **Ele lê, não recalcula**, e não declara gate nenhum passado — o que a
+  tarefa mediu, inclusive por que uma run da suíte não traz parâmetros identificados e por que a
+  vida consumida é a do twin e não a da planta, está em `docs/validation/report-6-1.md`.
 
 ## Onde isso roda (tarefa 5.5)
 
@@ -44,6 +50,7 @@ $R --log run.jsonl                                   # a suíte inteira, ~11 min
 $R --scenario F-001 --seeds 2                        # um cenário, rápido
 $R --driver recorded --scenario F-001 --db wokwi/.wokwi/state.db
 $R --log run.jsonl --metrics-dir metrics/          # + CSV e PNG da 5.3
+uv run --project backend python suite/report_gen.py run.jsonl --out suite/reports/  # PDF da run
 uv run --project backend python -m twin.sigma_fuzz --jobs 4   # fuzzing de sigma na N-001, ~1 min
 ```
 

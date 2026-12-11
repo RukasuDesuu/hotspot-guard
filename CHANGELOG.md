@@ -10,7 +10,31 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ## [Não lançado]
 
+### Modificado
+- **API 0.15.0 — `GET /report/latest`.** Serve o relatório mais recente de `TWIN_REPORT_DIR`
+  (`.pdf` ou `.html`), escolhido por `mtime` e não por nome, com 404 e a instrução de gerar um
+  quando o diretório está vazio ou não foi configurado. O backend não gera o relatório: um
+  relatório é de uma run da suíte, e quem a roda é `suite/run_suite.py`. Nada mais do contrato
+  `/twin/*` muda.
+
 ### Adicionado
+- **Relatório PDF por run, e `GET /report/latest` (#34, tarefa 6.1).**
+  `suite/report_gen.py` (código em `twin.report_gen`) lê o log JSONL de uma run da suíte e escreve
+  um PDF autocontido com os parâmetros ativos e seus IC 95 %, o veredito de cada critério da
+  spec §9, as métricas da 5.3 (AUC, TPR, FPR, atraso mediano e pior), a vida consumida por semente
+  contra a baseline nominal, as três figuras a 300 dpi embutidas e o hash do commit — o entregável
+  da spec §10. Gerado por **weasyprint** (acrescentado ao extra `suite` e ao grupo `dev`; carrega
+  pango por `ctypes`, e a falta dele vira um erro com a mensagem da biblioteca, não um traceback).
+  O relatório **lê, não recalcula**: o veredito por critério é o que `twin.criteria` escreveu no
+  log, e um número que a run não carrega sai ausente com o motivo, em vez de em branco. Ele também
+  **não declara gate nenhum passado** — imprime a AUC medida ao lado da barra do Gate 5 → 6 e diz
+  no próprio PDF que medir um gate é um PR próprio (`CONTRIBUTING.md`). Duas coisas que a tarefa
+  mediu e que o PDF explicita: uma run da suíte **não identifica a planta** (a ativação de
+  stand-in grava intervalos sobre covariância zero, então "qualified" não basta para chamar os
+  parâmetros de identificados), e a **vida consumida é a que o twin prediz**, não a que a planta
+  gastou — a F-001 gasta exatamente a mesma vida que o controle, até o último dígito. Medições em
+  `docs/validation/report-6-1.md`.
+
 - **CI: a suíte vira job noturno com badge de saúde (#33, tarefa 5.5).**
   `.github/workflows/suite-nightly.yml` roda, por `schedule` (03:17 BRT) e por
   `workflow_dispatch`, a suíte de sistema inteira (`suite/run_suite.py --metrics-dir`) e as
