@@ -18,6 +18,20 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `/twin/*` muda.
 
 ### Adicionado
+- **`Makefile`: do clone ao relatório num comando (#36, tarefa 6.3).** `make` lista os alvos e
+  `make demo` faz o caminho inteiro — instala as dependências, roda os seis cenários da spec §9
+  contra a planta C++ do firmware, escreve as métricas da 5.3 e gera o PDF da 6.1. **Medido:
+  10 min 22 s de ponta a ponta, saída 0**, dentro dos 15 min que o Gate 6 → done pede, com a
+  suíte como caminho crítico (a instalação são segundos, mesmo com a `.venv` apagada). Também
+  entram `make demo-quick` (o mesmo caminho em 28 s, com 2 cenários e 2 sementes), `make suite`
+  (o veredito **sem** baseline), `serve`, `test`, `lint`, `firmware` e `clean`. O `demo` julga a
+  run contra `suite/known-failures.yaml` e **diz isso enquanto roda**, não só no README: sem o
+  baseline um checkout correto sai com 1 hoje, pelas duas falhas medidas e abertas na #94, e um
+  demo vermelho diria a um avaliador externo que o repositório está quebrado. O README ganhou a
+  seção "Do clone ao relatório" na frente de tudo, e `backend/tests/test_makefile_6_3.py` amarra
+  os dois: todo `make <alvo>` que o README promete tem de existir no Makefile. Medições em
+  `docs/validation/setup-6-3.md`. Nada do contrato `/twin/*` muda.
+
 - **Relatório PDF por run, e `GET /report/latest` (#34, tarefa 6.1).**
   `suite/report_gen.py` (código em `twin.report_gen`) lê o log JSONL de uma run da suíte e escreve
   um PDF autocontido com os parâmetros ativos e seus IC 95 %, o veredito de cada critério da
@@ -455,6 +469,13 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 de versão.
 
 ### Corrigido
+- **A linha de status do README afirmava uma fase que já tinha passado.** Dizia "Fase 4 —
+  Detecção e diagnóstico (em andamento)" com o código das Fases 4 e 5 inteiro na `main`. Agora
+  diz o que é verificável e nada além: o código das Fases 0 a 5 está na `main` (com o CHANGELOG
+  como índice do que cada tarefa entregou), o último gate **medido** continua sendo o Gate 3 → 4,
+  e o Gate 4 → 5 e o Gate 5 → 6 ainda não foram medidos — com a #94 dizendo o que falta para
+  cada um. Um teste guarda a afirmação.
+
 - **O denominador da taxa de falso alarme não conta mais o trecho que o detector não pontuou**
   (achado da revisão do #111). `SeedRun.scored_span_s` devolvia o intervalo do primeiro ao último
   passo pontuado, o que incluía uma lacuna no meio — o caminho do Wokwi perde amostras (#67/#68) e

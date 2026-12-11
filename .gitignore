@@ -34,4 +34,5 @@ grafana-data/
 
 # --- Reports / build artifacts ---
 suite/reports/
+.demo/
 *.pdf
