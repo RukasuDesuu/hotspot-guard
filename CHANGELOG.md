@@ -127,6 +127,16 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   `/twin/*` muda.
 
 ### Adicionado
+- **Vídeo demo de ~3 min publicado e linkado no README (#37, tarefa 6.4).**
+  [`docs/demo/hotspot-guard-demo.mp4`](docs/demo/hotspot-guard-demo.mp4) (03:12, 1280×720 H.264,
+  4,92 MiB) percorre a arquitetura e a pinagem de `wokwi/diagram.json`, a qualificação do twin
+  (`GET /health` e `GET /twin/state`), a operação nominal no painel HTML embarcado real
+  (`firmware/src/dashboard_view.cpp`, Chart.js 4.4.1), a injeção e detecção da falha `F-001`
+  (`warning` em +25 min, `critical` em +30 min, hipótese `cooling_loss`) e os resultados da suíte
+  (`metrics-5-3`). Roteiro, medições e a limitação de captura em host sem a GUI do Wokwi ficam
+  declarados em `docs/validation/demo-6-4.md`, com teste de integridade do link e do arquivo em
+  `backend/tests/test_demo_video_6_4.py`. Nada do contrato `/twin/*` muda.
+
 - **`Makefile`: do clone ao relatório num comando (#36, tarefa 6.3).** `make` lista os alvos e
   `make demo` faz o caminho inteiro — instala as dependências, roda os seis cenários da spec §9
   contra a planta C++ do firmware, escreve as métricas da 5.3 e gera o PDF da 6.1. **Medido:
