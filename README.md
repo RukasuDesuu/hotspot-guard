@@ -16,12 +16,63 @@ rodando em paralelo a uma planta térmica simulada num ESP32 (Wokwi), com
 detecção de falhas incipientes via CUSUM sobre o resíduo térmico e estimativa
 de perda de vida útil da isolação (IEC 60076-7).
 
-**Status:** Fase 4 — Detecção e diagnóstico (em andamento). Fases 0, 1, 2 e 3 concluídas; último gate medido: Gate 3 → 4 (recuperação conjunta dos quatro parâmetros nos IC simultâneos de 95% em 20/20 seeds, cond(JᵀJ) < 10⁸ — evidência em [`docs/validation/gate-3-4.md`](docs/validation/gate-3-4.md)).
+**Status:** o código das Fases 0 a 5 está na `main` — detecção, diagnóstico, suíte de sistema,
+métricas e relatório por run (ver [`CHANGELOG.md`](CHANGELOG.md) para o que cada tarefa entregou).
+O **último gate medido** continua sendo o Gate 3 → 4 (recuperação conjunta dos quatro parâmetros
+nos IC simultâneos de 95 % em 20/20 sementes, cond(JᵀJ) < 10⁸ — evidência em
+[`docs/validation/gate-3-4.md`](docs/validation/gate-3-4.md)); o Gate 4 → 5 e o Gate 5 → 6 ainda
+não foram medidos, e o que falta para cada um está na
+[#94](https://github.com/RukasuDesuu/hotspot-guard/issues/94).
 
 Documentação completa:
 - [`docs/spec-twin-transformador.md`](docs/spec-twin-transformador.md) — especificação do sistema.
 - [`docs/plano-twin-transformador.md`](docs/plano-twin-transformador.md) — plano de execução (WBS, gates, decisões técnicas).
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — fluxo de trabalho: branches, rebase, PR, definition of done.
+
+## Do clone ao relatório
+
+Precisa de três coisas: **Python 3.11+**, [**uv**](https://docs.astral.sh/uv/) e um
+**compilador C++** (a suíte roda a planta do próprio firmware nesta máquina). Nada de
+Docker, nada de ESP32 físico, nada de conta em serviço nenhum.
+
+```bash
+git clone https://github.com/RukasuDesuu/hotspot-guard && cd hotspot-guard
+make            # lista o que existe
+make demo       # dependências + suíte de sistema + métricas + relatório PDF
+```
+
+`make demo` vai do clone ao PDF: instala as dependências, roda os seis cenários da spec §9
+contra a planta C++ real, escreve as métricas do detector (ROC, TPR, FPR, atraso) em CSV e
+PNG de 300 dpi, e gera o relatório da run. Medido neste container: **a instalação leva segundos
+e o `make demo` inteiro, 10 min 22 s**, dentro dos 15 min que o Gate 6 pede — o caminho crítico é
+a suíte, não o setup. Números e condições em
+[`docs/validation/setup-6-3.md`](docs/validation/setup-6-3.md).
+
+Para ver o caminho inteiro em meio minuto, sem esperar a suíte:
+
+```bash
+make demo-quick   # 2 cenários, 2 sementes, ~30 s — reprova de propósito (veja abaixo)
+```
+
+> **O que "verde" quer dizer aqui.** `make demo` julga a run contra
+> [`suite/known-failures.yaml`](suite/known-failures.yaml), não contra "nada falhou". A suíte
+> **não passa hoje**, em dois critérios que estão medidos, escritos e abertos na
+> [#94](https://github.com/RukasuDesuu/hotspot-guard/issues/94): a F-001 detecta em 54 min de
+> mediana contra os 45 min da spec §9, e a F-005 (sobrecarga) nunca alarma, porque planta e twin
+> integram a mesma EDO a partir do mesmo K. O baseline tolera **exatamente esses dois**, nomeados
+> um a um e com a issue que rastreia cada um; uma terceira falha, ou uma dessas voltando a passar,
+> reprova a run. `make suite` roda sem o baseline, e aí o veredito é "tudo passou ou não".
+> O `make demo-quick` reprova por outro motivo, de propósito: um critério de frequência medido
+> sobre menos sementes do que o cenário declara falha como **não medido**.
+
+Depois do demo, o PDF da run fica em `suite/reports/` e o backend o serve:
+
+```bash
+TWIN_REPORT_DIR=suite/reports make serve   # http://localhost:8000/report/latest
+```
+
+Os outros alvos (`make test`, `make lint`, `make firmware`) rodam o que a CI roda. O resto deste
+README é referência: o que cada parte faz, como rodar o firmware no Wokwi e como injetar falhas.
 
 ## Estrutura do repositório
 
@@ -29,14 +80,19 @@ Documentação completa:
 firmware/    Projeto PlatformIO (ESP32/Arduino) — planta simulada, cliente HTTP, dashboard local
 backend/     FastAPI — modelo IEC 60076-7, identificação, detecção CUSUM, vida útil
 wokwi/       Diagrama de simulação Wokwi
-suite/       Suíte de testes de sistema (cenários de falha F-001..F-005, N-001)
+suite/       Suíte de testes de sistema (cenários F-001..F-005 e N-001), runner e relatório
+Makefile     Ponto de entrada: `make demo` vai do clone ao relatório
 docker-compose.yml   InfluxDB + Grafana (opcional)
 docs/        Especificação e plano de execução
 ```
 
 ## Setup local
 
-Pré-requisitos: Python 3.11+, [`uv`](https://docs.astral.sh/uv/), [PlatformIO Core](https://platformio.org/install/cli), Docker (opcional, para InfluxDB/Grafana).
+O caminho curto é o `make demo` acima; esta seção é para mexer em cada parte separadamente.
+
+Pré-requisitos: Python 3.11+, [`uv`](https://docs.astral.sh/uv/), um compilador C++ (a suíte
+compila a planta do firmware na hora), [PlatformIO Core](https://platformio.org/install/cli)
+(só para o firmware), Docker (opcional, para InfluxDB/Grafana).
 O backend usa [SQLite 3.25 ou superior](https://sqlite.org/releaselog/3_25_0.html)
 para recuperar a carência a partir da telemetria em bancos antigos.
 

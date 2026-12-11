@@ -89,6 +89,11 @@ suite/       system test suite: the F-001..F-005 and N-001 scenarios in YAML (5.
              `report_gen.py` (6.1, code in `twin.report_gen`): the per-run PDF, built from a run's
              JSONL log with weasyprint, served by `GET /report/latest`. `known-failures.yaml` is
              the nightly baseline (5.5).
+Makefile     the repository's entry point (task 6.3): `make` lists the targets and `make demo`
+             goes from a fresh clone to the PDF report — dependencies, the six scenarios against
+             the C++ plant, the 5.3 metrics and the 6.1 report, measured at 10 min 22 s. It judges
+             the run against `suite/known-failures.yaml` and says so while it runs; `make suite`
+             is the verdict without the baseline
 docker-compose.yml   InfluxDB + Grafana (optional), with healthchecks
 .github/workflows/ci.yml   per push: backend (Python 3.11 and 3.12, `-m "not slow"`) + firmware
              (pio check/run, clang-format)
