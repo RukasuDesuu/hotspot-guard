@@ -87,7 +87,11 @@ wokwi/       diagram.json (ESP32 devkit + SSD1306 OLED + 4 LEDs), wokwi.toml, ru
 suite/       system test suite: README + empty scenarios/;
              F-001..F-005, N-001 and run_suite.py arrive in Fase 5, report_gen.py in Fase 6.
 docker-compose.yml   InfluxDB + Grafana (optional), with healthchecks
-.github/workflows/ci.yml   jobs: backend (Python 3.11 and 3.12) + firmware (pio check/run, clang-format)
+.github/workflows/ci.yml   per push: backend (Python 3.11 and 3.12, `-m "not slow"`) + firmware
+             (pio check/run, clang-format)
+.github/workflows/suite-nightly.yml   schedule + workflow_dispatch: the whole system suite with
+             the 5.3 metrics as artifacts, judged against `suite/known-failures.yaml`, and the
+             `slow` batteries the push job deselects (task 5.5)
 CHANGELOG.md   Keep a Changelog; it carries the backend API version, which is the `/twin/*`
              contract version — a contract change bumps it and adds an entry here. The number
              itself lives in `FastAPI(version=...)` and in this file, not in a third place

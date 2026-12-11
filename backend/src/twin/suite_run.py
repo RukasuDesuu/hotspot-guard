@@ -75,6 +75,7 @@ from twin import host_plant, metrics
 from twin.alarm import Alarm
 from twin.criteria import DAY_S, ScenarioOutcome, SeedRun, Step, evaluate
 from twin.host_plant import FloatArray, PlantRun
+from twin.known_failures import compare, load_known_failures
 from twin.model import NOMINAL
 from twin.scenario import FaultEffect, LifeRatio, Scenario, ScenarioError, load_suite
 from twin.storage import MEMORY, TwinStore
@@ -683,6 +684,15 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help="write the CSV and PNG metrics of 5.3 to this directory",
     )
+    parser.add_argument(
+        "--known-failures",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "tolerate exactly the failures this baseline lists (suite/known-failures.yaml); "
+            "a new failure or a tolerated one that now passes still exits 1"
+        ),
+    )
     parser.add_argument("--log", type=Path, help="write the structured log to this file")
     parser.add_argument(
         "--quiet", action="store_true", help="do not echo the structured log to stderr"
@@ -717,6 +727,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     of them where it happens). The two are different
     because a nightly job has to tell a red detector from a broken checkout —
     see `RUN_ERRORS`, which is the list of the second kind.
+
+    `--known-failures` changes what `0` means, and only that: with a baseline,
+    `0` is "exactly the failures that file lists, no more and no fewer". A new
+    failure and a tolerated one that started passing both still exit `1`. See
+    `twin.known_failures` for why the nightly job of 5.5 needs it.
     """
     args = _parser().parse_args(argv)
     _twin_log_level(args.twin_log)
@@ -724,6 +739,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     started = time.perf_counter()
     try:
         scenarios = _selected(load_suite(args.scenarios), args.only)
+        # Before the run, not after it: a baseline with a typo in it must not
+        # cost eleven minutes of simulation to find out.
+        baseline = None if args.known_failures is None else load_known_failures(args.known_failures)
         if args.driver == "recorded" and args.db is None:
             raise ScenarioError("--driver recorded needs --db")
         if args.driver == "recorded" and len(scenarios) != 1:
@@ -794,6 +812,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         log.close()
         return EXIT_ERROR
     failed = [r.outcome.id for r in results if not r.outcome.passed]
+    verdict = None if baseline is None else compare(baseline, [r.outcome for r in results])
     log.write(
         "suite",
         passed=not failed,
@@ -802,14 +821,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         simulated_days=round(sum(r.outcome.simulated_days for r in results), 2),
         wall_s=round(time.perf_counter() - started, 2),
     )
+    if verdict is not None:
+        log.write(
+            "known_failures",
+            baseline=str(args.known_failures),
+            passed=verdict.passed,
+            tolerated=list(verdict.tolerated),
+            regressions=list(verdict.regressions),
+            stale=list(verdict.stale),
+            not_exercised=list(verdict.not_exercised),
+        )
     log.close()
     for result in results:
-        verdict = "PASS" if result.outcome.passed else "FAIL"
-        print(f"{verdict} {result.outcome.id} {result.outcome.name}")
+        mark = "PASS" if result.outcome.passed else "FAIL"
+        print(f"{mark} {result.outcome.id} {result.outcome.name}")
         for criterion in result.outcome.outcomes:
-            mark = "ok " if criterion.passed else "no "
-            print(f"     {mark} {criterion.kind}: {criterion.detail}")
-    return EXIT_FAILED if failed else EXIT_OK
+            prefix = "ok " if criterion.passed else "no "
+            print(f"     {prefix} {criterion.kind}: {criterion.detail}")
+    if verdict is None:
+        return EXIT_FAILED if failed else EXIT_OK
+    # The baseline changes the exit code and nothing else: every failure above
+    # was printed in full, whether it is tolerated or not.
+    print(f"known failures ({args.known_failures}): {verdict.summary()}")
+    for key in verdict.tolerated:
+        print(f"     tolerated {key}")
+    for key in verdict.regressions:
+        print(f"     NEW       {key} - not in the baseline", file=sys.stderr)
+    for key in verdict.stale:
+        print(f"     FIXED     {key} - remove it from the baseline", file=sys.stderr)
+    return EXIT_OK if verdict.passed else EXIT_FAILED
 
 
 if __name__ == "__main__":  # pragma: no cover - module entry point

@@ -512,6 +512,43 @@ O código é `twin.sigma_fuzz` (`python -m twin.sigma_fuzz`), e a bateria é
   episódios nos 100 dias somados e um detector correto reprova em ~1 % das execuções. Declarado, e
   não escondido, como a 5.2 fez com os outros critérios.
 
+### Decisões da 5.5 (medidas, não escolhidas)
+
+Medições, custos de runner e limitações em [`docs/validation/ci-nightly-5-5.md`](validation/ci-nightly-5-5.md).
+O workflow é `.github/workflows/suite-nightly.yml` e o baseline é `suite/known-failures.yaml`
+(código em `twin.known_failures`).
+
+- **A suíte sai do caminho de todo push, e junto com ela as baterias `slow`.** São ~11 min de
+  simulação mais ~17 min de baterias; o job de push passou a rodar `-m "not slow"`, que é a opção 1
+  da [#89](https://github.com/RukasuDesuu/hotspot-guard/issues/89) (a bateria do Gate 3 → 4 rodava
+  nas **duas** pernas da matriz a cada push, levando o job de ~6 min a 12–16 min, para um resultado
+  que só muda quando a identificação, a planta ou os sensores mudam). O `workflow_dispatch` do
+  workflow noturno é o que devolve a bateria a um branch, sob demanda, antes de mesclar.
+- **O badge afirma "nenhuma regressão nova", não "a suíte está verde".** A suíte reprova hoje em
+  dois critérios já medidos e em aberto na #94 (F-001 em 54 min de mediana contra os 45 min da spec
+  §9; F-005 sem alarme porque planta e twin integram a mesma EDO), então um job que só soubesse
+  dizer "reprovou" nasceria vermelho e ficaria vermelho: a próxima regressão seria
+  indistinguível da noite anterior. O veredito noturno é comparado com um baseline nominal
+  (`suite/known-failures.yaml`), e isso é uma **catraca, não um silenciador**: uma falha fora da
+  lista reprova; uma falha **da** lista que volte a passar também reprova, com "tire do baseline"
+  na mensagem, para que a linha seja apagada em vez de virar permissão permanente; e nada é
+  escondido em caso nenhum — o relatório e o log imprimem toda falha, tolerada inclusive, e o
+  código de saída de uma execução **sem** `--known-failures` não mudou. Cada entrada tem de nomear
+  a issue que a rastreia, que é o defeito da #79 lido ao contrário: uma tolerância sem rastreio é
+  só uma barra mais baixa.
+- **O baseline é conferido pelo `pytest`, não pela madrugada.** Um critério renomeado ou removido de
+  um YAML de cenário deixa a entrada órfã, e uma entrada órfã é tratada como falha corrigida (ou
+  seja, reprova). O teste que compara o baseline com os cenários do repositório roda no job de push,
+  onde o custo de descobrir isso é de segundos.
+- **O que a 5.5 não consegue demonstrar antes do merge.** O GitHub só expõe `workflow_dispatch` de
+  workflow que já esteja no branch default, então o workflow noturno não pode ser disparado do
+  branch do próprio PR; o que foi exercitado aqui é a execução completa da suíte com o baseline na
+  mão (e os testes que leem os dois YAMLs de workflow). A primeira execução agendada de verdade é a
+  prova que falta, e ela acontece na noite seguinte ao merge.
+- **O Gate 5 → 6 continua não passando, e o nightly não muda isso.** A barra do gate é AUC > 0,95
+  em F-001..F-004 e a F-001 dá 0,895 dentro do prazo (1,000 sem ele). O baseline é o registro de
+  que isso é dívida conhecida, não o seu pagamento.
+
 ---
 
 ## Fase 6 — Entrega (12 h)

@@ -1,6 +1,15 @@
 # Twin Trafo — Digital Twin de Transformador de Potência
 
 [![CI](https://github.com/RukasuDesuu/hotspot-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/RukasuDesuu/hotspot-guard/actions/workflows/ci.yml)
+[![Suíte (nightly)](https://github.com/RukasuDesuu/hotspot-guard/actions/workflows/suite-nightly.yml/badge.svg?event=schedule)](https://github.com/RukasuDesuu/hotspot-guard/actions/workflows/suite-nightly.yml)
+
+O badge **CI** é o de todo push: lint, `mypy --strict`, testes rápidos e firmware.
+O badge **Suíte (nightly)** é o da execução agendada da suíte de sistema (`suite/`) e das
+baterias longas, e o que ele afirma é **"nenhuma regressão nova"**, não "a suíte está verde":
+as duas falhas já medidas e em aberto na [#94](https://github.com/RukasuDesuu/hotspot-guard/issues/94)
+estão listadas em [`suite/known-failures.yaml`](suite/known-failures.yaml) e são toleradas uma a
+uma — qualquer outra falha, **ou uma dessas que volte a passar**, deixa o badge vermelho. Ver
+[`docs/validation/ci-nightly-5-5.md`](docs/validation/ci-nightly-5-5.md).
 
 Digital twin de um transformador de potência de distribuição (classe ONAN),
 rodando em paralelo a uma planta térmica simulada num ESP32 (Wokwi), com
@@ -354,7 +363,31 @@ docker compose up -d
 ## Testes
 
 ```bash
-cd backend && uv run pytest
+cd backend && uv run pytest                 # tudo
+cd backend && uv run pytest -m "not slow"   # sem as baterias de minutos (o que o CI faz por push)
+cd backend && uv run pytest -m slow         # só elas (Gate 3 -> 4 e fuzzing de sigma)
 ```
 
-A suíte de testes de sistema (cenários de falha, `suite/`) é adicionada na Fase 5 — ver o plano de execução.
+## Suíte de sistema e CI (tarefa 5.5)
+
+A suíte de sistema (`suite/`, cenários F-001..F-005 e N-001 da spec §9) **não roda a cada push**:
+são ~11 min de simulação, e as baterias marcadas `slow` somam outros ~17 min. Tudo isso está no
+workflow `suite-nightly.yml`, que dispara por `schedule` (03:17 BRT) e por `workflow_dispatch` —
+é assim que um PR que mexa na identificação ou no detector roda a bateria longa num branch, pela
+aba Actions. O job de push (`ci.yml`) roda `-m "not slow"`.
+
+A execução noturna publica como artefatos o log JSONL da run e os CSV/PNG de 300 dpi das métricas
+da 5.3, inclusive quando falha. O veredito é comparado com
+[`suite/known-failures.yaml`](suite/known-failures.yaml): a F-001 (54 min de mediana contra os 45
+da spec) e a F-005 (sobrecarga invisível ao resíduo) são toleradas **nominalmente, uma a uma, com
+a issue que as rastreia**; qualquer outra falha reprova, e uma tolerada que volte a passar também
+reprova, com "tire do baseline" na mensagem. Localmente:
+
+```bash
+uv run --project backend python suite/run_suite.py --known-failures suite/known-failures.yaml
+```
+
+Sem `--known-failures` o código de saída é o da 5.2 (0 tudo verde, 1 reprovou, 2 não rodou), e
+nenhuma falha é escondida em caso nenhum: o relatório e o log imprimem todas, toleradas
+inclusive. **O Gate 5 → 6 não passa hoje** — a AUC da F-001 é 0,895 contra a barra de 0,95, e
+1,000 com o prazo levantado — o que é a mesma medição da F-001 acima, em outra unidade.
