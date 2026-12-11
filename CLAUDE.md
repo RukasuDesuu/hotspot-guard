@@ -27,14 +27,17 @@ Work phase by phase as laid out in the plan (`## Fase 0` through `## Fase 6`), a
 
 ## What this project is
 
-A digital twin of a medium-power ONAF transformer (25 MVA; "medium power" is definition 3.2 of the
-standard), modeled per **IEC 60076-7:2018** (loading guide for oil-immersed transformers). The model is
+A digital twin of a medium-power ONAN/ONAF transformer (25 MVA; "medium power" is definition 3.2 of the
+standard, and the dual designation is the alternative-cooling example of IEC 60076-2:2011 clause 4.2),
+modeled per **IEC 60076-7:2018** (loading guide for oil-immersed transformers). The model is
 the standard's **reduced form**: Equations (5) to (8) with the three thermal constants at
 k11 = k21 = k22 = 1, which Table 4 does not recommend for ONAN/ONAF and which costs the hot-spot
 overshoot of Figure 14. `docs/spec-twin-transformador.md` §4.1 declares that reduction and the other
-seven conformance points (paper type, fixed ambient, the Clause 7 limits that are *not* evaluated, the
-integration-step rule of 6.4/8.2.3); do not restate them here, and do not "fix" one of them inside an
-unrelated task. Two independent processes run in parallel and are compared to detect incipient faults:
+eleven conformance points, four of which invoke **IEC 60076-1:2011** or **IEC 60076-2:2011** rather than
+-7 (paper type, fixed ambient, the Clause 7 limits that are *not* evaluated, the integration-step rule of
+6.4/8.2.3, the cooling-code designation, why x and y are -7's and not -2's, Δθ_hr = H·g from a mandatory
+heat-run study, and the insulation system). IEC 60076-11 is the dry-type part and does not apply. Do not
+restate those points here, and do not "fix" one of them inside an unrelated task. Two independent processes run in parallel and are compared to detect incipient faults:
 
 1. **ESP32 firmware** (Wokwi-simulated) runs a simulated thermal *plant* — the "real" transformer — with configurable sensor noise and fault injection.
 2. **Python backend** (FastAPI) runs the *twin* — a nominal IEC 60076-7 model with no faults — and compares its prediction against what the plant reports.

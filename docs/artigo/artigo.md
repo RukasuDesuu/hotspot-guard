@@ -30,7 +30,7 @@ Escrever por último. Este é um rascunho: o resultado de detecção depende da 
 A falha de um transformador de potência raramente é súbita: ela é precedida por semanas ou meses de
 degradação térmica da isolação, que nem a proteção elétrica convencional nem o monitoramento por
 limiar fixo de temperatura observam, porque o limiar só dispara quando o dano já está feito. Este
-trabalho apresenta um gêmeo digital de transformador de potência ONAF de 25 MVA, modelado
+trabalho apresenta um gêmeo digital de transformador de potência ONAN/ONAF de 25 MVA, modelado
 conforme a IEC 60076-7, que detecta falhas incipientes de refrigeração e de instrumentação pelo
 desvio entre a temperatura medida e a prevista. Uma
 planta térmica simulada em um microcontrolador ESP32, integrada por Runge-Kutta de quarta ordem com
@@ -92,7 +92,7 @@ não se pode provocar em uma unidade em serviço, e permite medir o tempo de det
 instante de injeção conhecido, que em campo não existe. ]
 
 Neste contexto, este trabalho apresenta o projeto, a implementação e a validação de um gêmeo digital
-de transformador ONAF com identificação paramétrica, propagação de incerteza e detecção de falhas
+de transformador ONAN/ONAF com identificação paramétrica, propagação de incerteza e detecção de falhas
 incipientes por soma cumulativa (CUSUM) sobre o resíduo térmico normalizado. A Seção 2 apresenta os
 objetivos; a Seção 3, a fundamentação teórica; a Seção 4, os materiais e métodos de cada subsistema;
 a Seção 5, os resultados dos ensaios; e a Seção 6, as conclusões.
@@ -101,7 +101,7 @@ a Seção 5, os resultados dos ensaios; e a Seção 6, as conclusões.
 
 ## 2.1 Objetivo geral
 
-Desenvolver e validar um gêmeo digital de transformador de potência ONAF, baseado na IEC 60076-7,
+Desenvolver e validar um gêmeo digital de transformador de potência ONAN/ONAF, baseado na IEC 60076-7,
 capaz de detectar falhas térmicas incipientes a partir do resíduo entre a temperatura medida e a
 prevista, sem participar da malha de controle.
 
@@ -215,9 +215,14 @@ margem de estabilidade |λ_max·dt| para os parâmetros nominais. O laço princi
 compressão de tempo de 1 s real para 60 s simulados, de modo que 24 h simuladas levam 24 min.
 
 A entrada é um perfil diário de carga residencial embarcado em memória de programa. Os valores de
-placa da unidade de referência, um transformador ONAF de 25 MVA — de média potência pela definição
-3.2 da norma, já que 25 MVA trifásico está abaixo dos 100 MVA, e não "pequeno" pela definição 3.1,
-que classifica assim a unidade sem radiadores independentemente da potência —, são os da Tabela 1.
+placa da unidade de referência, um transformador ONAN/ONAF de 25 MVA — de média potência pela
+definição 3.2 da IEC 60076-7:2018, já que 25 MVA trifásico está abaixo dos 100 MVA, e não "pequeno"
+pela definição 3.1, que classifica assim a unidade sem radiadores independentemente da potência —,
+são os da Tabela 1. A designação dupla é a de resfriamento alternativo da cláusula 4.2 da
+IEC 60076-2:2011, cujo exemplo descreve esta unidade: um conjunto de ventiladores que pode ser posto
+em serviço em carga alta, com circulação do líquido por termossifão nos dois modos. Pela cláusula 4.1
+da mesma norma, a quarta letra do código distingue convecção natural (N) de circulação forçada por
+ventiladores (F), o que é o que torna possível a falha de ventilador da Seção 4.3.
 
 **Tabela 1 – Parâmetros de placa da unidade de referência**
 
@@ -236,16 +241,17 @@ Fonte: IEC (2018) e elaborado pelos autores (ano). Nota: os valores entre parên
 placa em minutos; o código usa o SI, e é o valor em segundos que aparece nos registros de ensaio.
 A coluna de origem refere as tabelas e cláusulas da IEC 60076-7:2018.
 
-As duas elevações térmicas são coerentes entre si de um modo que convém registrar: à temperatura
-ambiente de 20 °C usada nos exemplos dos anexos H e J da IEC 60076-7:2018, Δθ_or + Δθ_hr = 78 K põe
-o ponto quente em 98 °C sob carga nominal, ou seja V = 1 exatamente, que é o ponto de referência da
-lei de envelhecimento da Seção 3.2. A planta deste trabalho opera a 25 °C fixos, e a Seção 4.10 c)
-registra o que essa diferença custa. Os limites de elevação de temperatura em regime nominal são
-objeto da IEC 60076-2 (IEC, 2011), à qual a IEC 60076-7:2018 remete para a especificação de
-ensaios de aquecimento e para as definições de temperatura ambiente da cláusula 8.3.1.
-<!-- a conferir contra o texto da IEC 60076-2 antes da submissão: se a elevação de ponto quente
-     admissível para resfriamento ON é mesmo 78 K. A IEC 60076-7 só afirma, no Anexo C a), que o
-     limite de ponto quente daquela norma é menor que o da sua Tabela 2; não repete o valor. -->
+As duas elevações térmicas não são arbitrárias: elas põem a unidade exatamente no limite da Tabela 1
+da IEC 60076-2:2011, que fixa em 78 K a elevação admissível de ponto quente do enrolamento e em 60 K
+a do líquido de topo. Δθ_or + Δθ_hr = 55 + 23 = 78 K é o limite de ponto quente cheio, e os 55 K de
+óleo ficam 5 K abaixo do limite de topo. O limite de 78 K não depende do modo de resfriamento —
+apenas o da elevação média do enrolamento depende, com 65 K para ON.. e OF.. e 70 K para OD.. — e a
+cláusula 6.2 daquela norma amarra os limites da Tabela 1 a regime permanente sob potência assinalada
+contínua e 20 °C de média anual da temperatura do meio de arrefecimento. A essa mesma ambiente de
+20 °C, que é a dos exemplos dos anexos H e J da IEC 60076-7:2018, os 78 K põem o ponto quente em
+98 °C sob carga nominal, ou seja V = 1 exatamente, que é o ponto de referência da lei de
+envelhecimento da Seção 3.2. A planta deste trabalho opera a 25 °C fixos, e a Seção 4.10 c) registra
+o que essa diferença custa.
 <!-- fonte: docs/spec-twin-transformador.md §4 -->
 
 ## 4.3 Sensores simulados e injeção de falhas
@@ -359,11 +365,13 @@ falha, como controle. Métricas: tempo até o alarme, acerto da classificação 
 
 <!-- fonte: docs/spec-twin-transformador.md §9; docs/validation/gate-3-4.md -->
 
-## 4.10 Conformidade com a IEC 60076-7:2018 e limitações do modelo
+## 4.10 Conformidade normativa e limitações do modelo
 
 Esta subseção delimita o que significa, neste trabalho, "modelo conforme a IEC 60076-7:2018". Cada
 item declara o que foi implementado, o que a norma prescreve ou recomenda, e onde a diferença
-aparece nos resultados da Seção 5.
+aparece nos resultados da Seção 5. Os itens f) a i) invocam a IEC 60076-1:2011 ou a
+IEC 60076-2:2011, e não a parte 7; a IEC 60076-11, de transformadores a seco, não se aplica a uma
+unidade imersa em líquido.
 
 **a) Forma reduzida das equações (5) a (8).** A norma modela o gradiente de ponto quente como a
 diferença de duas exponenciais: uma rápida, de constante k22·τ_w, e uma lenta, de constante
@@ -396,7 +404,12 @@ para cálculo de envelhecimento; os exemplos dos anexos H e J adotam 20 °C. A c
 quantificável e deve acompanhar os números da Seção 5.7: no pico do perfil nominal (K = 1,0) os
 25 °C põem o ponto quente em 103 °C e V em 1,78, de modo que a condição nominal deste trabalho
 envelhece cerca de 1,8 vez mais rápido que a referência da norma; a 20 °C o mesmo pico daria
-V = 1,00.
+V = 1,00. Convém distinguir dois usos do número. Como ponto de operação, 25 °C é condição normal de
+serviço: a cláusula 4.2 b) da IEC 60076-1:2011 admite ar de entrada até 40 °C em qualquer instante,
+30 °C de média do mês mais quente e 20 °C de média anual. Como referência de envelhecimento, porém,
+o valor pertinente é a média anual, à qual a cláusula 6.2 da IEC 60076-2:2011 amarra os limites de
+elevação. Os 25 °C fixos são, assim, um ponto de operação lícito, e o que fica inflada é apenas a
+linha de base de vida consumida.
 
 **d) Limites das cláusulas 7.1 e 7.2.** A Tabela 2 limita, em carregamento normal cíclico de
 transformador de média potência, o ponto quente a 120 °C e o óleo de topo a 105 °C; a Tabela 3
@@ -416,14 +429,48 @@ predição. O limite inferior admitido para τ_w na identificação está sujeit
 valor abaixo de 120 s tornaria essa cadência não conforme, e elevá-lo é objeto de trabalho em
 aberto no repositório, não uma decisão já tomada.
 
-**f) Solução numérica.** A cláusula 8.2.1 apresenta dois caminhos equivalentes em princípio, as
+**f) Designação do resfriamento e o que a falha de ventilador supõe.** O código de quatro letras da
+cláusula 4.1 da IEC 60076-2:2011 define a quarta letra como N para convecção natural e F para
+circulação forçada por ventiladores ou bombas; uma unidade ONAN, portanto, não possui ventilador. A
+designação ONAN/ONAF adotada aqui é a de resfriamento alternativo da cláusula 4.2 da mesma norma, e
+a potência assinalada é a do modo de maior capacidade, o ONAF, à qual o fator de carga K = I/I_r se
+refere. A falha de ventilador da Seção 4.3 move os parâmetros térmicos da planta para os valores
+ONAN da Tabela 4 da IEC 60076-7:2018, mas não reduz I_r à potência assinalada do modo ONAN, menor
+numa unidade real; operar a K = 1 após a perda dos ventiladores seria, na unidade real, também uma
+sobrecarga em relação àquele modo.
+
+**g) Os expoentes x e y são os da IEC 60076-7, não os da IEC 60076-2.** As duas normas tabelam
+expoentes homônimos com valores diferentes. A Tabela 4 da IEC 60076-7:2018, que é a do modelo de
+carregamento, dá x = 0,8 e y = 1,3 para ONAN e ONAF de média potência, adotados aqui; a Tabela 3 da
+IEC 60076-2:2011 dá, para as mesmas colunas, x = 0,9, expoente de elevação média de enrolamento
+y = 1,6 e um expoente de gradiente z = 1,6. Os desta última servem para corrigir resultados de
+ensaio e são declarados, naquela cláusula, conservadores e destinados apenas ao relato da elevação
+de temperatura em regime permanente; não são os do modelo dinâmico, e o y das duas normas não é a
+mesma grandeza.
+
+**h) Origem de Δθ_hr.** A IEC 60076-2:2011 define Δθ_h = Δθ_o + H·g, com g o gradiente médio
+enrolamento-líquido e H o fator de ponto quente, igual ao produto dos fatores Q, de perda adicional,
+e S, de eficiência do circuito de líquido (definições 3.15 a 3.17, Anexos A e B). Para uma unidade
+desta potência a determinação não é opcional: a cláusula 7.10.1 exige que, acima de 20/3 MVA por
+fase — 25 MVA trifásico são 8,33 MVA por fase —, a elevação de ponto quente seja sempre determinada
+por cálculo a partir do resultado do ensaio de aquecimento. Os 23 K da Tabela 1 são, portanto, o
+resultado desse estudo, e não um H e um g declarados separadamente.
+
+**i) Sistema de isolação e líquido.** Os limites da Tabela 1 da IEC 60076-2:2011 valem para isolação
+sólida de classe 105 °C conforme a IEC 60085, imersa em óleo mineral ou líquido sintético de ponto
+de fogo não superior a 300 °C, que é a primeira letra O do código. É a hipótese deste trabalho. Vale
+registrar que aquela cláusula declara os limites válidos tanto para papel kraft quanto para papel
+termoestabilizado: o tipo de papel entra na lei de envelhecimento da Seção 3.2, não no limite
+térmico.
+
+**j) Solução numérica.** A cláusula 8.2.1 apresenta dois caminhos equivalentes em princípio, as
 equações exponenciais da cláusula 8.2.2 e as equações de diferenças da cláusula 8.2.3, e indica a
 segunda como mais adequada à monitoração em tempo real. Este trabalho integra as equações
 diferenciais diretamente — Runge-Kutta de quarta ordem na planta e LSODA no gêmeo —, opção que a
 própria cláusula 8.2.3 aponta como mais exata que o seu esquema de diferenças, ao observar que
 existem métodos teoricamente mais precisos, "for example trapezoidal or Runge-Kutta methods".
 
-**g) Procedimento de identificação.** O estimador da Seção 4.6 segue o procedimento do Anexo F.2
+**k) Procedimento de identificação.** O estimador da Seção 4.6 segue o procedimento do Anexo F.2
 da norma, que prescreve regressão não linear minimizando a soma dos quadrados das diferenças entre
 a curva calculada e a medida, partindo dos valores da Tabela 4 como estimativa inicial. As
 diferenças em relação ao anexo são a excitação, aqui um ensaio em degrau com PRBS em lugar do
@@ -490,7 +537,7 @@ cíclica de F-005, que deve superar o dobro do nominal. ]
 específico sem repetir os dados da Seção 5. Fecha com limitações e trabalhos futuros.
 Sem informação nova e sem citações. -->
 
-[ Este trabalho desenvolveu um gêmeo digital de transformador ONAF conforme a IEC 60076-7 e
+[ Este trabalho desenvolveu um gêmeo digital de transformador ONAN/ONAF conforme a IEC 60076-7 e
 [ atingiu / atingiu parcialmente ] o objetivo proposto. A identificação recuperou os quatro
 parâmetros térmicos dentro dos intervalos simultâneos de 95 % em 20 de 20 execuções, com
 condicionamento cerca de 23 vezes abaixo do teto adotado, e o resíduo do ajuste ficou no piso
@@ -546,6 +593,9 @@ formatação em si não entra na lista: só entra referência citada no corpo do
 
 INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-7:** power transformers — part 7: loading
 guide for mineral-oil-immersed power transformers. 2. ed. Genebra: IEC, 2018.
+
+INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-1:** power transformers — part 1: general.
+3. ed. Genebra: IEC, 2011.
 
 INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-2:** power transformers — part 2:
 temperature rise for liquid-immersed transformers. 3. ed. Genebra: IEC, 2011.

@@ -2,13 +2,14 @@
 title: Digital Twin de Transformador de Potência com Detecção de Falhas
 plataforma: ESP32 (Wokwi) + serviço Python (FastAPI)
 norma-base: IEC 60076-7:2018 (loading guide for oil-immersed transformers)
+normas-complementares: IEC 60076-1:2011 (geral) e IEC 60076-2:2011 (elevação de temperatura)
 versão: 0.1
 ---
 
 # 1. Objetivo
 
 Implementar um digital twin de um transformador de potência (média potência pela definição 3.2 da
-IEC 60076-7:2018, resfriamento ONAF) rodando em paralelo a uma planta simulada num ESP32, detectando falhas incipientes via análise estatística do resíduo térmico e estimando perda de vida útil da isolação.
+IEC 60076-7:2018, resfriamento ONAN/ONAF) rodando em paralelo a uma planta simulada num ESP32, detectando falhas incipientes via análise estatística do resíduo térmico e estimando perda de vida útil da isolação.
 
 # 2. Escopo
 
@@ -59,27 +60,31 @@ equação (8) e deixa um gradiente só, em vez da diferença de dois) e `k22 = 1
 $$\tau_w \frac{d\Delta\theta_h}{dt} = -\Delta\theta_h + \Delta\theta_{hr} K^y$$
 $$\theta_h = \theta_o + \Delta\theta_h$$
 
-**Parâmetros nominais (unidade de referência 25 MVA ONAF):**
+**Parâmetros nominais (unidade de referência 25 MVA ONAN/ONAF):**
 
 | Símbolo         | Valor típico | Descrição                                  | Origem na IEC 60076-7:2018                         |
 |-----------------|--------------|--------------------------------------------|----------------------------------------------------|
 | τ_o             | 150 min      | Constante de tempo do óleo                 | Tabela 4, coluna ONAF de média potência            |
 | τ_w             | 7 min        | Constante de tempo do enrolamento          | Tabela 4, coluna ONAF de média potência            |
-| Δθ_or           | 55 K         | Elevação nominal do óleo                   | específico da unidade, de ensaio de aquecimento (8.1.2) |
-| Δθ_hr           | 23 K         | Gradiente hotspot-óleo nominal             | específico da unidade: Δθ_hr = H·g_r (8.1.2 c, 8.1.4)   |
+| Δθ_or           | 55 K         | Elevação nominal do óleo                   | de ensaio de aquecimento (8.1.2); limite de 60 K na Tabela 1 da IEC 60076-2 |
+| Δθ_hr           | 23 K         | Gradiente hotspot-óleo nominal             | Δθ_hr = H·g_r (8.1.2 c, 8.1.4); ver §4.1 k)             |
 | R               | 6            | Razão perdas em carga / perdas em vazio    | específico da unidade (símbolo R, cláusula 4)      |
 | x               | 0.8          | Expoente do óleo                           | Tabela 4, ONAN e ONAF                              |
 | y               | 1.3          | Expoente do enrolamento                    | Tabela 4, média potência                           |
 | K = I/I_r       | 0–1.5        | Fator de carga instantâneo                 | topo = limite de corrente da Tabela 3 para carregamento normal cíclico |
 
-As duas elevações são coerentes entre si de um jeito que vale registrar: à temperatura
-ambiente de 20 °C dos exemplos dos anexos H e J da norma, Δθ_or + Δθ_hr = 78 K põe o
-hotspot em 98 °C na carga nominal, isto é **V = 1 exatamente**, que é o ponto de
-referência da equação (2). O ambiente que o firmware usa é outro — ver §4.1 d). Fica
-pendente conferir se esses 78 K coincidem com a elevação de hotspot admissível da
-IEC 60076-2 para resfriamento ON: a IEC 60076-7 só diz que o limite de ponto quente
-daquela norma é *menor* que o da sua Tabela 2 (Anexo C a)), e não repete o valor, que
-não foi verificado contra o texto da própria IEC 60076-2.
+As duas elevações não são arbitrárias: elas põem a unidade **exatamente no limite** da
+Tabela 1 da IEC 60076-2:2011, que fixa a elevação de ponto quente do enrolamento em
+**78 K** e a do líquido de topo em 60 K. Δθ_or + Δθ_hr = 55 + 23 = 78 K é o limite de
+ponto quente cheio, e os 55 K de óleo ficam 5 K abaixo do limite de topo. Dois detalhes
+que a 60076-2 fixa e que importam aqui: o limite de 78 K **não** depende do modo de
+resfriamento (só o da elevação média do enrolamento depende — 65 K para ON../OF.. e
+70 K para OD..), e os limites da Tabela 1 valem "under continuous rated power, and
+20 °C average yearly temperature of the external cooling medium" (cláusula 6.2). A essa
+ambiente de referência de 20 °C, que é também a dos exemplos dos anexos H e J da
+IEC 60076-7, os 78 K põem o hotspot em 98 °C na carga nominal, isto é **V = 1
+exatamente**, o ponto de referência da equação (2). O ambiente que o firmware usa é
+outro — ver §4.1 d).
 
 **Perda de vida (referência 98 °C, papel não termoestabilizado):**
 $$V = 2^{(\theta_h - 98)/6}, \qquad L(t) = \int_0^t V(\tau)\, d\tau$$
@@ -88,7 +93,10 @@ $$V = 2^{(\theta_h - 98)/6}, \qquad L(t) = \int_0^t V(\tau)\, d\tau$$
 
 Esta subseção existe para que a frase "modelo IEC 60076-7" não seja lida como
 "implementação integral da IEC 60076-7". Cada item diz o que o projeto faz, o que a
-norma diz, e onde a diferença aparece.
+norma diz, e onde a diferença aparece. Onde um item cita a **IEC 60076-1:2011** ou a
+**IEC 60076-2:2011**, é a cláusula daquela norma que está sendo invocada, não da
+IEC 60076-7. A **IEC 60076-11** não se aplica: é a parte de transformadores a seco, e
+esta unidade é imersa em líquido.
 
 **a) Forma reduzida das equações (5) a (8).** A norma modela o gradiente de hotspot como
 a *diferença* de duas exponenciais (equações (6) a (8)): uma rápida, com constante
@@ -120,7 +128,10 @@ envelhecimento: a equação (2), `V = 2^((θ_h−98)/6)`, para papel **não** te
 (definição 3.12), e a equação (3), de forma de Arrhenius, para papel termoestabilizado
 (definição 3.13), cuja referência de `V = 1` é 110 °C e não 98 °C. Este projeto adota a
 equação (2). A escolha não é cosmética: a 103 °C de hotspot a equação (2) dá V = 1,78 e a
-equação (3) dá V ≈ 0,48 — fator ~3,7.
+equação (3) dá V ≈ 0,48 — fator ~3,7. O que **não** muda com a escolha são os limites de
+elevação: a cláusula 6.2 da IEC 60076-2:2011 diz explicitamente que os limites da sua
+Tabela 1 "are valid for both kraft and upgraded paper". O tipo de papel entra na lei de
+envelhecimento, não no limite térmico.
 
 **c) Modelo governado apenas pela temperatura.** A cláusula 6.3 declara que o modelo da
 norma "is based only on the insulation temperature as the controlling parameter", e
@@ -136,6 +147,17 @@ qualquer número de vida consumida: no pico do perfil nominal (K = 1,0) os 25 °
 hotspot em 103 °C e V em 1,78, de modo que a run "nominal" envelhece ~1,8× mais rápido
 que a referência da norma — a 20 °C o mesmo pico daria V = 1,00.
 
+Vale separar duas coisas que esse item mistura com facilidade. Como **ambiente de
+operação**, 25 °C é condição normal de serviço: a cláusula 4.2 b) da IEC 60076-1:2011
+admite ar de entrada até 40 °C em qualquer instante, 30 °C de média do mês mais quente e
+20 °C de média anual. Como **referência de envelhecimento**, porém, o número é a média
+anual, e é a ela que a cláusula 6.2 da IEC 60076-2:2011 amarra os limites da Tabela 1.
+Os 25 °C fixos do firmware são, portanto, um ponto de operação lícito, não a referência:
+é só a linha de base de vida consumida que sai inflada. Nota de projeto, caso algum dia
+os 25 °C passem a ser lidos como média anual e não como instante: a Tabela 2 da
+IEC 60076-2 manda corrigir *todos* os limites de elevação em −5 K para 25 °C de média
+anual, o que poria o limite de ponto quente em 73 K contra os 78 K do item da §4.
+
 **e) Limites das cláusulas 7.1 e 7.2 não são verificados.** A Tabela 2 limita, em
 carregamento normal cíclico de transformador de média potência, o hotspot a 120 °C e o
 óleo de topo a 105 °C; a Tabela 3 limita a corrente a 1,5 p.u. Nenhum dos três é avaliado
@@ -149,7 +171,10 @@ dar (§9); está registrado como pendência, não como algo já feito.
 definição 3.2 (até 100 MVA). A definição 3.1 classifica como "small power transformer" a
 unidade *sem radiadores, trocadores ou tubos*, independentemente da potência — não é o
 caso. Por isso as colunas de média potência da Tabela 2, da Tabela 3 e da Tabela 4 são as
-que valem aqui, e y = 1,3 (e não o 1,6 da coluna de transformadores pequenos).
+que valem aqui, e y = 1,3 (e não o 1,6 da coluna de transformadores pequenos). A
+IEC 60076-2:2011 confirma por outro caminho: a nota da sua Tabela 3 define que, para
+efeito daquela tabela, "distribution transformers are transformers with a rated power up
+to and equal to 2 500 kVA" — 25 MVA é dez vezes esse limiar.
 
 **g) Solução numérica.** A cláusula 8.2.1 oferece dois caminhos equivalentes em
 princípio, as equações exponenciais (8.2.2) e as equações de diferenças (8.2.3), e aponta
@@ -163,6 +188,46 @@ menor constante de tempo do modelo. Com τ_w de placa (7 min) o limite é 210 s,
 cadência de uma amostra por 60 s simulados o respeita com folga. O limite inferior de τ̂_w
 na identificação (§7) tem de respeitar a mesma regra: um τ̂_w abaixo de 120 s tornaria a
 cadência de 60 s não conforme.
+
+**i) Designação do resfriamento: ONAN/ONAF.** O código de quatro letras é da cláusula 4.1
+da IEC 60076-2:2011: primeira letra O = óleo mineral ou líquido sintético com ponto de
+fogo ≤ 300 °C; segunda N = circulação natural por termossifão; terceira A = ar; quarta
+**N = convecção natural** e **F = circulação forçada (ventiladores, bombas)**. Portanto
+uma unidade ONAN não tem ventilador, e a falha F-001 da §9 só existe numa unidade com a
+quarta letra F. A designação correta é a de resfriamento alternativo da cláusula 4.2
+daquela norma, cujo próprio exemplo descreve esta unidade: "ONAN/ONAF. The transformer
+has a set of fans which may be put into service as desired at high loading." A potência
+assinalada é a do modo de maior capacidade, o ONAF, e é a ela que K = I/I_r se refere
+aqui. **Simplificação a declarar:** a F-001 move só os parâmetros térmicos para os
+valores ONAN da Tabela 4 da IEC 60076-7; ela não reduz I_r para a potência assinalada do
+modo ONAN, que numa unidade real é menor. Operar a K = 1 depois de perder os
+ventiladores é, na unidade real, também uma sobrecarga em relação ao modo ONAN.
+
+**j) Os expoentes x e y são os da IEC 60076-7, não os da IEC 60076-2.** As duas normas
+tabelam expoentes com os mesmos nomes e valores diferentes, e a divergência é esperada.
+A Tabela 4 da IEC 60076-7:2018, que é a do modelo de carregamento, dá x = 0,8 e y = 1,3
+para ONAN e ONAF de média potência — os valores deste projeto. A Tabela 3 da
+IEC 60076-2:2011 dá, para as mesmas colunas, x = 0,9, expoente de elevação média do
+enrolamento y = 1,6 e um terceiro expoente z = 1,6 para o gradiente. Os da 60076-2 são
+para **corrigir resultados de ensaio**, e aquela cláusula diz que são conservadores e
+"intended only for reporting the temperature rise during a test in steady state
+conditions". Não são os do modelo dinâmico, e o y delas nem é a mesma grandeza.
+
+**k) Δθ_hr vem de ensaio, e é H·g.** A IEC 60076-2:2011 define, no Anexo A e no Anexo B,
+Δθ_h = Δθ_o + H·g, com g o gradiente médio enrolamento-líquido e H o fator de ponto
+quente, que a definição 3.15 dá como o produto dos fatores Q (3.16, perda adicional) e S
+(3.17, eficiência do circuito de líquido); a Figura B.2 põe Q entre 1,0 e 1,8 e o texto
+toma S = 1 para enrolamentos em disco ou camada sem anéis desviadores. Para esta unidade
+a determinação não é opcional: a cláusula 7.10.1 exige que, em transformadores de
+potência assinalada ≥ 20/3 MVA por fase, a elevação de ponto quente "shall be always
+determined through calculation based on the result of a temperature rise test" — 25 MVA
+trifásico são 8,33 MVA por fase. Os 23 K da §4 são, portanto, o resultado desse estudo,
+e não um H e um g declarados separadamente aqui.
+
+**l) Sistema de isolação e líquido.** Os limites da Tabela 1 da IEC 60076-2:2011 valem
+para isolação sólida de classe 105 °C pela IEC 60085, imersa em óleo mineral ou líquido
+sintético com ponto de fogo não superior a 300 °C (primeira letra do código: O). É a
+hipótese deste projeto, e é o que torna o item b) e o limite de 78 K aplicáveis.
 
 # 5. Firmware (ESP32)
 
@@ -395,10 +460,17 @@ Cada teste roda 24 h simuladas com perfil de carga padrão + falha injetada em t
 **De onde vem o fator da F-001.** A Tabela 4 da IEC 60076-7:2018 dá τ_o = 150 min para
 ONAF e 210 min para ONAN de média potência, e 210/150 = 1,40. Ou seja: a F-001 é a
 degradação ONAF → ONAN que a perda da ventilação forçada produz, e o fator 1,4 é a razão
-entre as duas colunas da Tabela 4, não um número escolhido a dedo. A falha simplifica ao
-mover só τ_o: a perda dos ventiladores também levaria τ_w de 7 para 10 min (mesma tabela)
-e elevaria Δθ_or. Como a falha é injetada só na planta, essa simplificação não cria
-divergência artificial entre planta e twin — mas é simplificação.
+entre as duas colunas da Tabela 4, não um número escolhido a dedo. Quem autoriza ler a
+unidade nos dois modos é a cláusula 4.2 da IEC 60076-2:2011, cujo exemplo de
+resfriamento alternativo é esta unidade — "ONAN/ONAF. The transformer has a set of fans
+which may be put into service as desired at high loading" —, e é a cláusula 4.1 da mesma
+norma que faz da falha algo possível: a quarta letra do código é N para convecção
+natural e F para circulação forçada por ventiladores, de modo que uma unidade ONAN não
+tem ventilador para queimar. A falha simplifica ao mover só τ_o: a perda dos
+ventiladores também levaria τ_w de 7 para 10 min (mesma Tabela 4), elevaria Δθ_or e, na
+unidade real, reduziria a potência assinalada ao valor do modo ONAN (§4.1 i)). Como a
+falha é injetada só na planta, essas simplificações não criam divergência artificial
+entre planta e twin — mas são simplificações.
 
 **O alarme crítico da F-005 não é do detector.** Planta e twin integram a mesma EDO com o
 mesmo K, então uma sobrecarga não deixa resíduo e o CUSUM não a vê. O que caracteriza a

@@ -113,7 +113,7 @@ def test_rtt_over_limit_fails(tmp_path: Path) -> None:
 def test_serial_without_rtt_line_fails(tmp_path: Path) -> None:
     # Review do #60: Wokwi caiu antes do 1º log horário. Antes isto dava PASS.
     serial = tmp_path / "serial.log"
-    serial.write_text("plant: IEC 60076-7 ONAF\n")
+    serial.write_text("plant: IEC 60076-7 ONAN/ONAF\n")
     r = analyze(*clean_run(3600), expected=3600, rtt=rtt_from_serial(serial))
     assert not r.passed
     report = format_report(r)
