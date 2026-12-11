@@ -18,6 +18,7 @@ pacotes na frente):
 | `uv sync` com `.venv` apagada **e cache vazio** (64 pacotes, 567 MB) | **2 s** |
 | `make demo` inteiro (setup + 6 cenários + métricas + PDF) | **10 min 22 s**, saída **0** |
 | `make demo-quick` (F-001 + N-001, 2 sementes) | **28 s** |
+| `git clone --depth 1` + `make demo-quick` num diretório novo, sem `.venv` | **16 s**, saída 0, PDF no fim |
 
 O segundo número é o que menos se transporta: 567 MB em 2 s são ~280 MB/s, que
 é a rede de um datacenter com proxy cacheando, não a de uma casa. Numa VM
@@ -28,6 +29,11 @@ não a instalação.
 Veredito do `make demo`: `2 tolerated, 0 new, 0 fixed`, com F-002, F-003,
 F-004 e N-001 passando e F-001/F-005 tolerados pelo baseline. O PDF saiu com
 462 kB.
+
+A última linha é a que responde à pergunta da DoD: um clone de verdade, em
+`/tmp`, sem venv, sem variável de ambiente e sem nenhum passo manual, chega ao
+PDF. O arquivo saiu como `report-bd6fdec419f1-<timestamp>.pdf`, **sem o sufixo
+`-dirty`** — o carimbo de proveniência da 6.1 reconhece a árvore limpa.
 
 ## 2. O que "verde" quer dizer no `make demo`
 
