@@ -550,6 +550,31 @@ def _params_table(snapshot: TwinSnapshot | None) -> str:
     )
 
 
+def _timeline(scenario: ScenarioRun) -> str:
+    """When the fault went in and when each seed first alarmed, in hours of plant time.
+
+    The two numbers the delay criterion is a difference of. Shown as a range
+    over the seeds rather than one per seed: a scenario declares up to 100 of
+    them, and the per-seed values are in the metrics CSV of 5.3.
+    """
+    parts = []
+    if scenario.injected_at_s is not None:
+        parts.append(f"injeção em t = {scenario.injected_at_s / 3600:.1f} h")
+    alarms = [t for t in scenario.first_alarm_s if t is not None]
+    if alarms:
+        span = (
+            f"{min(alarms) / 3600:.1f} h"
+            if min(alarms) == max(alarms)
+            else f"{min(alarms) / 3600:.1f}–{max(alarms) / 3600:.1f} h"
+        )
+        parts.append(f"1º alarme {span} em {len(alarms)}/{len(scenario.first_alarm_s)} sementes")
+    elif scenario.first_alarm_s:
+        parts.append("nenhuma semente alarmou")
+    if scenario.wall_s is not None:
+        parts.append(f"{scenario.wall_s:.0f} s de parede")
+    return " · ".join(parts)
+
+
 def _criteria_table(run: RunLog) -> str:
     rows = []
     for scenario in run.scenarios:
@@ -558,10 +583,13 @@ def _criteria_table(run: RunLog) -> str:
             if scenario.seeds_run is not None and scenario.seeds_required is not None
             else "—"
         )
+        timeline = _timeline(scenario)
         rows.append(
             f"<tr><th colspan='4'>{escape(scenario.id)} — {escape(scenario.name)} · "
             f"{_verdict(scenario.passed)} · sementes {escape(seeds)} · "
-            f"{_fmt(scenario.simulated_days, 2, '—')} dias simulados</th></tr>"
+            f"{_fmt(scenario.simulated_days, 2, '—')} dias simulados"
+            + (f"<br>{escape(timeline)}" if timeline else "")
+            + "</th></tr>"
         )
         for criterion in scenario.criteria:
             measured = ", ".join(
@@ -785,6 +813,19 @@ def default_name(provenance: Provenance, suffix: str = ".pdf") -> str:
     return f"report-{commit}{dirty}-{provenance.generated_at:%Y%m%dT%H%M%SZ}{suffix}"
 
 
+def provenance() -> Provenance:
+    """The checkout and the moment this report describes.
+
+    Built once per report and threaded through: the timestamp in the file's
+    name and the one printed in the PDF are the same reading, and `git` is
+    asked once instead of once per caller.
+    """
+    commit, dirty = git_commit()
+    return Provenance(
+        commit=commit, dirty=dirty, generated_at=datetime.now(UTC), api_version=_api_version()
+    )
+
+
 def build(
     log: Path,
     *,
@@ -793,6 +834,7 @@ def build(
     db: Path | None = None,
     session_id: str = "default",
     html_too: bool = False,
+    stamp: Provenance | None = None,
 ) -> list[Path]:
     """Build the report for one run; return the files written, PDF first."""
     run = read_log(log)
@@ -812,16 +854,14 @@ def build(
         if not figures:
             _log.warning("no 5.3 figures in %s", directory)
     snapshot = None if db is None else twin_snapshot(db, session_id)
-    provenance = Provenance(
-        *git_commit(), generated_at=datetime.now(UTC), api_version=_api_version()
-    )
+    stamp = provenance() if stamp is None else stamp
     # The life figure goes beside the other two when there is a metrics
     # directory, and beside the PDF otherwise: it is produced here, so it has
     # to land somewhere a reader can find again.
     life = life_figure(run, directory if directory is not None else out.parent)
     if life is not None:
         figures.append((life, "Vida consumida por semente contra a baseline nominal"))
-    report = Report(run=run, twin=snapshot, provenance=provenance, figures=tuple(figures))
+    report = Report(run=run, twin=snapshot, provenance=stamp, figures=tuple(figures))
     html = render_html(report)
     written = [write_pdf(html, out)]
     if html_too:
@@ -870,12 +910,10 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        provenance_name = default_name(
-            Provenance(*git_commit(), generated_at=datetime.now(UTC), api_version="")
-        )
+        stamp = provenance()
         out = args.out
         if out.is_dir() or out.suffix == "":
-            out = out / provenance_name
+            out = out / default_name(stamp)
         written = build(
             args.log,
             out=out,
@@ -883,6 +921,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             db=args.db,
             session_id=args.session,
             html_too=args.html,
+            stamp=stamp,
         )
     except ReportError as error:
         print(f"report_gen: {error}", file=sys.stderr)

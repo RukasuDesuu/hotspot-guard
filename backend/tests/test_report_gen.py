@@ -309,3 +309,25 @@ def test_openapi_declares_the_route_and_its_404() -> None:
     responses = schema["paths"]["/report/latest"]["get"]["responses"]
     assert set(responses) >= {"200", "404"}
     assert "application/pdf" in responses["200"]["content"]
+
+
+def test_the_report_shows_when_the_fault_went_in_and_when_each_seed_alarmed(
+    tmp_path: Path,
+) -> None:
+    """The two numbers the delay criterion is a difference of."""
+    report_gen.build(_write_log(tmp_path / "run.jsonl"), out=tmp_path / "r.pdf", html_too=True)
+    html = (tmp_path / "r.html").read_text(encoding="utf-8")
+    assert "injeção em t = 30.0 h" in html
+    assert "1º alarme 30.9–30.9 h em 2/2 sementes" in html
+
+
+def test_the_name_and_the_header_carry_the_same_reading(tmp_path: Path) -> None:
+    """One `Provenance` per report: a second `git` call could disagree with the first."""
+    stamp = report_gen.provenance()
+    out = tmp_path / report_gen.default_name(stamp)
+    report_gen.build(
+        _write_log(tmp_path / "run.jsonl"), out=out, stamp=stamp, html_too=True
+    )
+    html = out.with_suffix(".html").read_text(encoding="utf-8")
+    assert f"{stamp.generated_at:%Y-%m-%d %H:%M}" in html
+    assert stamp.generated_at.strftime("%Y%m%dT%H%M%SZ") in out.name
