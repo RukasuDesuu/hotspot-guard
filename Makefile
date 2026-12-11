@@ -31,7 +31,7 @@ help: ## Listar os alvos
 	@grep -E '^[a-z-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[1m%-12s\033[0m %s\n", $$1, $$2}'
 	@echo
-	@echo "Comece por: make demo   (clone -> suíte -> relatório, ~12 min)"
+	@echo "Comece por: make demo   (clone -> suíte -> relatório, 10 min 22 s medidos)"
 
 tools: ## Conferir se o uv e um compilador C++ estão presentes
 	@command -v $(UV) >/dev/null || { \
@@ -46,7 +46,7 @@ tools: ## Conferir se o uv e um compilador C++ estão presentes
 setup: tools ## Instalar as dependências do backend (uv sync)
 	$(UV) sync --project backend --all-groups
 
-demo: setup ## Clone -> suíte completa -> métricas -> relatório PDF (~12 min)
+demo: setup ## Clone -> suíte completa -> métricas -> relatório PDF (~10 min)
 	@mkdir -p $(DEMO_DIR) $(REPORT_DIR)
 	@echo
 	@echo "==> Suíte de sistema (6 cenários da spec §9, ~11 min nesta máquina)."
@@ -82,7 +82,7 @@ demo-quick: setup ## O mesmo caminho em ~1 min, com 2 cenários e 2 sementes (n�
 suite: setup ## A suíte sem o baseline: sai 0 só se tudo passar (hoje, não passa)
 	$(PY) python suite/run_suite.py --log $(DEMO_DIR)/run.jsonl
 
-report: ## Regerar o PDF a partir da última run do `make demo`
+report: setup ## Regerar o PDF a partir da última run do `make demo`
 	$(PY) python suite/report_gen.py $(DEMO_DIR)/run.jsonl \
 		--metrics-dir $(DEMO_DIR)/metrics --out $(REPORT_DIR)
 
