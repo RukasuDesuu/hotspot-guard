@@ -94,9 +94,14 @@ versão usava uma mantissa de 9 dígitos e chamava 494 B de pior caso — achado
 do PR #100.)
 
 Na outra ponta, a resposta de `/twin/step` que o firmware decodifica tem pior caso de **447 B**
-(medida com o próprio `StepResponse` do backend), dentro dos 511 B utilizáveis de `kReplyMaxLen`
-e do pool do documento ArduinoJson, que não precisou crescer: os doze membros do contrato já
-estavam declarados. O teste `test_decode_worst_case_response_fits_the_document_pool` fixa isso.
+(medida com o próprio `StepResponse` do backend). Na 4.6 isso cabia nos 511 B utilizáveis de
+`kReplyMaxLen` e no pool do documento ArduinoJson, que não precisou crescer: os doze membros do
+contrato já estavam declarados. O teste `test_decode_worst_case_response_fits_the_document_pool`
+fixa isso. **Os dois números mudaram depois**, ao fechar a #105: `kReplyMaxLen` subiu para 768 B
+(767 úteis), porque com 511 sobravam 64 B e um campo novo da resposta truncaria o corpo inteiro, e
+o pool ganhou um orçamento explícito de 128 B para a chave de um campo desconhecido — o filtro de
+desserialização descarta o *valor* sem custo, mas a chave passa pelo pool antes de o filtro
+decidir. Ver o PR de integração dos #106–#110.
 
 ## Carga no ESP32: não medida aqui
 

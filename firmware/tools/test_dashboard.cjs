@@ -16,7 +16,7 @@ const response = (t = 60, age = 0, over = {}) => ({ twin: sample(t, over), reply
 async function page(data = response()) {
   const charts = [], elements = {};
   let themeChanged;
-  const state = { data, requests: 0, colors: { '--muted': '#666', '--line': '#ddd' } };
+  const state = { data, requests: 0, timers: [], colors: { '--muted': '#666', '--line': '#ddd' } };
   const context = {
     document: { documentElement: {}, getElementById(id) { return elements[id] ??= {}; } },
     getComputedStyle: () => ({ getPropertyValue: key => state.colors[key] }),
@@ -45,7 +45,7 @@ async function page(data = response()) {
     // A página reagenda cada busca ao fim da anterior (setTimeout em cadeia),
     // e não com setInterval: o stub registra o período e não roda o callback,
     // então o laço fica suspenso e cada teste chama poll() quando quer.
-    setTimeout(fn, ms) { assert.equal(ms, 750); },
+    setTimeout(fn, ms) { assert.equal(ms, 750); state.timers.push(fn); },
   };
   vm.createContext(context);
   vm.runInContext(script, context);
@@ -287,11 +287,23 @@ test('dreno do backlog não mostra o estado da amostra atrasada como atual', asy
   assert.equal(p.elements.alarm.className, 'card');
   assert.match(p.elements.state.textContent, /Último estado/);
   assert.match(p.elements.why.textContent, /7 amostras atrás/);
-  // Uma amostra de atraso é a cadência normal do envio, e não tira a cor.
-  p.state.data = response(120, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
-  p.state.data.link.backlog = 1;
-  await p.poll();
-  assert.equal(p.elements.alarm.className, 'card a-crit');
+  // Até duas amostras de atraso (a em voo mais um retry) não tiram a cor;
+  // a terceira já passa de duas cadências.
+  for (const [backlog, cls] of [[1, 'card a-crit'], [2, 'card a-crit'], [3, 'card']]) {
+    p.state.data = response(120 + backlog, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
+    p.state.data.link.backlog = backlog;
+    await p.poll();
+    assert.equal(p.elements.alarm.className, cls, `backlog ${backlog}`);
+  }
+});
+
+test('backend fora com backlog crescendo é resposta velha, não dreno', async () => {
+  const data = response(60, 60000, { alarm: 'critical', hypothesis: 'cooling_loss' });
+  data.link.backlog = 60;
+  const p = await page(data);
+  assert.equal(p.elements.alarm.className, 'card');
+  assert.match(p.elements.why.textContent, /Sem resposta recente do twin \(há 60 s\)/);
+  assert.doesNotMatch(p.elements.why.textContent, /amostras atrás/);
 });
 
 test('o card distingue ESP32 inacessível de resposta inutilizável do twin', async () => {
@@ -307,6 +319,100 @@ test('o card distingue ESP32 inacessível de resposta inutilizável do twin', as
   await p.poll();
   assert.match(p.elements.why.textContent, /sem resposta utilizável do twin/);
   assert.doesNotMatch(p.elements.why.textContent, /Sem conexão/);
+});
+
+test('erro HTTP ou corpo inválido do ESP32 não é rotulado como falta de conexão', async () => {
+  const p = await page(response(60, 0, { alarm: 'critical', hypothesis: 'cooling_loss' }));
+  p.context.fetch = async () => ({ ok: false, status: 500 });
+  await p.poll();
+  assert.equal(p.elements.alarm.className, 'card');
+  assert.match(p.elements.why.textContent, /ESP32 respondeu com erro/);
+  assert.doesNotMatch(p.elements.why.textContent + p.elements.status.textContent, /Sem conexão/);
+  p.context.fetch = async () => ({ ok: true, json: async () => ({ twin: null }) });
+  await p.poll();
+  assert.match(p.elements.why.textContent, /ESP32 respondeu com erro/);
+});
+
+test('o card perde a cor e o rótulo quando o painel para de renderizar', async () => {
+  const p = await page(response(60, 0, { alarm: 'critical', hypothesis: 'cooling_loss' }));
+  assert.equal(p.elements.alarm.className, 'card a-crit');
+  // Falha no desenho, não no link: o Chart.js morre depois de a resposta chegar.
+  p.charts[0].update = () => { throw new Error('chart.js morreu'); };
+  p.state.data = response(180, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
+  p.state.timers[0]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.elements.alarm.className, 'card', 'a tarja não pode sobreviver ao painel');
+  // A cor é um dos dois sinais; quem não distingue cor lê o rótulo, e ele
+  // também não pode afirmar que o crítico é de agora.
+  assert.match(p.elements.state.textContent, /Último estado: Crítico/);
+  assert.match(p.elements.why.textContent, /painel falhou ao desenhar \(chart\.js morreu\)/);
+  assert.match(p.elements.status.textContent, /Erro no painel \(chart\.js morreu\)/);
+  // E o ESP32 não leva a culpa de uma falha do navegador.
+  assert.doesNotMatch(p.elements.status.textContent + p.elements.why.textContent,
+    /ESP32/);
+  assert.equal(p.state.timers.length, 2, 'o laço reagendou a próxima busca');
+
+  // O poll seguinte repete `t` (a página pergunta a 750 ms, a planta posta a
+  // 1 s): ele chama renderAlarm e volta antes do render, e não pode devolver a
+  // cor de um painel que continua quebrado.
+  p.state.timers[p.state.timers.length - 1]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.elements.alarm.className, 'card', 'a cor não volta sem render');
+  assert.match(p.elements.state.textContent, /Último estado/);
+
+  // E volta quando o render volta a funcionar.
+  p.charts[0].update = () => {};
+  p.state.data = response(240, 0, { alarm: 'critical', hypothesis: 'cooling_loss' });
+  p.state.timers[p.state.timers.length - 1]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.elements.alarm.className, 'card a-crit');
+  assert.equal(p.elements.why.textContent, '');
+});
+
+test('falha do painel com resposta boa não é rotulada como erro do ESP32', async () => {
+  const p = await page(response(60, 0, { alarm: 'warning', hypothesis: 'cooling_loss' }));
+  // Resposta válida; o que quebra é o render do card, antes de qualquer gráfico.
+  // Só a primeira chamada lança, para que o rótulo que o tratamento de erro
+  // escolher apareça de verdade no card.
+  vm.runInContext(
+    'const _ra=renderAlarm;let n=0;'
+      + 'renderAlarm=(...a)=>{if(n++===0)throw new Error("boom");return _ra(...a)}',
+    p.context);
+  p.state.data = response(180, 0, { alarm: 'warning', hypothesis: 'cooling_loss' });
+  p.state.timers[0]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.match(p.elements.status.textContent, /Erro no painel \(boom\)/);
+  assert.doesNotMatch(p.elements.status.textContent, /Resposta inválida do ESP32/);
+  assert.match(p.elements.why.textContent, /painel falhou ao desenhar/);
+  assert.doesNotMatch(p.elements.why.textContent, /ESP32 respondeu com erro/);
+});
+
+test('o erro do painel não apaga a causa primária na linha de status', async () => {
+  const p = await page();
+  p.context.fetch = async () => { throw new Error('offline'); };
+  vm.runInContext('renderAlarm=()=>{throw new Error("boom")}', p.context);
+  p.state.timers[0]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  // O poll já havia diagnosticado a falha de rede; o erro do painel é sintoma.
+  assert.match(p.elements.status.textContent, /Sem conexão com o ESP32 \(offline\)/);
+  assert.match(p.elements.status.textContent, /Erro no painel \(boom\)/);
+  // E não acumula a cada ciclo.
+  p.state.timers[p.state.timers.length - 1]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.elements.status.textContent.match(/Erro no painel/g).length, 1);
+});
+
+test('uma exceção no tratamento de erro do poll não encerra o laço', async () => {
+  const p = await page();
+  assert.equal(p.state.timers.length, 1);
+  p.context.fetch = async () => { throw new Error('offline'); };
+  vm.runInContext('renderAlarm=()=>{throw new Error("boom")}', p.context);
+  p.state.timers[0]();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.state.timers.length, 2, 'o laço reagendou a próxima busca');
+  assert.match(p.elements.status.textContent, /boom/);
+  assert.equal(p.elements.alarm.className, 'card', 'sem render não há cor que valha');
+  assert.match(p.elements.state.textContent, /Último estado/, 'nem rótulo de agora');
 });
 
 test('a legenda esconde o limite de baixo da banda, que repetiria o rótulo', async () => {
