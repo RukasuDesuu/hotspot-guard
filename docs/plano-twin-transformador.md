@@ -346,12 +346,31 @@ Medições e protocolo em [`docs/validation/panel-4-6.md`](validation/panel-4-6.
   desvio onde não houve medida. O card, pelo mesmo motivo, mostra "detecção indisponível" em vez
   da cor do último alarme — e quando a resposta passa de `STALE` ele perde a cor e passa a dizer
   "último estado", porque um card congelado no crítico é indistinguível de um crítico vivo.
-- **Quatro razões para o estado não ser o de agora, e um texto para cada** (revisão do #100). O
-  navegador sem o ESP32, o ESP32 respondendo sem resposta utilizável do twin, a resposta que
-  envelheceu e o dreno do backlog mandam o operador para componentes diferentes; um texto só para
-  os quatro mandava para o errado. O dreno é o caso que `reply_age_ms` não pega: a resposta chega
-  nova e pontua uma amostra de minutos atrás. O limite é **duas cadências de atraso no envio**,
-  o mesmo que a spec §8 usa para uma lacuna — abaixo disso a amostra respondida é a de agora.
+- **Seis razões para o estado não ser o de agora, e um texto para cada** (revisão do #100, mais a
+  #102 e a #104). O navegador sem o ESP32 (`link`), o ESP32 respondendo com erro HTTP ou corpo
+  inválido (`esp`, acrescentado pelo #107), esta página falhando ao desenhar (`panel`), o ESP32
+  respondendo sem resposta utilizável do twin (`reply`), a resposta que envelheceu (`stale`) e o
+  dreno do backlog (`backlog`) mandam o operador para componentes diferentes; um texto só para
+  todos mandava para o errado. O dreno é o caso que
+  `reply_age_ms` não pega: a resposta chega nova e pontua uma amostra de minutos atrás. O limite é
+  **atraso acima de duas cadências no envio**, o mesmo que a spec §8 usa para uma lacuna e a mesma
+  desigualdade estrita que o detector aplica (`gap_s <= CUSUM_RESET_GAP_S` preserva a evidência):
+  até duas cadências, inclusive, a amostra respondida é a de agora (#103). Quando dois motivos
+  valem ao mesmo tempo, **`stale` vence `backlog`**: numa queda do backend os dois crescem juntos, e
+  culpar o dreno mandaria o operador drenar um buffer que está cheio porque o destino caiu (#101).
+  O `backlog` publicado em `/data` é o atraso em cadências porque o ring guarda a amostra em voo até
+  a resposta chegar — igualdade que vale até o estouro do ring, quando o descarte do mais antigo
+  satura a contagem em 300.
+- **O painel sobrevive a si mesmo, e sem cor** (#104, revisão do #109). O laço de polling trata a
+  própria exceção e segue reagendando, e o que falha depois de o corpo ter sido lido e validado —
+  render do card, Chart.js morto — é erro do painel, não do ESP32: sobe para o laço, que diz "Erro
+  no painel" **sem apagar a causa primária** que o `poll` já tinha escrito, e passa pelo
+  `renderAlarm` com o motivo `panel`, de modo que caem juntos a cor **e** o rótulo ("Último
+  estado: …"). Um painel que não consegue desenhar não pode afirmar que a tarja vermelha é de
+  agora, pelo mesmo motivo que `STALE` tira a cor — e quem não distingue cores lê o rótulo. O
+  estado "painel quebrado" é **pegajoso** até um render completo: a página pergunta a cada 750 ms e
+  a planta posta a cada segundo, então um poll em cada quatro repete `t` e volta antes de desenhar,
+  e sem isso a cor voltaria por 750 ms a cada ciclo com o gráfico quebrado.
 - **O par de uma banda liga e desliga junto** (revisão do #100). Cada banda são dois datasets, e o
   limite de baixo entra sem rótulo, fora da legenda e do tooltip. Sem um `onClick` que alterne o
   par, um clique em "±1,96 σ óleo" escondia metade da banda e deixava a linha de baixo no gráfico
@@ -365,8 +384,18 @@ Medições e protocolo em [`docs/validation/panel-4-6.md`](validation/panel-4-6.
   largura máxima que o ArduinoJson escreve (mantissa de um dígito com nove decimais e expoente de
   três casas), os contadores e a idade saturados e os nomes mais longos do enum (`critical`,
   `cooling_loss`), o pior caso é **505 B** — os sete campos novos do overlay estouram o teto da
-  2.7. Na outra ponta o pior caso de `/twin/step` é 447 B, dentro dos 511 B utilizáveis de
-  `kReplyMaxLen` e do pool do documento, que não precisou crescer.
+  2.7. Na outra ponta o pior caso de `/twin/step` é 447 B, e a #105 mexeu nos dois tetos que ele
+  enfrenta. O decode usa `DeserializationOption::Filter` com as 12 chaves que o firmware lê, então o
+  **valor** de um campo desconhecido é percorrido por `skipVariant`, sem custo de pool — mas a
+  **chave** não: `parseObject` chama `parseKey`, que copia a chave na zona livre do pool, antes de
+  consultar o filtro (ArduinoJson 6.21.5). Com 256 B de string sobravam ~61 B depois dos campos
+  conhecidos, e uma chave nova maior que isso, emitida depois deles, dava `NoMemory` e devolvia a
+  #105 pela outra porta; por isso o pool ganhou `kUnknownKeyBudget = 128 B`, medido em
+  `test_twin_wire` nas duas posições possíveis da chave (achado do Polol8 na revisão da
+  integração dos #106–#110). O outro teto é o buffer de leitura: `kReplyMaxLen` **subiu de 512 B
+  para 768 B**, porque com 512 sobravam 64 B sobre o pior caso e um campo novo mais verboso que
+  isso truncaria o corpo e custaria a resposta inteira. O teste assere ≥ 256 B de folga sobre um
+  pior caso que **já carrega** um 13º campo, e não a folga nominal.
 - **A carga do polling no ESP32 não foi medida** (revisão do #100). A taxa de `GET /data` por aba
   aberta sobe ~2,7×, numa task que divide o core 0 com o WiFi e com o envio de `/twin/step`, e não
   há medição no dispositivo do efeito no round-trip do Gate 1 → 2; o harness do painel substitui o

@@ -99,18 +99,22 @@ matchMedia('(prefers-color-scheme:dark)').addEventListener('change',()=>{
 // Último estado de detecção recebido, para o card poder dizer "último" quando a
 // resposta envelhece em vez de seguir mostrando a cor de um alarme que não é de
 // agora — um card congelado no crítico é indistinguível de um crítico vivo.
-let lastT=null,busy=false,seen=null;
+let lastT=null,busy=false,seen=null,broken=null;
 function show(cls,label,hypothesis,note){
  card.className=cls?'card '+cls:'card';state.textContent=label;
  hyp.textContent=hypothesis?'Hipótese: '+hypothesis:'';why.textContent=note||'';
 }
-// Por que o estado mostrado pode não ser o de agora. Os três casos mandam o
-// operador para componentes diferentes, e um texto só para os três mandava
-// para o errado (achado do Polol8): `link` é o navegador sem o ESP32, `reply`
-// é o ESP32 respondendo sem resposta utilizável do twin, `stale` é a resposta
-// que envelheceu, e `backlog` é o dreno — a resposta chega nova, mas pontua
-// uma amostra de BACKLOG_STALE minutos simulados atrás.
+// Por que o estado mostrado pode não ser o de agora. Os casos mandam o
+// operador para componentes diferentes, e um texto só para todos mandava
+// para o errado (achado do Polol8): `link` é o navegador sem o ESP32, `esp` é
+// o ESP32 respondendo com erro HTTP ou corpo inválido, `panel` é esta página
+// falhando ao desenhar, `reply` é o ESP32 respondendo sem resposta utilizável
+// do twin, `stale` é a resposta que envelheceu, e `backlog` é o dreno — a
+// resposta chega nova, mas pontua uma amostra de mais de BACKLOG_STALE
+// cadências atrás (uma cadência = 1 s de relógio = 60 s simulados).
 function reasonText(why,age,backlog){
+ if(why==='panel')return 'O painel falhou ao desenhar ('+broken+'); o estado abaixo é o último que chegou, e a cor não vale para agora.';
+ if(why==='esp')return 'O ESP32 respondeu com erro ou corpo inválido; a cor do alarme não vale para agora.';
  if(why==='link')return 'Sem conexão com o ESP32; a cor do alarme não vale para agora.';
  if(why==='reply')return 'O ESP32 respondeu, mas sem resposta utilizável do twin; o estado abaixo é o último que chegou.';
  if(why==='backlog')return `O envio está ${backlog} amostras atrás: o estado é dessa amostra, não do instante atual.`;
@@ -118,16 +122,23 @@ function reasonText(why,age,backlog){
 }
 function renderAlarm(w,age,backlog,why){
  if(w)seen={alarm:w.alarm,hypothesis:w.hypothesis,eligible:w.eligible};
- // Duas cadências de atraso no envio é o mesmo critério que o detector usa
- // para uma lacuna (spec §8): abaixo disso a amostra respondida é a de agora.
- const draining=backlog>=BACKLOG_STALE;
- const fresh=w&&age!=null&&age<STALE&&!draining;
+ // O ring guarda a amostra em voo até a resposta chegar, então `backlog` é
+ // quantas amostras são mais novas que a respondida. Atraso *acima* de duas
+ // cadências é o critério da spec §8; com `>=` um único retry (> 1 s) já
+ // dava backlog 2 e o card piscava sem cor (#103).
+ const draining=backlog>BACKLOG_STALE;
+ // `broken` é pegajoso: enquanto o painel não conseguir desenhar, nenhuma
+ // resposta nova devolve a cor, nem a que chega no poll em que `t` repete
+ // e o render nem é tentado (achado do Polol8).
+ const fresh=!broken&&w&&age!=null&&age<STALE&&!draining;
  if(!seen){show('','Aguardando a primeira resposta do twin','','');return}
  const name=HYP[seen.hypothesis]||seen.hypothesis||'';
  if(!fresh){
   const label=seen.eligible&&ALARM[seen.alarm]?ALARM[seen.alarm][0]:'detecção indisponível';
   show('','Último estado: '+label,'',
-   reasonText(why||(draining?'backlog':'stale'),age,backlog));
+   // Resposta velha vence o dreno: com o backend fora o backlog também cresce,
+   // e culpar o dreno mandaria o operador para o lugar errado (#101).
+   reasonText(broken?'panel':(why||(age==null||age>=STALE||!draining?'stale':'backlog')),age,backlog));
   return;
  }
  if(!seen.eligible){
@@ -141,15 +152,23 @@ function renderAlarm(w,age,backlog,why){
 }
 function push(c,ys,x){c.data.datasets.forEach((d,i)=>{d.data.push({x,y:ys[i]});if(d.data.length>MAX)d.data.shift()});c.update()}
 async function poll(){
+ let answered=false,rendering=false;
  // Um fetch por vez: com o ESP32 lento, requisições empilhadas só atrasariam todas.
  if(busy)return;busy=true;
  try{
   const r=await fetch('/data',{cache:'no-store'});
+  // Daqui em diante o ESP32 respondeu: um erro é dele ou do gateway, não do
+  // link, e o card precisa dizer isso para não mandar checar a rede (#102).
+  answered=true;
   if(!r.ok)throw new Error('HTTP '+r.status);
   const d=await r.json(),w=d.twin,l=d.link;
   const rtt=l.rtt_count?`${l.rtt_p50_ms} ms`:'—';
   const link=`enviadas ${l.sent_ok} · backlog ${l.backlog} · RTT p50 ${rtt}`;
   const age=d.reply_age_ms;
+  // Corpo lido e com os campos do contrato à mão: daqui para baixo o que
+  // falhar é desta página, não do ESP32 — inclusive o render do card e a
+  // montagem do status (achado do Polol8).
+  rendering=true;
   // O card vem antes de qualquer saída: ele é o que o DoD cronometra, e uma
   // amostra repetida (mesmo `t`) ainda confirma que o estado é de agora.
   renderAlarm(w,age,l.backlog,w?null:'reply');
@@ -169,14 +188,41 @@ async function poll(){
   const bo=w.sigma_oil==null?null:Z*w.sigma_oil,bh=w.sigma_hs==null?null:Z*w.sigma_hs;
   push(res,[w.res_oil,w.res_hs,bo,bo==null?null:-bo,bh,bh==null?null:-bh,
    w.cusum_pos,w.cusum_neg],x);
- }catch(e){status.textContent='Sem conexão com o ESP32 ('+e.message+')';renderAlarm(null,null,0,'link')}
+  // Desenhou até o fim: o painel voltou, e a cor pode voltar com ele.
+  if(broken){broken=null;renderAlarm(w,age,l.backlog,null)}
+ }catch(e){
+  if(rendering)throw e;  // o finally abaixo ainda solta o guarda `busy`
+  status.textContent=(answered?'Resposta inválida do ESP32 (':'Sem conexão com o ESP32 (')+e.message+')';
+  renderAlarm(null,null,0,answered?'esp':'link');
+ }
  finally{busy=false}
 }
 // setTimeout depois de cada resposta, e não setInterval: com intervalo fixo um
 // fetch mais longo que o resto do período cai no guarda `busy` e perde um tick
 // inteiro, e o pior caso do card viraria 2×PERIOD (achado do Polol8). Em
 // cadeia, o pior caso é PERIOD mais um round-trip.
-(async function loop(){for(;;){await poll();await new Promise(r=>setTimeout(r,PERIOD))}})();
+// O try fica no laço e não só no poll(): uma exceção no próprio tratamento de
+// erro rejeitaria o poll e encerraria a cadeia, congelando o card no último
+// estado sem nenhum aviso de que envelheceu (#104).
+// A cor cai junto com o aviso, e o rótulo também: um painel que não consegue
+// renderizar não pode afirmar que a tarja vermelha é de agora — um card
+// congelado no crítico é indistinguível de um crítico vivo (revisão do #109).
+(async function loop(){for(;;){
+ try{await poll()}catch(e){
+  broken=e.message;console.error(e);
+  // Preserva a causa primária que o poll já escreveu (uma falha de rede, por
+  // exemplo): o erro do painel é sintoma, e trocar um pelo outro escondia a
+  // causa (achado do Polol8).
+  const prev=status.textContent.replace(/ · Erro no painel \(.*\)$/,'');
+  status.textContent=(prev?prev+' · ':'')+'Erro no painel ('+e.message+')';
+  // renderAlarm pode ser justamente o que quebrou; se ele também falhar, o
+  // card é escrito na mão, porque a cor sozinha não basta: quem não distingue
+  // cores lê o rótulo (achado do Polol8).
+  try{renderAlarm(null,null,0,'panel')}
+  catch(e2){card.className='card';state.textContent='Último estado (painel com erro)';
+   hyp.textContent='';why.textContent='O painel falhou ao desenhar ('+e.message+'); a cor e o rótulo não valem para agora.'}
+ }
+ await new Promise(r=>setTimeout(r,PERIOD))}})();
 </script>
 </body>
 </html>

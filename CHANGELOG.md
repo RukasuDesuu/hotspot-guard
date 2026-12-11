@@ -540,6 +540,26 @@ de versão.
   `BrokenProcessPool`, para um worker morto), e a escrita das métricas da 5.3 passou para dentro
   dela: um `--metrics-dir` sem matplotlib é uma execução que não entregou o que foi pedido, e vira
   erro de execução onde acontece, para que um import quebrado dentro do twin continue estourando.
+- **Painel e decoder: os cinco achados da revisão da 4.6 (#101–#105).** Nenhum muda o contrato
+  `/twin/*`, logo não há bump de versão da API.
+  - `renderAlarm` testa **`stale` antes de `backlog`** (#101): com o backend fora, o ring cresce e a
+    resposta envelhece ao mesmo tempo, e o card dizia "o envio está 60 amostras atrás", mandando o
+    operador drenar um buffer que está cheio porque o destino caiu.
+  - Motivo novo **`esp`** para resposta não-2xx ou corpo inválido do ESP32 (#102), separado de
+    `link` (navegador sem o ESP32). Falha de render **depois** da resposta sobe para o laço e é
+    rotulada como erro do painel, não do ESP32.
+  - **`draining = backlog > BACKLOG_STALE`** (#103), não `>=`: o ring guarda a amostra em voo até a
+    resposta chegar, então um único timeout + retry já dava backlog 2 e um `critical` vivo piscava
+    sem cor. O `>` é a desigualdade estrita da spec §8 e a mesma que o detector aplica.
+  - O laço de polling **trata a própria exceção** (#104) e segue reagendando; antes uma rejeição
+    encerrava a cadeia e o card congelava, possivelmente no crítico. Junto, o card **perde a cor**
+    quando o painel não consegue renderizar.
+  - O decode da resposta usa **`DeserializationOption::Filter`** com as 12 chaves que o firmware lê
+    (#105): o valor de um campo desconhecido não ocupa mais o pool. A **chave** ocupa, porque
+    `parseKey` copia antes de o filtro decidir, e por isso o pool ganhou `kUnknownKeyBudget = 128 B`
+    — sem ele sobravam ~61 B e uma chave nova maior que isso, emitida depois dos campos conhecidos,
+    devolvia `NoMemory` e a #105 inteira. Como o outro teto passou a ser o buffer de leitura,
+    `kReplyMaxLen` subiu de 512 B para 768 B. Os dois orçamentos são medidos em `test_twin_wire`.
 
 ### Alterado
 - `firmware/tools/plant_trajectory.cpp --fault` passa a usar a degradação de
