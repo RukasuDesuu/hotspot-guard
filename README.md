@@ -376,8 +376,8 @@ workflow `suite-nightly.yml`, que dispara por `schedule` (03:17 BRT) e por `work
 é assim que um PR que mexa na identificação ou no detector roda a bateria longa num branch, pela
 aba Actions. O job de push (`ci.yml`) roda `-m "not slow"`.
 
-A execução noturna publica como artefatos o log JSONL da run e os CSV/PNG de 300 dpi das métricas
-da 5.3, inclusive quando falha. O veredito é comparado com
+A execução noturna publica como artefatos o log JSONL da run, os CSV/PNG de 300 dpi das métricas
+da 5.3 e o **relatório PDF da run** (tarefa 6.1), inclusive quando falha. O veredito é comparado com
 [`suite/known-failures.yaml`](suite/known-failures.yaml): a F-001 (54 min de mediana contra os 45
 da spec) e a F-005 (sobrecarga invisível ao resíduo) são toleradas **nominalmente, uma a uma, com
 a issue que as rastreia**; qualquer outra falha reprova, e uma tolerada que volte a passar também
@@ -391,3 +391,19 @@ Sem `--known-failures` o código de saída é o da 5.2 (0 tudo verde, 1 reprovou
 nenhuma falha é escondida em caso nenhum: o relatório e o log imprimem todas, toleradas
 inclusive. **O Gate 5 → 6 não passa hoje** — a AUC da F-001 é 0,895 contra a barra de 0,95, e
 1,000 com o prazo levantado — o que é a mesma medição da F-001 acima, em outra unidade.
+
+## Relatório por run (tarefa 6.1)
+
+Cada run da suíte vira um PDF autocontido — parâmetros ativos com IC, veredito de cada critério
+da spec §9, métricas do detector, vida consumida e o hash do commit, com as figuras de 300 dpi
+embutidas:
+
+```bash
+uv run --project backend python suite/run_suite.py --log run.jsonl --metrics-dir metrics/
+uv run --project backend python suite/report_gen.py run.jsonl --out suite/reports/
+```
+
+Com `TWIN_REPORT_DIR=suite/reports/`, `GET /report/latest` serve o mais recente deles. O relatório lê o
+que a run produziu e não recalcula veredito nenhum; o que ele deliberadamente não afirma está em
+[`docs/validation/report-6-1.md`](docs/validation/report-6-1.md).
+

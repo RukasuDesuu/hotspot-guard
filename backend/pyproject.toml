@@ -24,6 +24,9 @@ suite = [
     # `uv sync --all-groups`, which does not install extras.
     "matplotlib>=3.9",
     "pyyaml>=6",
+    # The PDF of 6.1. Needs pango/harfbuzz/fontconfig from the system; both
+    # the GitHub runner image and this project's container already carry them.
+    "weasyprint>=66",
 ]
 
 [build-system]
@@ -41,6 +44,7 @@ dev = [
     "ruff>=0.16.5",
     "scipy-stubs>=1.13",
     "types-pyyaml>=6.0.12.20261206",
+    "weasyprint>=66",
 ]
 
 [tool.pytest.ini_options]

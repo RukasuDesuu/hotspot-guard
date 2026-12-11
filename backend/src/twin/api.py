@@ -1,15 +1,17 @@
 import json
 import logging
 import math
+import os
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from twin import diagnose, identification_trial, identify, life, model, uncertainty
@@ -47,6 +49,16 @@ plant_link: identification_trial.PlantLink | None = identification_trial.plant_l
 identify_settings = identification_trial.settings_from_env()
 fit_runner: identification_trial.FitRunner = identification_trial.fit_in_process
 observation_sigmas = uncertainty.observation_sigmas_from_env()
+
+
+def report_dir_from_env() -> Path | None:
+    """Where GET /report/latest looks, from ``TWIN_REPORT_DIR``; None if unset."""
+    value = os.environ.get("TWIN_REPORT_DIR")
+    return Path(value) if value else None
+
+
+# Module-level like the store and the sample log, so a test can swap it.
+report_dir: Path | None = report_dir_from_env()
 cusum_config = cusum_config_from_env()
 alarm_config = alarm_config_from_env(cusum_config.h, cusum_config.k)
 
@@ -85,7 +97,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # 0.12.0 reports persisted CUSUM scores and gates detection on readiness.
 # 0.13.0 populates `alarm` from the CUSUM and raises the calibrated h to 12.
 # 0.14.0 populates `fault_hypothesis` from the residual pattern and the load.
-app = FastAPI(title="Twin Trafo Backend", version="0.14.0", lifespan=_lifespan)
+# 0.15.0 adds GET /report/latest.
+app = FastAPI(title="Twin Trafo Backend", version="0.15.0", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -911,4 +924,65 @@ async def twin_identify(request: IdentifyRequest) -> IdentifyResponse:
             rejected_parameters=decision.rejected_parameters,
         ),
         activated=outcome.model_revision is not None and decision.status == "qualified",
+    )
+
+
+class ReportNotFound(BaseModel):
+    detail: str
+
+
+_REPORT_MEDIA_TYPES: dict[str, str] = {".pdf": "application/pdf", ".html": "text/html"}
+
+
+def latest_report(directory: Path | None) -> Path | None:
+    """The newest report in `directory`, or None if there is none.
+
+    Newest by modification time and not by name: `twin.report_gen` names a
+    report after the commit and the run's end, but a report copied out of a CI
+    artifact keeps the name it had and loses nothing by arriving later.
+    """
+    if directory is None or not directory.is_dir():
+        return None
+    reports = [
+        path
+        for path in directory.iterdir()
+        if path.is_file() and path.suffix.lower() in _REPORT_MEDIA_TYPES
+    ]
+    if not reports:
+        return None
+    return max(reports, key=lambda path: path.stat().st_mtime)
+
+
+@app.get(
+    "/report/latest",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "content": {"application/pdf": {}, "text/html": {}},
+            "description": "The newest report of TWIN_REPORT_DIR",
+        },
+        404: {"model": ReportNotFound, "description": "No report has been generated yet"},
+    },
+)
+def report_latest() -> FileResponse:
+    """Serve the newest report of `TWIN_REPORT_DIR` (spec §6, WBS 6.1).
+
+    The backend does not generate it: `suite/report_gen.py` reads a run's log
+    and writes the file, because a report is of a *suite run* and the backend
+    does not run the suite. This route is the delivery half of the DoD — it
+    serves what is in the directory and 404s when nothing is.
+    """
+    report = latest_report(report_dir)
+    if report is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=(
+                "no report yet: generate one with suite/report_gen.py and set "
+                "TWIN_REPORT_DIR to its directory"
+            ),
+        )
+    return FileResponse(
+        report,
+        media_type=_REPORT_MEDIA_TYPES[report.suffix.lower()],
+        filename=report.name,
     )
