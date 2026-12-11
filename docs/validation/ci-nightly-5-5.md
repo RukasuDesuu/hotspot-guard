@@ -18,7 +18,12 @@ do merge**.
 | backend 3.12 | 12 min 27 (mesma run) | idem |
 
 Nesta máquina, no head da 5.5: `pytest -q` completo são ~20 min; `pytest -q -m "not slow"` são
-**6 min 22** (729 passed, 12 skipped, **23 deselected**). O número do CI sai na run do próprio PR.
+**6 min 22** (729 passed, 12 skipped, **23 deselected**).
+
+E medido no próprio GitHub, na run 48700218821 do PR da 5.5 (head `e1c70a5`): **backend 3.11 em
+4 min 29 e backend 3.12 em 5 min 50**, contra os 16 min 03 e 12 min 27 da #89 — de volta aos ~6 min
+que o job custava antes de a bateria do gate entrar, e com ~18 min de runner por push devolvidos.
+O job de firmware, que a 5.5 não toca, levou 1 min 12.
 
 Os números "antes" são os da própria [#89](https://github.com/RukasuDesuu/hotspot-guard/issues/89),
 medidos depois que a bateria de 20 ajustes do Gate 3 → 4 entrou com o #84: o job de backend passou
