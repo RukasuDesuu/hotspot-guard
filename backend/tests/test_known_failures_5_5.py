@@ -147,6 +147,22 @@ def test_an_emptied_baseline_loads_as_tolerating_nothing(tmp_path: Path) -> None
     assert load_known_failures(path).failures == ()
 
 
+@pytest.mark.parametrize(
+    "name, body",
+    [("missing.yaml", None), ("broken.yaml", "failures: [{unclosed\n")],
+    ids=["file-not-there", "not-yaml"],
+)
+def test_a_baseline_that_cannot_be_read_is_an_error_not_an_empty_baseline(
+    tmp_path: Path, name: str, body: str | None
+) -> None:
+    """A file the job cannot read must never read as "tolerate nothing"."""
+    path = tmp_path / name
+    if body is not None:
+        path.write_text(body, encoding="utf-8")
+    with pytest.raises(ScenarioError):
+        load_known_failures(path)
+
+
 def test_the_shipped_baseline_names_criteria_the_scenarios_still_have() -> None:
     """Guards the drift the nightly would otherwise discover at 02:00."""
     baseline = load_known_failures(BASELINE)
