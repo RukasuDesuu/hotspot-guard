@@ -296,7 +296,7 @@
               {
                 "id": "color",
                 "value": {
-                  "fixedColor": "#d62728",
+                  "fixedColor": "#f59e0b",
                   "mode": "fixed"
                 }
               },
