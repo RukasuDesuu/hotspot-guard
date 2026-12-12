@@ -129,11 +129,14 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 ### Adicionado
 - **Vídeo demo de ~3 min publicado e linkado no README (#37, tarefa 6.4).**
   [`docs/demo/hotspot-guard-demo.mp4`](docs/demo/hotspot-guard-demo.mp4) (03:12, 1280×720 H.264,
-  4,92 MiB) percorre a arquitetura e a pinagem de `wokwi/diagram.json`, a qualificação do twin
+  5,24 MiB) percorre a arquitetura e a pinagem de `wokwi/diagram.json`, a qualificação do twin
   (`GET /health` e `GET /twin/state`), a operação nominal no painel HTML embarcado real
   (`firmware/src/dashboard_view.cpp`, Chart.js 4.4.1), a injeção e detecção da falha `F-001`
   (`warning` em +25 min, `critical` em +30 min, hipótese `cooling_loss`) e os resultados da suíte
-  (`metrics-5-3`). Roteiro, medições e a limitação de captura em host sem a GUI do Wokwi ficam
+  (`metrics-5-3`). Na revisão do vídeo, o painel embarcado passou a usar cores distintas para
+  medido vs. previsto (azul/turquesa no óleo; vermelho/âmbar no hotspot) e declarou o eixo `y` à
+  esquerda no gráfico de resíduo para evitar que o Chart.js 4 achate os resíduos na escala de
+  `y2` (CUSUM). Roteiro, medições e a limitação de captura em host sem a GUI do Wokwi ficam
   declarados em `docs/validation/demo-6-4.md`, com teste de integridade do link e do arquivo em
   `backend/tests/test_demo_video_6_4.py`. Nada do contrato `/twin/*` muda.
 

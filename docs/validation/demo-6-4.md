@@ -11,8 +11,8 @@ entregável da spec §10): [`docs/demo/hotspot-guard-demo.mp4`](../demo/hotspot-
 | Duração | `03:12` (192 s) |
 | Resolução / FPS | `1280 × 720`, 15 fps |
 | Codec / Pixel format | H.264 (`avc1`, `libopenh264`), `yuv420p`, `moov` no início (`+faststart`) |
-| Tamanho | `4,92 MiB` (5 162 749 bytes) |
-| Commit base da gravação | `21963cf` |
+| Tamanho | `5,24 MiB` (5 491 197 bytes) |
+| Commit base da gravação | `3f5bdd5` |
 
 ## 2. Roteiro e instantes
 
