@@ -174,6 +174,7 @@ def test_sample_that_cannot_be_replayed_or_integrated_conflicts(late: dict[str, 
     _post(_sample(120.0, 0.8, 68.5, 84.4))
     response = client.post("/twin/step", json=late)
     assert response.status_code == 409
+    assert "start a new session_id" in twin.api.StepErrorBody.model_validate(response.json()).detail
     assert "session" in response.json()["detail"]
 
 
@@ -191,6 +192,7 @@ def test_sessions_do_not_share_state() -> None:
 def test_bad_session_id_is_rejected(bad: object) -> None:
     response = client.post("/twin/step", json=_sample(60.0, 0.8, 68.4, 84.2, session_id=bad))
     assert response.status_code == 422
+    twin.api.ValidationErrorBody.model_validate(response.json())
 
 
 def test_restart_resumes_the_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -243,7 +245,20 @@ def test_commit_overtaken_by_another_sample_asks_for_a_retry(
     monkeypatch.setattr(fresh_twin_store, "commit", overtaken)
     response = client.post("/twin/step", json=_sample(120.0, 0.8, 68.5, 84.4))
     assert response.status_code == 503
+    twin.api.StepErrorBody.model_validate(response.json())
     # The firmware's retry integrates from t=90, where the session now is.
     monkeypatch.setattr(fresh_twin_store, "commit", real_commit)
     _post(_sample(120.0, 0.8, 68.5, 84.4))
     assert fresh_twin_store.step_count("default") == 3
+
+
+def test_openapi_declares_every_step_refusal() -> None:
+    # The firmware retries a 5xx and drops a 4xx, so losing 409 or 503 from the
+    # schema in a refactor would hide the one distinction a client must act on.
+    responses = twin.api.app.openapi()["paths"]["/twin/step"]["post"]["responses"]
+    assert {"200", "409", "422", "503"} <= set(responses)
+    for code, model in (("409", "StepErrorBody"), ("503", "StepErrorBody")):
+        schema = responses[code]["content"]["application/json"]["schema"]
+        assert schema == {"$ref": f"#/components/schemas/{model}"}
+    schema_422 = responses["422"]["content"]["application/json"]["schema"]
+    assert schema_422 == {"$ref": "#/components/schemas/ValidationErrorBody"}

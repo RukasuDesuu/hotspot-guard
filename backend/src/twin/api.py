@@ -137,6 +137,12 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     )
 
 
+class ValidationErrorBody(BaseModel):
+    """What validation_error_handler sends: Pydantic's error list, `input` kept when JSON-safe."""
+
+    detail: list[dict[str, Any]]
+
+
 class HealthResponse(BaseModel):
     status: str
 
@@ -474,7 +480,33 @@ def _replayed_alarm(saved: CusumStep | None, scores: CusumState | None) -> Alarm
     return next_alarm(Alarm.none, scores.score, alarm_config)
 
 
-@app.post("/twin/step", response_model=StepResponse)
+class StepErrorBody(BaseModel):
+    """The body of a 409 or 503 from /twin/step: FastAPI's HTTPException shape."""
+
+    detail: str
+
+
+# The 409/503 split is what the firmware acts on (twin_should_retry in
+# twin_wire.cpp drops a 4xx and keeps a 5xx at the head of its ring), so it
+# belongs in the schema a client reads and not only in comments (#76). 422 is
+# declared too because the custom validation_error_handler, not FastAPI's
+# default HTTPValidationError, decides what that body looks like.
+_STEP_ERRORS: dict[int | str, dict[str, Any]] = {
+    409: {
+        "model": StepErrorBody,
+        "description": "t does not advance the session, or a different reading at a t already"
+        " recorded (a plant restarted under the same session_id): start a new session_id;"
+        " retrying the same sample cannot succeed",
+    },
+    422: {"model": ValidationErrorBody, "description": "request validation"},
+    503: {
+        "model": StepErrorBody,
+        "description": "the session moved or was locked while the sample was integrated; retry",
+    },
+}
+
+
+@app.post("/twin/step", response_model=StepResponse, responses=_STEP_ERRORS)
 def twin_step(request: StepRequest) -> StepResponse:
     if sample_log is not None:
         sample_log.append(**request.model_dump(exclude={"session_id"}))
@@ -844,12 +876,6 @@ class IdentifyErrorBody(BaseModel):
 
 def _interval(value: float, half_width: float) -> tuple[float, float]:
     return (value - half_width, value + half_width)
-
-
-class ValidationErrorBody(BaseModel):
-    """What validation_error_handler sends: Pydantic's error list, `input` kept when JSON-safe."""
-
-    detail: list[dict[str, Any]]
 
 
 _IDENTIFY_ERRORS: dict[int | str, dict[str, Any]] = {
