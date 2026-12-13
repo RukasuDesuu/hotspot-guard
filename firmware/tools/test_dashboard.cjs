@@ -424,3 +424,13 @@ test('a legenda esconde o limite de baixo da banda, que repetiria o rótulo', as
   assert.deepEqual(labels.filter(text => filter({ text })),
     ['Resíduo óleo', 'Resíduo hotspot', '±1,96 σ óleo', '±1,96 σ hotspot', 'CUSUM +', 'CUSUM −']);
 });
+
+test('medido e previsto usam cores distintas, e o gráfico de resíduo declara o eixo y próprio', async () => {
+  const p = await page();
+  const tSets = p.charts[0].data.datasets;
+  assert.notEqual(tSets[0].borderColor, tSets[1].borderColor, 'óleo medido vs. previsto');
+  assert.notEqual(tSets[2].borderColor, tSets[3].borderColor, 'hotspot medido vs. previsto');
+  const rScales = p.charts[1].config.options.scales;
+  assert.equal(rScales.y.position, 'left');
+  assert.equal(rScales.y2.position, 'right');
+});

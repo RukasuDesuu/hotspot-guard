@@ -48,7 +48,10 @@ h2{font-size:14px;margin:0 0 8px}
 // espera é um período inteiro, mais o round-trip do /data e um quadro de
 // render. STALE é fixo em 6 s e não 3×PERIOD: o que marca a resposta como
 // velha é a idade do dado do twin, não a cadência com que a página pergunta.
-const MAX=300,PERIOD=750,STALE=6000,BACKLOG_STALE=2,OIL='#1f77b4',HS='#d62728',Z=1.96;
+// Cores distintas para medido vs. previsto (azul/turquesa no óleo; vermelho/âmbar
+// no hotspot): sob desvio incipiente (~1 K) as curvas quase se sobrepõem, e a
+// mesma cor tracejada sumia sobre a sólida.
+const MAX=300,PERIOD=750,STALE=6000,BACKLOG_STALE=2,OIL='#1f77b4',OIL_P='#14b8a6',HS='#d62728',HS_P='#f59e0b',Z=1.96;
 const ALARM={none:['Sem alarme','a-none'],warning:['Atenção: desvio sustentado','a-warn'],
  critical:['Crítico: desvio sustentado','a-crit']};
 const HYP={cooling_loss:'perda parcial de refrigeração',sensor_bias:'deriva de sensor',
@@ -82,14 +85,16 @@ const chart=(id,sets,extra)=>new Chart(document.getElementById(id),{type:'line',
  plugins:{legend:{labels:{filter:i=>!!i.text},onClick:toggleBand},
   tooltip:{filter:i=>!!i.dataset.label}},
  scales:Object.assign({x:{type:'linear',title:{display:true,text:'t simulado (h)'}}},extra)}});
-const temp=chart('temp',[line('Óleo medido',OIL,[]),line('Óleo previsto',OIL,[6,4]),line('Hotspot medido',HS,[]),line('Hotspot previsto',HS,[6,4])]);
+const temp=chart('temp',[line('Óleo medido',OIL,[]),line('Óleo previsto',OIL_P,[6,4]),line('Hotspot medido',HS,[]),line('Hotspot previsto',HS_P,[6,4])]);
 // CUSUM num eixo próprio (adimensional) sobre o mesmo eixo temporal: K e σ
-// acumulados não compartilham escala, e sem o segundo eixo o resíduo some.
+// acumulados não compartilham escala, e sem declarar `y` à esquerda o Chart.js 4
+// associa os resíduos ao primeiro eixo vertical (`y2`) e achata a banda no zero.
 const res=chart('res',[line('Resíduo óleo',OIL,[]),line('Resíduo hotspot',HS,[]),
- band('±1,96 σ óleo',OIL),band('',OIL),band('±1,96 σ hotspot',HS),band('',HS),
- line('CUSUM +','#7f7f7f',[],{yAxisID:'y2',borderWidth:1}),
- line('CUSUM −','#7f7f7f',[2,2],{yAxisID:'y2',borderWidth:1})],
- {y2:{position:'right',beginAtZero:true,title:{display:true,text:'CUSUM (σ)'},grid:{drawOnChartArea:false}}});
+ band('±1,96 σ óleo',OIL_P),band('',OIL_P),band('±1,96 σ hotspot',HS_P),band('',HS_P),
+ line('CUSUM +','#8b5cf6',[],{yAxisID:'y2',borderWidth:1.5}),
+ line('CUSUM −','#94a3b8',[3,3],{yAxisID:'y2',borderWidth:1.5})],
+ {y:{position:'left',title:{display:true,text:'Resíduo (K)'}},
+  y2:{position:'right',beginAtZero:true,title:{display:true,text:'CUSUM (σ)'},grid:{drawOnChartArea:false}}});
 matchMedia('(prefers-color-scheme:dark)').addEventListener('change',()=>{
  theme();
  // Chart.js guarda opções resolvidas: mudar só defaults não recolore os eixos existentes.

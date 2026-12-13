@@ -24,7 +24,7 @@ REPORT_DIR ?= suite/reports
 # the same variable `twin.host_plant` reads.
 CXX ?= c++
 
-.PHONY: help tools setup demo demo-quick suite report serve test lint firmware clean
+.PHONY: help tools setup demo demo-quick demo-video demo-live suite report serve test lint firmware clean
 
 help: ## Listar os alvos
 	@echo "Twin Trafo — alvos disponíveis:"
@@ -85,6 +85,22 @@ suite: setup ## A suíte sem o baseline: sai 0 só se tudo passar (hoje, não pa
 report: setup ## Regerar o PDF a partir da última run do `make demo`
 	$(PY) python suite/report_gen.py $(DEMO_DIR)/run.jsonl \
 		--metrics-dir $(DEMO_DIR)/metrics --out $(REPORT_DIR)
+
+# The 6.4 video is a recording of the real plant and backend, not an edit: this
+# runs the scenario again, captures the firmware's page in headless Chromium and
+# encodes docs/demo/hotspot-guard-demo.mp4. Work files go to $(DEMO_DIR)/video.
+# The narration is the recorded takes in docs/demo/voice, one per line of the
+# script; VOICE_DIR= (empty) falls back to the Piper voice.
+VOICE_DIR ?= docs/demo/voice
+demo-video: setup ## Regerar o vídeo demo da 6.4 (precisa de Chromium e ffmpeg)
+	$(PY) python -m twin.demo_capture all --work-dir $(DEMO_DIR)/video \
+		--out docs/demo/hotspot-guard-demo.mp4 $(if $(VOICE_DIR),--voice-dir $(VOICE_DIR))
+
+# For a screen recording: the same plant, twin and page as demo-video, but live.
+# F injects F-001, Q stops; LIVE_ARGS passes options (--rate 4, --start 16:30,
+# --fault-at 18:00, --no-browser).
+demo-live: setup ## Demonstração ao vivo para gravar a tela (F injeta a F-001)
+	$(PY) python -m twin.demo_live $(LIVE_ARGS)
 
 serve: setup ## Subir o backend em http://localhost:8000 (com /report/latest)
 	TWIN_REPORT_DIR=$(REPORT_DIR) $(PY) uvicorn twin.api:app --reload

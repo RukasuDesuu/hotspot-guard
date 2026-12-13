@@ -1,0 +1,12 @@
+Este é o Hotspot Guard: um gêmeo digital térmico de transformador, que observa a planta e alarma quando o desvio se sustenta.
+O É S P 32 integra a planta térmica e envia cada amostra ao backend, que roda o modelo nominal em paralelo e só observa. O display e os LEDs estão ligados no circuito, mas o firmware ainda não os aciona.
+Estas são respostas reais do backend. A sessão foi ativada como na suíte de sistema, e a detecção está armada desde 12,5 horas de simulação. Foram 2581 amostras, uma por minuto de planta.
+À esquerda, a página real do painel embarcado, sem nenhuma alteração. Óleo e hotspot medidos acompanham a previsão do twin.
+O resíduo fica dentro da banda de um vírgula noventa e seis sigma, que vem de quinhentas simulações de Monte Carlo, e o cússum não acumula: operação nominal, sem alarme.
+Às dezoito horas, injetamos a falha F-001, o ventilador queimado: a constante térmica do óleo sobe 40 por cento.
+O twin segue com o modelo nominal. A planta esquenta mais devagar do que ele prevê, o resíduo sai da banda, e o cússum começa a acumular. No gráfico de baixo, quem sobe é o cússum negativo, tracejado: o medido fica abaixo do previsto.
+22 minutos depois da falha, o cússum passa de agá igual a 12: alarme de atenção, com a hipótese de perda parcial de refrigeração.
+Aos 29 minutos, ele cruza dois agá, 24: o alarme passa a crítico, e a hipótese se mantém.
+Uma hora depois da falha, o alarme crítico continua, e o cússum já passa de 112. A vida consumida do isolamento, pela lei de Arrhenius, chega a 3,29 horas.
+Às dezoito horas a carga sobe e ajuda o detector. Na suíte automatizada, a mesma falha às seis da manhã leva cinquenta e quatro minutos em mediana, acima do prazo da especificação.
+Tudo é reproduzível: meique demo roda a suíte e gera o relatório, e meique demo vídeo refaz este vídeo, da gravação à codificação. As limitações desta gravação estão na nota de validação. Obrigado por assistir.
