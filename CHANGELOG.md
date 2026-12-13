@@ -156,6 +156,15 @@ de API exige bump dessa versão e uma entrada neste arquivo.
     `docs/validation/demo-6-4.md`. O teste do link, do arquivo (1080p, `moov` antes de `mdat`,
     ≤ 32 MiB) e do gerador está em `backend/tests/test_demo_video_6_4.py`. `websockets`
     (cliente do DevTools) passa a ser dependência declarada do grupo `dev`.
+  - **Demonstração ao vivo para gravar a tela (`make demo-live`).** Usa as mesmas peças do
+    vídeo, mas rodando na hora: a planta C++ do firmware envia amostras aceleradas (4 por
+    segundo) ao `twin.api` real, o terminal mostra cada `POST /twin/step` e as mudanças de
+    alarme, e o painel do firmware, sem alteração, abre no Chromium. A tecla F injeta a F-001 a
+    partir da amostra seguinte: a planta é recalculada com a falha e coincide com a nominal até
+    ali, então nada é encenado. É dela o vídeo de 30 s da entrega (subpasta 03 do Drive, ver
+    `docs/requisitos-entrega.md` §3). Na gravação, a F-001 às 18:07 deu `warning` em +22 min e
+    `critical` em +29 min. Código em `twin.demo_live`, testes em
+    `backend/tests/test_demo_live.py`.
   - Nada do contrato `/twin/*` muda.
 
 - **`Makefile`: do clone ao relatório num comando (#36, tarefa 6.3).** `make` lista os alvos e
