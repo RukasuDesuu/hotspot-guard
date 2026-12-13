@@ -128,17 +128,35 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ### Adicionado
 - **Vídeo demo de ~3 min publicado e linkado no README (#37, tarefa 6.4).**
-  [`docs/demo/hotspot-guard-demo.mp4`](docs/demo/hotspot-guard-demo.mp4) (03:12, 1280×720 H.264,
-  5,24 MiB) percorre a arquitetura e a pinagem de `wokwi/diagram.json`, a qualificação do twin
-  (`GET /health` e `GET /twin/state`), a operação nominal no painel HTML embarcado real
-  (`firmware/src/dashboard_view.cpp`, Chart.js 4.4.1), a injeção e detecção da falha `F-001`
-  (`warning` em +25 min, `critical` em +30 min, hipótese `cooling_loss`) e os resultados da suíte
-  (`metrics-5-3`). Na revisão do vídeo, o painel embarcado passou a usar cores distintas para
-  medido vs. previsto (azul/turquesa no óleo; vermelho/âmbar no hotspot) e declarou o eixo `y` à
-  esquerda no gráfico de resíduo para evitar que o Chart.js 4 achate os resíduos na escala de
-  `y2` (CUSUM). Roteiro, medições e a limitação de captura em host sem a GUI do Wokwi ficam
-  declarados em `docs/validation/demo-6-4.md`, com teste de integridade do link e do arquivo em
-  `backend/tests/test_demo_video_6_4.py`. Nada do contrato `/twin/*` muda.
+  [`docs/demo/hotspot-guard-demo.mp4`](docs/demo/hotspot-guard-demo.mp4) (03:12, 1920×1080 a
+  60 fps, H.264 High, com narração, 16,78 MiB) percorre a arquitetura e a fiação de `wokwi/diagram.json`, a sessão
+  qualificada (`GET /health` e `GET /twin/state` reais), a operação nominal no painel do firmware
+  (`firmware/src/dashboard_view.cpp` sem alteração, Chart.js 4.4.1), a injeção e a detecção da
+  falha `F-001` às 18:00 (`warning` em +22 min, `critical` em +29 min, hipótese `cooling_loss`) e
+  os resultados da suíte (`metrics-5-3`), lado a lado com a condição da suíte (F-001 às 06:00 com
+  mediana de 54 min, reprovando no #94).
+  - **O vídeo é uma gravação, e o gerador está no repositório.** `make demo-video` roda a planta
+    C++ do firmware contra `twin.api:app` real por HTTP (as 2 581 amostras de 0 a 43 h), captura
+    a página do painel em Chromium headless e codifica o MP4. O código fica em
+    `twin.demo_video` e `twin.demo_capture` e o palco em `docs/demo/stage/`. A narração em pt-BR
+    é uma voz humana gravada fala por fala em `docs/demo/voice/` (FLAC, 4,8 MiB), limpa e
+    posicionada pelo gerador. Como as tomadas dizem os números desta gravação,
+    `docs/demo/voice/falas.txt` guarda o texto lido, e o gerador recusa as tomadas se o roteiro
+    mudar. `make demo-video VOICE_DIR=` narra com o Piper (voz `pt_BR-faber-medium`, fixada por
+    sha256), que relê os números de cada gravação.
+  - **O que o primeiro corte mostrava e o firmware não faz saiu do vídeo:** o OLED e os LEDs de
+    estado acompanhando o alarme (o firmware só pisca o D2 como heartbeat) e uma resposta de
+    `/fault/inject` que não é a de `format_status`.
+  - **Painel na revisão do vídeo:** o painel embarcado passou a usar cores distintas para medido
+    vs. previsto (azul/turquesa no óleo; vermelho/âmbar no hotspot) e declarou o eixo `y` à
+    esquerda no gráfico de resíduo, para o Chart.js 4 não achatar os resíduos na escala de `y2`
+    (CUSUM).
+  - **Onde estão os detalhes:** protocolo, medições e o que a gravação não cobre (a interface
+    do Wokwi, o `twin_client` do ESP32, `/twin/identify`) estão em
+    `docs/validation/demo-6-4.md`. O teste do link, do arquivo (1080p, `moov` antes de `mdat`,
+    ≤ 32 MiB) e do gerador está em `backend/tests/test_demo_video_6_4.py`. `websockets`
+    (cliente do DevTools) passa a ser dependência declarada do grupo `dev`.
+  - Nada do contrato `/twin/*` muda.
 
 - **`Makefile`: do clone ao relatório num comando (#36, tarefa 6.3).** `make` lista os alvos e
   `make demo` faz o caminho inteiro — instala as dependências, roda os seis cenários da spec §9

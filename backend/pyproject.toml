@@ -45,6 +45,7 @@ dev = [
     "scipy-stubs>=1.13",
     "types-pyyaml>=6.0.12.20261206",
     "weasyprint>=66",
+    "websockets>=15",
 ]
 
 [tool.pytest.ini_options]
