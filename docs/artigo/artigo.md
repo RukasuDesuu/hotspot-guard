@@ -8,7 +8,7 @@ Escrito na forma de avaliação às cegas: sem nomes, instituição ou câmpus n
 
 # GÊMEO DIGITAL DE UM TRANSFORMADOR DE POTÊNCIA PARA DETECÇÃO DE FALHAS INCIPIENTES POR CUSUM SOBRE O RESÍDUO TÉRMICO
 
-Autor 1<sup>1</sup>, Autor 2<sup>2</sup>, Autor 3<sup>3</sup>, Orientador<sup>4</sup>
+Autor 1, Autor 2, Autor 3, Orientador
 
 <!-- Na versão final aprovada, substituir pelos nomes completos sem abreviações, na ordem de
 contribuição, com o orientador por último, e preencher as notas de rodapé no padrão IFSP:
@@ -19,7 +19,7 @@ ficha oficial, pasta 04 do Drive. -->
 **Grande área:** Engenharias
 **Área:** Engenharia Elétrica
 **Subárea:** Sistemas Elétricos de Potência
-**Área secundária (opcional):** Engenharia Elétrica — Eletrônica Industrial, Sistemas e Controles Eletrônicos
+**Área secundária:** Engenharia Elétrica — Eletrônica Industrial, Sistemas e Controles Eletrônicos
 
 ## RESUMO
 
@@ -44,10 +44,7 @@ igual ao ruído injetado de 0,300 K. Na suíte de falhas injetadas, as de radiad
 alteram o regime térmico, e que as que alteram só o transitório ou a carga exigem, respectivamente,
 movimento de carga após a falha e uma regra de limite de temperatura.
 
-**PALAVRAS-CHAVE:** controle estatístico de processo; diagnóstico térmico; identificação de parâmetros; IEC 60076-7; sistemas embarcados.
-
-## TÍTULO EM INGLÊS
-
+**PALAVRAS-CHAVE:** controle estatístico de processo; identificação de parâmetros; IEC 60076-7; manutenção preditiva; sistemas embarcados.
 
 DIGITAL TWIN OF A POWER TRANSFORMER FOR INCIPIENT FAULT DETECTION BY CUSUM ON THE THERMAL RESIDUAL
 
@@ -68,7 +65,7 @@ residual. The normalized residual detects faults that change the thermal steady 
 that change only the transient or the load require, respectively, load movement after the fault and
 a temperature limit rule.
 
-**KEYWORDS:** embedded systems; IEC 60076-7; parameter identification; statistical process control; thermal diagnosis.
+**KEYWORDS:** embedded systems; IEC 60076-7; parameter identification; predictive maintenance; statistical process control.
 
 ## DESTAQUES
 
@@ -162,12 +159,12 @@ onde o resultado está, ou que ele ainda não existe. -->
 
 ## 3.1 Modelo térmico da IEC 60076-7
 
-O modelo de duas constantes de tempo descreve a temperatura do óleo de topo θ_o e o gradiente entre
-o ponto quente e o óleo Δθ_h por duas equações diferenciais de primeira ordem, nas quais K = I/I_r é
-o fator de carga instantâneo, θ_a a temperatura ambiente, Δθ_or a elevação nominal do óleo, Δθ_hr o
+O modelo de duas constantes de tempo descreve a temperatura do óleo de topo θ~o~ e o gradiente entre
+o ponto quente e o óleo Δθ~h~ por duas equações diferenciais de primeira ordem, nas quais K = I/I~r~ é
+o fator de carga instantâneo, θ~a~ a temperatura ambiente, Δθ~or~ a elevação nominal do óleo, Δθ~hr~ o
 gradiente nominal do ponto quente, R a razão entre perdas em carga e em vazio, e x e y os expoentes
 de refrigeração (IEC, 2018). As duas equações abaixo são a **forma reduzida** das equações (5) a
-(8) da norma: nela as três constantes térmicas do modelo, k11, k21 e k22, valem 1. A Seção 4.10 a)
+(8) da norma: nela as três constantes térmicas do modelo, k~11~, k~21~ e k~22~, valem 1. A Seção 4.10 a)
 declara essa redução, a justificativa normativa para adotá-la e o que ela deixa de reproduzir.
 
 $$
@@ -183,24 +180,24 @@ $$
 $$
 
 As grandezas das equações (1) a (3) estão no Quadro 1. Em regime permanente as derivadas se
-anulam, e o óleo e o gradiente assentam em θ_a + Δθ_or·[(1 + R·K²)/(1 + R)]^x e Δθ_hr·K^y; com
-K = 1, a elevação do ponto quente sobre o ambiente é Δθ_or + Δθ_hr. Como K entra apenas como
-forçante, o sistema é linear no estado, com autovalores −1/τ_o e −1/τ_w em qualquer ponto de
+anulam, e o óleo e o gradiente assentam em θ~a~ + Δθ~or~·[(1 + R·K²)/(1 + R)]^x e Δθ~hr~·K^y; com
+K = 1, a elevação do ponto quente sobre o ambiente é Δθ~or~ + Δθ~hr~. Como K entra apenas como
+forçante, o sistema é linear no estado, com autovalores −1/τ~o~ e −1/τ~w~ em qualquer ponto de
 operação.
 
 **Quadro 1 – Grandezas do modelo térmico**
 
 | Símbolo | Grandeza | Unidade |
-|---|---|---|
-| θ_o | Temperatura do óleo de topo | K |
-| θ_a | Temperatura ambiente | K |
-| Δθ_h | Gradiente entre o ponto quente do enrolamento e o óleo de topo | K |
-| θ_h | Temperatura do ponto quente do enrolamento | K |
-| K | Fator de carga, I/I_r | adimensional |
-| τ_o | Constante de tempo do óleo | s |
-| τ_w | Constante de tempo do enrolamento | s |
-| Δθ_or | Elevação do óleo de topo sobre o ambiente sob carga nominal, em regime | K |
-| Δθ_hr | Gradiente ponto quente–óleo sob carga nominal, em regime | K |
+|--------------|-----------------------------------------------|-------------------|
+| θ~o~ | Temperatura do óleo de topo | K |
+| θ~a~ | Temperatura ambiente | K |
+| Δθ~h~ | Gradiente entre o ponto quente do enrolamento e o óleo de topo | K |
+| θ~h~ | Temperatura do ponto quente do enrolamento | K |
+| K | Fator de carga, I/I~r~ | adimensional |
+| τ~o~ | Constante de tempo do óleo | s |
+| τ~w~ | Constante de tempo do enrolamento | s |
+| Δθ~or~ | Elevação do óleo de topo sobre o ambiente sob carga nominal, em regime | K |
+| Δθ~hr~ | Gradiente ponto quente–óleo sob carga nominal, em regime | K |
 | R | Razão entre perdas em carga e perdas em vazio sob carga nominal | adimensional |
 | x | Expoente do óleo | adimensional |
 | y | Expoente do enrolamento | adimensional |
@@ -209,7 +206,7 @@ operação.
 Fonte: IEC (2018). Nota: as diferenças de temperatura valem o mesmo em K e em °C; os valores da
 unidade de referência estão na Tabela 1.
 
-A separação de escalas entre as duas constantes — τ_o da ordem de horas e τ_w de minutos — torna o
+A separação de escalas entre as duas constantes — τ~o~ da ordem de horas e τ~w~ de minutos — torna o
 sistema rígido, o que condiciona a escolha do integrador (Seção 4).
 
 ## 3.2 Perda de vida da isolação
@@ -223,9 +220,9 @@ Arrhenius completa, para papel termoestabilizado (definição 3.13), cuja refer�
 não é cosmética: a 103 °C de ponto quente a primeira lei dá V = 1,78 e a segunda V ≈ 0,48, um
 fator de cerca de 3,7 na vida consumida.
 
-Na forma adotada, com θ_h em graus Celsius — a única equação deste trabalho em que a temperatura
+Na forma adotada, com θ~h~ em graus Celsius — a única equação deste trabalho em que a temperatura
 não é uma diferença —, a taxa relativa de envelhecimento V e a vida consumida L entre os instantes
-t_1 e t_2, em horas equivalentes à referência, são
+t~1~ e t~2~, em horas equivalentes à referência, são
 
 $$
 V = 2^{\left(\theta_h - 98\right)/6} \qquad (4)
@@ -234,6 +231,9 @@ $$
 $$
 L = \int_{t_1}^{t_2} V \, dt \qquad (5)
 $$
+
+Na equação (5) o tempo está em horas, e não em segundos como no Quadro 1, porque a vida consumida é
+expressa em horas equivalentes à referência; o código integra em segundos e converte na saída.
 
 ## 3.3 Identificação de parâmetros e condicionamento
 
@@ -254,14 +254,14 @@ que os intervalos individuais, embora estreitos, não se sustentam em conjunto.
 Quatro intervalos marginais de 95 % não garantem cobertura conjunta de 95 %. A correção de
 Bonferroni divide o nível por parâmetro pelo número de parâmetros da família, controlando o erro da
 família sem exigir independência entre as estimativas (NIST/SEMATECH, 2012). Para p parâmetros,
-nível conjunto 1 − α e n observações com q parâmetros ajustados no total, a meia-largura do
+nível conjunto 1 − α e n observações com q parâmetros ajustados no total, a meia-largura δ_j do
 intervalo do parâmetro j é
 
 $$
-h_j = t_{1-\alpha/(2p);\; n-q}\,\sqrt{C_{jj}} \qquad (6)
+\delta_j = t_{1-\alpha/(2p);\; n-q}\,\sqrt{C_{jj}} \qquad (6)
 $$
 
-em que C_jj é o elemento diagonal da matriz de covariância e t o quantil da distribuição t de
+em que C~jj~ é o elemento diagonal da matriz de covariância e t o quantil da distribuição t de
 Student. Neste trabalho p = 4, α = 0,05, n = 2N, com N amostras por canal, e q = 6, porque os dois
 estados iniciais são ajustados junto com os quatro parâmetros térmicos.
 
@@ -272,7 +272,7 @@ quando o acumulado cruza um limiar h (PAGE, 1954; MONTGOMERY, 2020). Comparado a
 detecta desvios pequenos e sustentados — exatamente o regime de uma falha incipiente — ao custo de
 um atraso que cresce quando o desvio diminui.
 
-Para cada canal, com o resíduo r normalizado por z = r/σ_r, as duas somas acumuladas da amostra
+Para cada canal, com o resíduo r normalizado por z = r/σ~r~, as duas somas acumuladas da amostra
 i são
 
 $$
@@ -283,8 +283,8 @@ $$
 N_i = \max\left(0,\; N_{i-1} - z_i - k\right) \qquad (8)
 $$
 
-com P_0 = N_0 = 0. P cresce sob desvio positivo sustentado e N sob desvio negativo, e o escore do
-detector é o maior dos quatro acumuladores, dois por canal. A folga k, em unidades de σ_r, faz o
+com P~0~ = N_0 = 0. P cresce sob desvio positivo sustentado e N sob desvio negativo, e o escore do
+detector é o maior dos quatro acumuladores, dois por canal. A folga k, em unidades de σ~r~, faz o
 acumulador descer sob ruído puro, e o limiar h fixa o compromisso entre atraso de detecção e taxa
 de falso alarme.
 
@@ -330,16 +330,16 @@ entre eles.
 
 **Figura 1 – Diagrama de blocos do sistema**
 
-![Diagrama de blocos: à esquerda a planta no microcontrolador, com perfil de carga, modelo térmico, sensores, cliente HTTP e painel; à direita o gêmeo no serviço HTTP, com modelo nominal, resíduo, banda de incerteza, CUSUM, alarme, hipótese e estimador de vida; entre os dois, o envio de uma amostra por passo e a resposta, que não realimenta a planta.](figuras/figura-1-diagrama-blocos.png){width=15.5cm}
+![Diagrama de blocos: à esquerda a planta no microcontrolador, com perfil de carga, modelo térmico, sensores, cliente HTTP e painel; à direita o gêmeo no serviço HTTP, com modelo nominal, resíduo, banda de incerteza, CUSUM, alarme, hipótese e estimador de vida; entre os dois, o envio de uma amostra por passo e a resposta, que não realimenta a planta.](figuras/figura-1-diagrama-blocos.png){width=12cm}
 
-Fonte: elaborado pelos autores (ano). Nota: a injeção de falhas atua apenas sobre a planta; o ensaio
-de identificação fixa os parâmetros do gêmeo antes de a detecção ser habilitada.
+Fonte: elaborado pelos autores, 2026. Nota: a injeção de falhas atua apenas sobre a planta, e o
+ensaio de identificação fixa os parâmetros do gêmeo antes de a detecção ser habilitada.
 
 ## 4.2 Planta térmica embarcada
 
 A planta foi implementada em C++ sobre Arduino-ESP32, compilada com PlatformIO. A integração usa
 Runge-Kutta de quarta ordem com passo fixo de 1 s e sem alocação dinâmica, escolha verificada pela
-margem de estabilidade |λ_max·dt| para os parâmetros nominais. O laço principal executa a 1 Hz com
+margem de estabilidade |λ~max~·dt| para os parâmetros nominais. O laço principal executa a 1 Hz com
 compressão de tempo de 1 s real para 60 s simulados, de modo que 24 h simuladas levam 24 min.
 
 A entrada é um perfil diário de carga residencial embarcado em memória de programa. Os valores de
@@ -355,23 +355,23 @@ ventiladores (F), o que é o que torna possível a falha de ventilador da Seçã
 **Tabela 1 – Parâmetros de placa da unidade de referência**
 
 | Símbolo | Valor | Descrição | Origem |
-|---|---|---|---|
-| τ_o | 9 000 s (150 min) | Constante de tempo do óleo | Tabela 4, coluna ONAF de média potência |
-| τ_w | 420 s (7 min) | Constante de tempo do enrolamento | Tabela 4, coluna ONAF de média potência |
-| Δθ_or | 55 K | Elevação nominal do óleo | específico da unidade, de ensaio de aquecimento (8.1.2) |
-| Δθ_hr | 23 K | Gradiente nominal ponto quente–óleo | específico da unidade: Δθ_hr = H·g_r (8.1.2, 8.1.4) |
+|--------------|---------------|------------------------|---------------------------|
+| τ~o~ | 9 000 s (150 min) | Constante de tempo do óleo | Tabela 4, coluna ONAF de média potência |
+| τ~w~ | 420 s (7 min) | Constante de tempo do enrolamento | Tabela 4, coluna ONAF de média potência |
+| Δθ~or~ | 55 K | Elevação nominal do óleo | específico da unidade, de ensaio de aquecimento (8.1.2) |
+| Δθ~hr~ | 23 K | Gradiente nominal ponto quente–óleo | específico da unidade: Δθ~hr~ = H·g_r (8.1.2, 8.1.4) |
 | R | 6 | Razão perdas em carga / perdas em vazio | específico da unidade |
 | x | 0,8 | Expoente do óleo | Tabela 4, ONAN e ONAF |
 | y | 1,3 | Expoente do enrolamento | Tabela 4, média potência |
 | K | 0 a 1,5 | Fator de carga instantâneo | topo = limite de corrente da Tabela 3 (normal cíclico) |
 
-Fonte: IEC (2018) e elaborado pelos autores (ano). Nota: os valores entre parênteses são os de
+Fonte: IEC (2018) e elaborado pelos autores, 2026. Nota: os valores entre parênteses são os de
 placa em minutos; o código usa o SI, e é o valor em segundos que aparece nos registros de ensaio.
 A coluna de origem refere as tabelas e cláusulas da IEC 60076-7:2018.
 
 As duas elevações térmicas não são arbitrárias: elas põem a unidade exatamente no limite da Tabela 1
 da IEC 60076-2:2011, que fixa em 78 K a elevação admissível de ponto quente do enrolamento e em 60 K
-a do líquido de topo. Δθ_or + Δθ_hr = 55 + 23 = 78 K é o limite de ponto quente cheio, e os 55 K de
+a do líquido de topo. Δθ~or~ + Δθ~hr~ = 55 + 23 = 78 K é o limite de ponto quente cheio, e os 55 K de
 óleo ficam 5 K abaixo do limite de topo. O limite de 78 K não depende do modo de resfriamento —
 apenas o da elevação média do enrolamento depende, com 65 K para ON.. e OF.. e 70 K para OD.. — e a
 cláusula 6.2 daquela norma amarra os limites da Tabela 1 a regime permanente sob potência assinalada
@@ -422,12 +422,12 @@ amostras a cada 60 s, e o ajuste usa todas elas, inclusive o transitório do deg
 
 O estimador é `scipy.optimize.least_squares` na variante de região de confiança refletiva, limitado
 aos intervalos fisicamente admissíveis de cada parâmetro e iniciado nos valores de placa. São
-ajustados τ_o, τ_w, Δθ_or e Δθ_hr; R, x e y permanecem fixos nos valores de placa porque o ensaio
+ajustados τ~o~, τ~w~, Δθ~or~ e Δθ~hr~; R, x e y permanecem fixos nos valores de placa porque o ensaio
 proposto não os identifica com bom condicionamento. Os dois estados iniciais entram como parâmetros
 auxiliares.
 
 Os intervalos marginais de 95 % vêm da matriz de covariância obtida do jacobiano no ótimo. A família
-de quatro intervalos simultâneos usa meia-largura `t.ppf(1 − 0,05/8; 2N − 6) · √diag(covariância)`.
+de quatro intervalos simultâneos usa a meia-largura da equação (6), com p = 4 e q = 6.
 Um ajuste só entra em serviço se os quatro parâmetros caírem dentro de ±10 % do valor de placa.
 
 <!-- fonte: docs/spec-twin-transformador.md §7; backend/src/twin/identify.py -->
@@ -437,26 +437,26 @@ Um ajuste só entra em serviço se os quatro parâmetros caírem dentro de ±10 
 A incerteza dos parâmetros é propagada por Monte Carlo com 500 membros correlacionados pela
 covariância do ajuste e restritos aos limites físicos. Os mesmos membros acompanham a trajetória
 térmica da sessão, o que dá, a cada instante, a dispersão do resíduo atribuível à identificação. A
-banda preditiva é ±1,96 σ_r centrada em zero, com σ_r composto em quadratura da dispersão do
+banda preditiva é ±1,96 σ~r~ centrada em zero, com σ~r~ composto em quadratura da dispersão do
 conjunto e do desvio padrão do sensor:
 
 $$
 \sigma_r = \sqrt{\sigma_{\mathrm{MC}}^2 + \sigma_s^2} \qquad (9)
 $$
 
-em que σ_MC é o desvio padrão amostral da temperatura prevista pelos 500 membros e σ_s o desvio
+em que σ~MC~ é o desvio padrão amostral da temperatura prevista pelos 500 membros e σ~s~ o desvio
 padrão do sensor do canal.
 
 ## 4.8 Detector e classificação da hipótese
 
-O resíduo de cada canal é normalizado pelo seu próprio σ_r antes de entrar no CUSUM bilateral, o que
+O resíduo de cada canal é normalizado pelo seu próprio σ~r~ antes de entrar no CUSUM bilateral, o que
 dispensa um limiar em kelvin: o detector passa a medir desvio em unidades da própria incerteza. A
 folga é k = 0,5 e o limiar h = 12, calibrado para menos de um alarme falso por mês simulado —
 0,27 por 30 dias — e não escolhido. O estado de alarme é `none` abaixo de h, `warning` entre h e
 2h e `critical` a partir de 2h, e a volta a um estado mais brando exige que o escore caia uma
 banda abaixo do limiar que o ativou, para o alarme não piscar em torno do limite. A banda é 2k = 1,0,
 ou seja, duas amostras quietas, que é a menor largura que um pico de ruído não desfaz. O detector só pontua a partir de
-5·max(τ_o, τ_w) após a ativação de um ajuste novo, porque a troca de parâmetros preserva o estado
+5·max(τ~o~, τ~w~) após a ativação de um ajuste novo, porque a troca de parâmetros preserva o estado
 térmico instantâneo e produz um degrau transitório no resíduo. Uma lacuna de amostras acima de duas
 cadências zera a evidência acumulada, e acima de 30 min simulados reinicia a carência.
 
@@ -472,13 +472,24 @@ intervalo calibrado. Todos os limiares foram medidos em conjunto contra os cená
 escolhidos.
 
 O mesmo estado é apresentado localmente: o painel servido pelo próprio microcontrolador sobrepõe a
-banda ±1,96 σ_r e os dois acumuladores do CUSUM à curva de resíduo, num eixo adimensional próprio, e
+banda ±1,96 σ~r~ e os dois acumuladores do CUSUM à curva de resíduo, num eixo adimensional próprio, e
 exibe o estado de alarme e a hipótese ativa num card que muda de cor. Passos que o detector não
 pontuou — ensaio, carência ou banda ausente — aparecem como lacuna nas curvas e como indisponibilidade
 no card, e não como zero, porque zero ali afirmaria ausência de desvio onde não houve medida. A
 latência entre a resposta que muda o estado e a mudança do card foi medida em navegador, com o
 histórico das curvas cheio: mediana de 337 ms e máximo de 751 ms, um período de atualização, contra
-o requisito de 2 s.
+o requisito de 2 s. A Figura 2 mostra o painel durante um episódio de falha.
+
+**Figura 2 – Painel embarcado durante a falha F-001, 46 min após a injeção**
+
+![Painel do firmware: no topo, o card de detecção em vermelho com "Crítico: desvio sustentado" e a hipótese de perda parcial de refrigeração; abaixo, o gráfico de resíduo com a banda de mais ou menos 1,96 sigma e os dois acumuladores do CUSUM, um dos quais sobe em rampa a partir do instante da falha.](figuras/figura-2-painel.png){width=11cm}
+
+Fonte: elaborado pelos autores, 2026. Nota: captura da gravação de demonstração da Seção 5.5, com a
+F-001 injetada às 18 h; a página é a servida pelo firmware, sem alterações. Dela foram recortados,
+por espaço, o gráfico de temperaturas e o aviso de que a página busca o último estado a cada 0,75 s
+e pode não mostrar toda amostra. O "RTT p50 5 ms" do cabeçalho é o limite superior do primeiro
+balde do histograma embarcado (Seção 4.4), e não contradiz a mediana de 2,6 ms da Seção 5.1: o
+firmware devolve o teto do balde que contém a mediana, por não guardar as amostras.
 
 <!-- fonte: docs/spec-twin-transformador.md §8; docs/validation/cusum-4-2.md;
      docs/validation/alarm-4-3.md; docs/validation/diagnosis-4-4.md;
@@ -488,7 +499,7 @@ o requisito de 2 s.
 
 **Ensaio de identificação.** Vinte execuções com sementes de ruído fixas de 0 a 19, sem seleção
 posterior, sobre a planta e os sensores reais do firmware, com os quatro parâmetros da planta
-deslocados dos valores de placa: τ_o = 9 720 s, τ_w = 394,8 s, Δθ_or = 57,2 K e Δθ_hr = 21,85 K. Cada
+deslocados dos valores de placa: τ~o~ = 9 720 s, τ~w~ = 394,8 s, Δθ~or~ = 57,2 K e Δθ~hr~ = 21,85 K. Cada
 execução roda a janela completa do ensaio e passa pelo mesmo ajuste, intervalo e qualificação do
 serviço. Critérios: os quatro valores verdadeiros dentro dos intervalos simultâneos de 95 %,
 convergência, qualificação e número de condicionamento abaixo de 10⁸.
@@ -497,16 +508,16 @@ convergência, qualificação e número de condicionamento abaixo de 10⁸.
 sobre a planta com os parâmetros de placa. Cada ajuste foi ativado no serviço com a sua própria
 covariância, e a planta foi então percorrida por dois dias simulados do perfil nominal, com
 sementes de ruído distintas das do ensaio; no segundo dia, já fora da carência do detector, foram
-registrados σ_r e a fração de amostras com resíduo dentro de ±1,96 σ_r, por canal.
+registrados σ~r~ e a fração de amostras com resíduo dentro de ±1,96 σ~r~, por canal.
 
 **Ensaios de detecção.** Os cenários da especificação foram executados pela rota real do serviço,
 com a planta do firmware compilada para o computador hospedeiro em vez do microcontrolador: a suíte
 soma 191 dias simulados, o que levaria cerca de 76 h na compressão de tempo do firmware, e a
 semente de ruído do microcontrolador é fixa em compilação. Cada execução condicionou a planta por um
-dia simulado antes do cenário, porque a carência do detector após a ativação, 5·τ_o ≈ 12,5 h,
+dia simulado antes do cenário, porque a carência do detector após a ativação, 5·τ~o~ ≈ 12,5 h,
 engoliria uma falha injetada às 6 h de uma sessão nova; a falha foi injetada às 6 h do dia seguinte
-e o cenário durou 24 h. Os cenários foram F-001 ventilador queimado (τ_o × 1,4), F-002 radiador
-parcialmente obstruído (Δθ_or × 1,15), F-003 envelhecimento do óleo (Δθ_or + 0,02 K/dia, 30 dias),
+e o cenário durou 24 h. Os cenários foram F-001 ventilador queimado (τ~o~ × 1,4), F-002 radiador
+parcialmente obstruído (Δθ~or~ × 1,15), F-003 envelhecimento do óleo (Δθ~or~ + 0,02 K/dia, 30 dias),
 F-004 viés de +2 K no sensor do ponto quente, F-005 sobrecarga cíclica (K de pico de 1,0 para 1,3)
 e N-001 sem falha, como controle, com 20 sementes de ruído cada, exceto F-003, com 5, e N-001, com
 100. O gêmeo foi ativado com os parâmetros de placa e covariância nula, de modo que a banda é o
@@ -533,23 +544,23 @@ IEC 60076-2:2011, e não a parte 7; a IEC 60076-11, de transformadores a seco, n
 unidade imersa em líquido.
 
 **a) Forma reduzida das equações (5) a (8) da norma.** A norma modela o gradiente de ponto quente como a
-diferença de duas exponenciais: uma rápida, de constante k22·τ_w, e uma lenta, de constante
-τ_o/k22, que representa a inércia mecânica do óleo em escoamento junto ao ponto quente. O efeito
-combinado é o sobressinal da Figura 14 da norma, em que Δθ_h(t)/Δθ_hr excede a unidade após um
+diferença de duas exponenciais: uma rápida, de constante k~22~·τ~w~, e uma lenta, de constante
+τ~o~/k~22~, que representa a inércia mecânica do óleo em escoamento junto ao ponto quente. O efeito
+combinado é o sobressinal da Figura 14 da norma, em que Δθ~h~(t)/Δθ~hr~ excede a unidade após um
 degrau de carga antes de assentar. Para ONAN e ONAF de média potência a Tabela 4 recomenda
-k11 = 0,5, k21 = 2,0 e k22 = 2,0; este trabalho adota k11 = k21 = k22 = 1, e portanto não reproduz
+k~11~ = 0,5, k~21~ = 2,0 e k~22~ = 2,0; este trabalho adota k~11~ = k~21~ = k~22~ = 1, e portanto não reproduz
 esse sobressinal.
 
-A justificativa é da própria norma: a cláusula 8.2.2 estabelece que k21, k22 e τ_w "can be defined
+A justificativa é da própria norma: a cláusula 8.2.2 estabelece que k~21~, k~22~ e τ~w~ "can be defined
 only if the transformer is equipped with fibre optic sensors". A planta simulada não dispõe de
 instrumentação de fibra óptica no enrolamento — como não dispõe a maior parte das unidades em
 serviço —, de modo que as três constantes não são identificáveis pelo ensaio da Seção 4.6. Fixá-las
 na unidade é a hipótese que não introduz informação indisponível. Duas consequências devem ser
-consideradas na leitura da Seção 5.3: pela equação (5) da norma, a dinâmica do óleo responde com k11·τ_o, de
-forma que o τ_o estimado é a constante observável sob k11 = 1 e não é comparável, sem conversão, a
-um valor de placa declarado sob k11 = 0,5; e o sinal de ensaio em degrau com PRBS, que seria a
-excitação mais favorável para evidenciar o sobressinal, identifica τ_o, τ_w, Δθ_or e Δθ_hr, mas não
-k21 nem k22. Como planta e gêmeo integram a mesma forma reduzida, o resíduo, a curva ROC e a vida
+consideradas na leitura da Seção 5.3: pela equação (5) da norma, a dinâmica do óleo responde com k~11~·τ~o~, de
+forma que o τ~o~ estimado é a constante observável sob k~11~ = 1 e não é comparável, sem conversão, a
+um valor de placa declarado sob k~11~ = 0,5; e o sinal de ensaio em degrau com PRBS, que seria a
+excitação mais favorável para evidenciar o sobressinal, identifica τ~o~, τ~w~, Δθ~or~ e Δθ~hr~, mas não
+k~21~ nem k~22~. Como planta e gêmeo integram a mesma forma reduzida, o resíduo, a curva ROC e a vida
 consumida permanecem internamente consistentes; a forma completa fica como trabalho futuro.
 
 **b) Fatores de envelhecimento não modelados.** A cláusula 6.3 declara que o modelo da norma
@@ -557,8 +568,8 @@ baseia-se apenas na temperatura da isolação como parâmetro de controle, e rem
 umidade, oxigênio e acidez. Este trabalho permanece na cláusula 6.3: nenhum dos três é modelado, e
 óleo mineral é hipótese implícita, já que óleos alternativos são objeto do Anexo M.
 
-**c) Temperatura ambiente fixa.** A planta opera com θ_a constante em 25 °C. A cláusula 8.3.1 pede
-o perfil real de temperatura para uso dinâmico e a ambiente ponderada anual θ_E da equação (27) da norma
+**c) Temperatura ambiente fixa.** A planta opera com θ~a~ constante em 25 °C. A cláusula 8.3.1 pede
+o perfil real de temperatura para uso dinâmico e a ambiente ponderada anual θ~E~ da equação (27) da norma
 para cálculo de envelhecimento; os exemplos dos anexos H e J adotam 20 °C. A consequência é
 quantificável e deve acompanhar os números da Seção 5.7: no pico do perfil nominal (K = 1,0) os
 25 °C põem o ponto quente em 103 °C e V em 1,78, de modo que a condição nominal deste trabalho
@@ -582,19 +593,19 @@ o mesmo K = 1,3 não excede o limite de corrente de 1,5 p.u., de forma que um cr
 corrente não detectaria o cenário.
 
 **e) Passo de integração.** As cláusulas 6.4 e 8.2.3 exigem passo menor que metade da menor
-constante de tempo do modelo. Com τ_w de placa, 420 s, o limite é 210 s, e a cadência de uma
+constante de tempo do modelo. Com τ~w~ de placa, 420 s, o limite é 210 s, e a cadência de uma
 amostra por 60 s simulados o respeita com folga, tanto na integração da perda de vida quanto na
-predição. O limite inferior admitido para τ_w na identificação está sujeito à mesma regra: um
-valor abaixo de 120 s tornaria essa cadência não conforme, e elevá-lo é objeto de trabalho em
-aberto no repositório, não uma decisão já tomada.
+predição. O limite inferior admitido para τ~w~ na identificação está sujeito à mesma regra: um
+valor abaixo de 120 s tornaria essa cadência não conforme, e a revisão desse limite fica como
+trabalho futuro.
 
 **f) Designação do resfriamento e o que a falha de ventilador supõe.** O código de quatro letras da
 cláusula 4.1 da IEC 60076-2:2011 define a quarta letra como N para convecção natural e F para
 circulação forçada por ventiladores ou bombas; uma unidade ONAN, portanto, não possui ventilador. A
 designação ONAN/ONAF adotada aqui é a de resfriamento alternativo da cláusula 4.2 da mesma norma, e
-a potência assinalada é a do modo de maior capacidade, o ONAF, à qual o fator de carga K = I/I_r se
+a potência assinalada é a do modo de maior capacidade, o ONAF, à qual o fator de carga K = I/I~r~ se
 refere. A falha de ventilador da Seção 4.3 move os parâmetros térmicos da planta para os valores
-ONAN da Tabela 4 da IEC 60076-7:2018, mas não reduz I_r à potência assinalada do modo ONAN, menor
+ONAN da Tabela 4 da IEC 60076-7:2018, mas não reduz I~r~ à potência assinalada do modo ONAN, menor
 numa unidade real; operar a K = 1 após a perda dos ventiladores seria, na unidade real, também uma
 sobrecarga em relação àquele modo.
 
@@ -607,7 +618,7 @@ ensaio e são declarados, naquela cláusula, conservadores e destinados apenas a
 de temperatura em regime permanente; não são os do modelo dinâmico, e o y das duas normas não é a
 mesma grandeza.
 
-**h) Origem de Δθ_hr.** A IEC 60076-2:2011 define Δθ_h = Δθ_o + H·g, com g o gradiente médio
+**h) Origem de Δθ~hr~.** A IEC 60076-2:2011 define Δθ~h~ = Δθ~o~ + H·g, com g o gradiente médio
 enrolamento-líquido e H o fator de ponto quente, igual ao produto dos fatores Q, de perda adicional,
 e S, de eficiência do circuito de líquido (definições 3.15 a 3.17, Anexos A e B). Para uma unidade
 desta potência a determinação não é opcional: a cláusula 7.10.1 exige que, acima de 20/3 MVA por
@@ -616,7 +627,7 @@ por cálculo a partir do resultado do ensaio de aquecimento. Os 23 K da Tabela 1
 resultado desse estudo, e não um H e um g declarados separadamente.
 
 **i) Sistema de isolação e líquido.** Os limites da Tabela 1 da IEC 60076-2:2011 valem para isolação
-sólida de classe 105 °C conforme a IEC 60085, imersa em óleo mineral ou líquido sintético de ponto
+sólida de classe 105 °C conforme a IEC 60085:2007, imersa em óleo mineral ou líquido sintético de ponto
 de fogo não superior a 300 °C, que é a primeira letra O do código. É a hipótese deste trabalho. Vale
 registrar que aquela cláusula declara os limites válidos tanto para papel kraft quanto para papel
 termoestabilizado: o tipo de papel entra na lei de envelhecimento da Seção 3.2, não no limite
@@ -633,16 +644,16 @@ existem métodos teoricamente mais precisos, "for example trapezoidal or Runge-K
 da norma, que prescreve regressão não linear minimizando a soma dos quadrados das diferenças entre
 a curva calculada e a medida, partindo dos valores da Tabela 4 como estimativa inicial. As
 diferenças em relação ao anexo são a excitação, aqui um ensaio em degrau com PRBS em lugar do
-ensaio de aquecimento prolongado, e o conjunto estimado, aqui τ_o, τ_w, Δθ_or e Δθ_hr em lugar de
-k11, k21 e k22, pela razão dada no item a).
+ensaio de aquecimento prolongado, e o conjunto estimado, aqui τ~o~, τ~w~, Δθ~or~ e Δθ~hr~ em lugar de
+k~11~, k~21~ e k~22~, pela razão dada no item a).
 
 # 5 Resultados e Discussão
 
 ## 5.1 Planta e sensores
 
 A estabilidade da integração embarcada foi verificada analiticamente e confirmada por comparação. O
-jacobiano da forma reduzida é diagonal e constante, de autovalores −1/τ_o e −1/τ_w; o mais rápido,
-−1/τ_w, dá |λ_max·dt| = 2,381·10⁻³ para dt = 1 s, três ordens de grandeza dentro da região de
+jacobiano da forma reduzida é diagonal e constante, de autovalores −1/τ~o~ e −1/τ~w~; o mais rápido,
+−1/τ~w~, dá |λ~max~·dt| = 2,381·10⁻³ para dt = 1 s, três ordens de grandeza dentro da região de
 estabilidade do Runge-Kutta de quarta ordem no eixo real, que vai até cerca de 2,79. A comparação
 direta com o gêmeo, sem ruído e com os mesmos parâmetros nos dois lados, ao longo de um dia simulado
 (1 441 amostras, K entre 0,41 e 1,007), deu diferença máxima de 7,34·10⁻⁴ K entre a trajetória do
@@ -662,9 +673,8 @@ No enlace, 3 600 amostras consecutivas atravessaram a rota real do serviço até
 Parquet sem perda. O tempo de ida e volta mediano medido na gravação de demonstração, com 2 581
 amostras todas aceitas, foi de 2,6 ms, contra o requisito de 200 ms. Esse valor foi obtido com o
 serviço na mesma máquina que a planta e mede o custo do serviço, não o da rede: o ensaio de enlace
-com o microcontrolador simulado na rede do Wokwi tem roteiro e relatório automatizados no
-repositório, mas o seu resultado não foi registrado, e o tempo de ida e volta através da rede
-permanece não reportado neste trabalho.
+com o microcontrolador simulado na rede do Wokwi está automatizado, mas não foi executado para
+medição, de modo que o tempo de ida e volta através da rede não é reportado neste trabalho.
 <!-- fonte: backend/tests/test_link_integration.py; docs/validation/demo-6-4.md §4 -->
 
 ## 5.2 Resíduo em regime sem falha
@@ -681,7 +691,7 @@ cada série, que reprovaria um resíduo perfeito em 5 % dos casos.
 Este ensaio também mostrou o que não funcionava. Na primeira versão do firmware a amostra inicial
 da sessão era enviada depois do primeiro passo de integração, de modo que o gêmeo, que se inicializa
 em regime permanente para a carga recebida, partia de um equilíbrio deslocado: +0,10 K de resíduo
-na primeira amostra, decaindo com τ_o. A média do dia sobrevivia a esse erro (0,037 K), mas o teste
+na primeira amostra, decaindo com τ~o~. A média do dia sobrevivia a esse erro (0,037 K), mas o teste
 de Kolmogorov-Smirnov não — 20 rejeições em 200 e uniformidade com p < 0,001. A correção foi enviar
 a condição inicial antes do primeiro passo, e o caso ficou como teste de regressão.
 <!-- fonte: PR #70 (Gate 2 → 3), backend/tests/test_gate_2_3.py -->
@@ -690,13 +700,15 @@ a condição inicial antes do primeiro passo, e o caso ficou como teste de regre
 
 Nas 20 execuções da bateria, os quatro parâmetros foram recuperados **conjuntamente** dentro dos
 intervalos simultâneos de 95 % em 20 de 20 casos. O número de condicionamento de JᵀJ ficou entre
-3,79·10⁶ e 4,38·10⁶, contra o teto de 10⁸, e convergência e qualificação de ±10 % foram obtidas em
+3,81·10⁶ e 4,38·10⁶, contra o teto de 10⁸, e convergência e qualificação de ±10 % foram obtidas em
 20 de 20. O desvio quadrático médio do ajuste ficou entre 0,296 K e 0,305 K, coerente com os 0,300 K
 de ruído injetado nos sensores — ou seja, o ajuste explica a trajetória até o piso imposto pela
 instrumentação, e não há erro sistemático residual aproveitável.
-<!-- fonte: medição aprovada do Gate 3 → 4 em CLAUDE.md (PR #84, 0ef064a);
-     docs/validation/gate-3-4.md guarda a revisão de protocolo e a medição
-     reprovada de 17/20 nos intervalos marginais -->
+<!-- fonte: medição aprovada do Gate 3 → 4 em CLAUDE.md (PR #84, 0ef064a), que registra
+     condicionamento de 3,79·10⁶ a 4,38·10⁶; os números aqui e na Tabela 2 são os da reexecução
+     da bateria sobre a versão final do código (3,81·10⁶ a 4,38·10⁶), para que corpo e tabela
+     relatem a mesma execução. docs/validation/gate-3-4.md guarda a revisão de protocolo e a
+     medição reprovada de 17/20 nos intervalos marginais -->
 
 Vale registrar o que o número de condicionamento diz sobre o ensaio: uma folga de cerca de 23 vezes
 contra o teto — pouco mais de uma ordem de grandeza — indica que o degrau e o sinal pseudoaleatório
@@ -712,14 +724,17 @@ quatro juntos em todas.
 
 **Tabela 2 – Recuperação dos parâmetros térmicos em 20 execuções do ensaio de identificação**
 
-| Parâmetro | Valor verdadeiro | Média das estimativas | Desvio padrão entre execuções | Meia-largura média, marginal | Meia-largura média, simultânea | Execuções cobertas, marginal / simultâneo |
-|---|---|---|---|---|---|---|
-| τ_o | 9 720 s | 9 721,0 s | 11,6 s | 20,0 s | 25,5 s | 19 / 20 |
-| τ_w | 394,8 s | 395,0 s | 3,1 s | 6,4 s | 8,2 s | 20 / 20 |
-| Δθ_or | 57,2 K | 57,196 K | 0,009 K | 0,018 K | 0,023 K | 18 / 20 |
-| Δθ_hr | 21,85 K | 21,856 K | 0,009 K | 0,022 K | 0,028 K | 19 / 20 |
+| Parâmetro | Valor real | Média | Desvio | Marginal | Simultânea | Cobertas |
+|----------------|------------|-------------|-------------|---------------|-----------------|---------------|
+| τ~o~ | 9 720 s | 9 721,0 s | 11,6 s | 20,0 s | 25,5 s | 19 / 20 |
+| τ~w~ | 394,8 s | 395,0 s | 3,1 s | 6,4 s | 8,2 s | 20 / 20 |
+| Δθ~or~ | 57,2 K | 57,196 K | 0,009 K | 0,018 K | 0,023 K | 18 / 20 |
+| Δθ~hr~ | 21,85 K | 21,856 K | 0,009 K | 0,022 K | 0,028 K | 19 / 20 |
 
-Fonte: elaborado pelos autores (ano). Nota: sementes de ruído 0 a 19; intervalos de 95 %, os
+Fonte: elaborado pelos autores, 2026. Nota: "Média" e "Desvio" são a média e o desvio padrão das
+estimativas entre as execuções; "Marginal" e "Simultânea" são as meias-larguras médias dos
+intervalos de confiança; "Cobertas" é o número de execuções em que o intervalo marginal e o
+simultâneo contêm o valor real. Sementes de ruído 0 a 19; intervalos de 95 %, os
 simultâneos com correção de Bonferroni sobre os quatro parâmetros. Valores de uma reexecução da
 bateria sobre a versão final do código, com o mesmo resultado da medição que aprovou o ensaio
 (20 de 20) e número de condicionamento entre 3,81·10⁶ e 4,38·10⁶.
@@ -737,7 +752,7 @@ com erro relativo abaixo de 1 %, e significa que a banda é, na prática, a do s
 justifica a convenção da Seção 4.9 de medir a detecção com a banda do sensor sozinha.
 <!-- fonte: docs/validation/banda-artigo.md -->
 
-A banda de ±1,96 σ_r conteve 94,8 % das 57 640 amostras de resíduo (20 execuções, dois canais, 1 441
+A banda de ±1,96 σ~r~ conteve 94,8 % das 57 640 amostras de resíduo (20 execuções, dois canais, 1 441
 amostras por canal), contra os 95 % nominais, com mínimo de 93,2 % e máximo de 95,9 % por execução
 e canal. A média do resíduo por execução ficou entre −0,018 K e +0,027 K. A banda está, assim,
 calibrada: nem larga a ponto de esconder um desvio, nem estreita a ponto de transformar ruído em
@@ -751,15 +766,15 @@ critério, acertou todas as sementes.
 
 **Tabela 3 – Detecção e classificação por cenário, com limiar h = 12**
 
-| Cenário | Sementes | Detectadas | Atraso até `warning` | Prazo | Hipótese esperada | Veredito |
-|---|---|---|---|---|---|---|
-| F-001 ventilador queimado (τ_o × 1,4) | 20 | 20/20 | mediana 54 min (31 a 69) | 45 min | `cooling_loss` | reprova no prazo |
-| F-002 radiador obstruído (Δθ_or × 1,15) | 20 | 20/20 | mediana 20,5 min (14 a 24) | 90 min | `cooling_loss` | aprova |
-| F-003 envelhecimento do óleo (+0,02 K/dia) | 5 | 5/5 | 5,72 dias (pior: 7,6) | 30 dias | `aging` | aprova |
-| F-004 viés de +2 K no sensor do ponto quente | 20 | 20/20 | 1 min | — | `sensor_bias`, acertada em 20/20 | aprova |
-| F-005 sobrecarga cíclica (K de pico 1,3) | 20 | 0/20 | — | alarme `critical` | — | reprova |
+| Cenário | Detectadas | Atraso até `warning` | Prazo | Hipótese esperada | Veredito |
+|---------------------|-----------------|----------------|-----------------|-----------------------|---------------|
+| F-001 ventilador queimado (τ~o~ × 1,4) | 20/20 | mediana 54 min (31 a 69) | 45 min | `cooling_loss` | reprova no prazo |
+| F-002 radiador obstruído (Δθ~or~ × 1,15) | 20/20 | mediana 20,5 min (14 a 24) | 90 min | `cooling_loss` | aprova |
+| F-003 envelhecimento do óleo (+0,02 K/dia) | 5/5 | 5,72 dias (pior: 7,6) | 30 dias | `aging` | aprova |
+| F-004 viés de +2 K no sensor do ponto quente | 20/20 | mediana 1 min (1 a 2) | — | `sensor_bias`, acertada em 20/20 | aprova |
+| F-005 sobrecarga cíclica (K de pico 1,3) | 0/20 | — | alarme `critical` | — | reprova |
 
-Fonte: elaborado pelos autores (ano). Nota: injeção às 06 h de um dia simulado, depois de um dia de
+Fonte: elaborado pelos autores, 2026. Nota: injeção às 06 h de um dia simulado, depois de um dia de
 condicionamento; o gêmeo usa os parâmetros de placa com covariância nula, de modo que a banda é o
 ruído do sensor e o resíduo carrega só a falha (Seção 4.9). A classificação é critério da
 especificação só para a F-004; o acerto nos demais cenários está no parágrafo seguinte.
@@ -774,7 +789,7 @@ envelhecimento do óleo, com 18 de 20, contra a barra de 80 % adotada; o erro na
 novo ainda tem poucas amostras, e a hipótese se corrige quando ela cresce.
 
 A falha F-001 é a que este trabalho não detecta dentro do prazo, e a causa foi identificada e medida.
-Multiplicar τ_o não muda o regime permanente, só o transitório: sob carga constante a falha é
+Multiplicar τ~o~ não muda o regime permanente, só o transitório: sob carga constante a falha é
 invisível por construção, e o que a revela é a carga se mover depois da injeção. Às 06 h, instante
 prescrito pela especificação, a carga está no vale do perfil diário (K = 0,52), e a evidência
 acumulada nos 30 min seguintes é de 1,57 desvio padrão; às 18 h, na rampa do fim da tarde, a mesma
@@ -788,16 +803,16 @@ reduz o atraso às 06 h apenas para 30 e 44 min, ao custo de quase mil vezes mai
 fixou-a no instante desfavorável.
 <!-- fonte: docs/validation/alarm-4-3.md §2 e §3; docs/validation/demo-6-4.md §4 -->
 
-A Figura 2 mostra por que essa é uma reprovação estreita e não uma falha do detector: as sementes da
+A Figura 3 mostra por que essa é uma reprovação estreita e não uma falha do detector: as sementes da
 F-001 se distribuem logo acima do prazo, enquanto os demais cenários ficam uma ou mais ordens de
 grandeza abaixo do seu.
 
-**Figura 2 – Atraso até o alarme `warning` por semente, contra o prazo de cada cenário**
+**Figura 3 – Atraso até o alarme `warning` por semente, contra o prazo de cada cenário**
 
-![Atraso de detecção por semente, em escala logarítmica. As sementes da F-001 se agrupam entre 31 e 69 min em torno do prazo de 45 min, com apenas três dentro dele, uma delas exatamente no limite; as da F-002 ficam perto de 20 min contra um prazo de 90 min; as da F-003 ficam perto de 6 dias contra 30 dias; as da F-004 alarmam em 1 a 2 min.](../validation/metrics-5-3/detection-delay.png){width=12.5cm}
+![Atraso de detecção por semente, em escala logarítmica. As sementes da F-001 se agrupam entre 31 e 69 min em torno do prazo de 45 min, com apenas três dentro dele, uma delas exatamente no limite; as da F-002 ficam perto de 20 min contra um prazo de 90 min; as da F-003 ficam perto de 6 dias contra 30 dias; as da F-004 alarmam em 1 a 2 min.](../validation/metrics-5-3/detection-delay.png){width=9.5cm}
 
-Fonte: elaborado pelos autores (ano). Nota: cada ponto é uma semente de ruído; a barra horizontal é
-o prazo do cenário na especificação. A F-005 não aparece porque não alarmou em nenhuma semente.
+Fonte: elaborado pelos autores, 2026. Nota: cada ponto é uma semente; a barra é o prazo do cenário.
+A F-005 não aparece porque não alarmou em nenhuma semente.
 <!-- fonte: docs/validation/metrics-5-3/detection-delay.csv -->
 
 A falha F-005 não é detectada por nenhum limiar, e também por razão estrutural. Planta e gêmeo
@@ -828,7 +843,7 @@ própria estimativa do ruído (Seção 5.3), e essa verificação fica como trab
      docs/validation/sigma-fuzz-5-4.md §1 e §2 -->
 
 A curva ROC foi obtida varrendo o limiar sobre o pico do escore do CUSUM dentro do prazo de cada
-cenário, com exposições sem falha da mesma duração como negativos (Figura 3). As falhas F-002,
+cenário, com exposições sem falha da mesma duração como negativos (Figura 4). As falhas F-002,
 F-003 e F-004 tiveram área sob a curva de 1,000. A F-001 teve 0,895 dentro do prazo de 45 min e
 1,000 sem prazo, o que é o achado da Seção 5.5 em outra unidade: toda semente com falha é
 separável da planta sadia, mas não a tempo, quando injetada às 06 h. Para levar a taxa de
@@ -837,21 +852,18 @@ verdadeiros positivos da F-001 em 45 min a 85 %, o limiar teria de cair para 5,2
 que não deixa resíduo; com uma única semente essa área havia saído 0,950, o que registra que uma
 semente não mede uma área sob a curva.
 
-Uma ressalva pertence a esses números: os negativos não são independentes dos positivos. Todo
-cenário parte da mesma base de sementes, e o bloco sem falha de cada semente é o contrafactual
-pareado do bloco com falha dela, o que a estatística de postos que define a área sob a curva não
-pressupõe. O pareamento reduz a variância da comparação, e não a enviesa em favor do detector, mas o
-intervalo de confiança de uma área medida assim é mais estreito do que o de uma medição com
-negativos sorteados à parte, e nenhum intervalo é dado aqui.
+Uma ressalva pertence a esses números: os negativos não são independentes dos positivos. O bloco sem
+falha de cada semente é o contrafactual pareado do bloco com falha dela, o que a estatística de
+postos que define a área não pressupõe. O pareamento não enviesa a área em favor do detector, mas
+estreita o intervalo de confiança dela, e nenhum intervalo é dado aqui.
 <!-- fonte: docs/validation/revisao-polol8-pos-merge.md §7; issue #94 -->
 
-**Figura 3 – Curvas ROC do detector por cenário, com o ponto de operação h = 12**
+**Figura 4 – Curvas ROC do detector por cenário, com o ponto de operação h = 12**
 
-![Curvas ROC por cenário. F-002, F-003 e F-004 sobem direto ao canto superior esquerdo, com área 1,000; a F-001 dentro do prazo de 45 min tem área 0,895; a F-005 acompanha a diagonal do acaso, com 0,574. O ponto cheio marca o limiar em operação, h = 12.](../validation/metrics-5-3/roc.png){width=11cm}
+![Curvas ROC por cenário. F-002, F-003 e F-004 sobem direto ao canto superior esquerdo, com área 1,000; a F-001 dentro do prazo de 45 min tem área 0,895; a F-005 acompanha a diagonal do acaso, com 0,574. O ponto cheio marca o limiar em operação, h = 12.](../validation/metrics-5-3/roc.png){width=8cm}
 
-Fonte: elaborado pelos autores (ano). Nota: o eixo vertical é a fração das sementes com falha
-alarmadas dentro da janela do cenário e o horizontal, a fração das exposições nominais de mesma
-duração. Os eixos usam ponto decimal por serem a saída direta da ferramenta de medição.
+Fonte: elaborado pelos autores, 2026. Nota: o eixo vertical é a fração das sementes com falha
+alarmadas dentro da janela e o horizontal, a das exposições nominais de mesma duração.
 <!-- fonte: docs/validation/metrics-5-3.md §2 e §3 -->
 
 ## 5.7 Vida consumida
@@ -912,7 +924,7 @@ Como trabalhos futuros, propõem-se: a regra de limite de ponto quente da norma 
 um critério de prazo para a falha de ventilador medido a partir do primeiro movimento de carga, ou
 um detector que explore a forma temporal do resíduo em vez de um viés constante; a verificação do
 ruído declarado contra o desvio quadrático médio do ensaio de identificação; a forma completa das
-equações, com as constantes k21 e k22; e o ensaio em transformador de bancada com sensor de
+equações, com as constantes k~21~ e k~22~; e o ensaio em transformador de bancada com sensor de
 temperatura real.
 
 # Contribuição dos autores
@@ -921,7 +933,7 @@ temperatura real.
 Nomes só na versão final aprovada. Preencher conforme o que cada um de fato executou. -->
 
 | Autor | Papéis CRediT | O que fez no projeto |
-|---|---|---|
+|-----------------|------------------------|---------------------------------------|
 | Autor 1 | Software; Investigação; Validação | Cliente de comunicação embarcado com tempo limite e repetição; buffer circular offline e drenagem do backlog; bancada de ensaio do enlace, com medição de deriva, tempo de ida e volta e registro das amostras |
 | Autor 2 | Conceituação; Metodologia; Software; Validação; Administração do projeto; Escrita – rascunho original | Concepção do sistema e organização do repositório e da integração contínua; planta térmica embarcada com integração de Runge-Kutta de passo fixo; camada de sensores com ruído e viés; perfil diário de carga; modelo do gêmeo no serviço; estimador de vida consumida; máquina de estados de alarme com histerese e calibração do limiar do CUSUM; árvore de decisão da hipótese de falha e calibração dos seus limiares; injeção de falhas autenticada no firmware |
 | Autor 3 | Software; Análise formal; Validação; Curadoria de dados; Visualização | Contrato e instrumentação da interface de amostragem; persistência do estado por sessão; cálculo do resíduo; identificação paramétrica completa, da projeção do ensaio aos intervalos simultâneos e à qualificação; propagação de incerteza por Monte Carlo; detector CUSUM; painel embarcado |
@@ -936,11 +948,10 @@ O mapeamento de Autor N para nome está lá, fora da versão às cegas. -->
 **Conflito de interesses.** Os autores declaram não haver conflito de interesses.
 
 **Disponibilidade dos dados.** O código-fonte do firmware e do serviço, os registros de validação dos
-ensaios e os dados brutos das execuções estão disponíveis em
-https://github.com/RukasuDesuu/hotspot-guard.
-<!-- Duas condições para esta frase. O repositório ainda é privado neste commit: ela só passa a ser
-     verdadeira quando ele for aberto. E o link identifica os autores, enquanto a submissão é às
-     cegas: na versão de avaliação ele sai e dá lugar a "disponíveis mediante solicitação". -->
+ensaios e os dados brutos das execuções estão disponíveis mediante solicitação ao autor
+correspondente.
+<!-- O repositório é público, mas o endereço dele identifica os autores, e esta é a versão de
+     avaliação às cegas. identificar.py troca esta frase pelo link na versão identificada. -->
 
 **Declaração sobre uso de inteligência artificial.** Durante a preparação deste trabalho, os autores
 utilizaram modelos de linguagem Claude (Anthropic), em especial o Claude Opus 5, como auxílio na
@@ -949,8 +960,6 @@ documentação técnica e na preparação do texto deste artigo. Após o uso, os
 editaram o conteúdo e assumem total responsabilidade pelo que foi publicado.
 <!-- Esta declaração não é opcional neste projeto: parte do código e da documentação foi escrita com
 assistência de IA. Preencher a ferramenta e a finalidade com o que de fato foi usado. -->
-
-**Agradecimentos.** [ Opcional, só na versão final, até 5 linhas. ]
 
 # Referências
 
@@ -969,14 +978,17 @@ DOOLGINDACHBAPORN, A.; CALLENDER, G.; LEWIN, P. L.; SIMONSON, E.; WILSON, G. Dat
 transformer thermal model for condition monitoring. **IEEE Transactions on Power Delivery**, v. 37,
 n. 4, p. 3133-3141, 2022. DOI: 10.1109/TPWRD.2021.3123957.
 
-INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-1:** power transformers — part 1: general.
+INTERNATIONAL ELECTROTECHNICAL COMMISSION (IEC). **IEC 60076-1:** power transformers — part 1: general.
 3. ed. Genebra: IEC, 2011.
 
-INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-2:** power transformers — part 2:
+INTERNATIONAL ELECTROTECHNICAL COMMISSION (IEC). **IEC 60076-2:** power transformers — part 2:
 temperature rise for liquid-immersed transformers. 3. ed. Genebra: IEC, 2011.
 
-INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-7:** power transformers — part 7: loading
-guide for mineral-oil-immersed power transformers. 2. ed. Genebra: IEC, 2018.
+INTERNATIONAL ELECTROTECHNICAL COMMISSION (IEC). **IEC 60076-7:** power transformers — part 7:
+loading guide for mineral-oil-immersed power transformers. 2. ed. Genebra: IEC, 2018.
+
+INTERNATIONAL ELECTROTECHNICAL COMMISSION (IEC). **IEC 60085:** electrical insulation — thermal
+evaluation and designation. 4. ed. Genebra: IEC, 2007.
 
 ISERMANN, R. **Fault-diagnosis systems:** an introduction from fault detection to fault tolerance.
 Berlin: Springer, 2006. DOI: 10.1007/3-540-30368-5.
