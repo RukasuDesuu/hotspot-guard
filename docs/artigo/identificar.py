@@ -94,6 +94,13 @@ def _notas() -> str:
     return "\n\n".join(linhas)
 
 
+# o endereço do repositório identifica os autores, então ele só existe na versão identificada
+DADOS_CEGO = """disponíveis mediante solicitação ao autor
+correspondente."""
+DADOS_IDENTIFICADO = """disponíveis em
+https://github.com/RukasuDesuu/hotspot-guard."""
+
+
 # o comentário que manda identificar os autores deixa de valer no arquivo identificado
 INSTRUCAO_CEGA = """<!-- Na versão final aprovada, substituir pelos nomes completos sem abreviações, na ordem de
 contribuição, com o orientador por último, e preencher as notas de rodapé no padrão IFSP:
@@ -114,6 +121,9 @@ def identificar(texto: str) -> str:
         "Versão identificada, gerada da versão às cegas por identificar.py.",
         1,
     )
+    if DADOS_CEGO not in texto:
+        raise SystemExit("a frase de disponibilidade dos dados mudou de forma")
+    texto = texto.replace(DADOS_CEGO, DADOS_IDENTIFICADO, 1)
     for rotulo, nome, _, _, _ in AUTORES:
         texto = texto.replace(f"| {rotulo} |", f"| {nome} |")
     return AVISO + "\n" + texto

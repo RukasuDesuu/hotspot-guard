@@ -504,6 +504,17 @@ DELAY_PNG: Final = "detection-delay.png"
 PNG_DPI: Final = 300
 
 
+def _br(value: float, casas: int = 0) -> str:
+    """Formata um número no padrão do artigo: vírgula decimal, milhar com espaço.
+
+    As figuras entram num artigo em português, cujo modelo pede essa grafia; o
+    ponto decimal do matplotlib destoa do resto do texto.
+    """
+
+    texto = f"{value:,.{casas}f}".replace(",", "\u00a0").replace(".", ",")
+    return texto
+
+
 def _round(value: float | None, digits: int = 4) -> float | None:
     return None if value is None else round(value, digits)
 
@@ -652,6 +663,7 @@ def plot(metrics: SuiteMetrics, directory: Path) -> list[Path]:
     # No display on CI or in a container; must be set before pyplot is created.
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import FuncFormatter
 
     directory.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
@@ -660,7 +672,9 @@ def plot(metrics: SuiteMetrics, directory: Path) -> list[Path]:
     figure, axes = plt.subplots(figsize=(6.0, 5.5))
     axes.plot([0.0, 1.0], [0.0, 1.0], color="0.7", linestyle=":", linewidth=1.0, label="aleatório")
     for m in curves:
-        label = f"{m.id} AUC {m.roc.auc:.3f} ({m.exposure_s / 60:.0f} min)"
+        auc = m.roc.auc
+        assert auc is not None  # garantido pelo filtro de `curves`
+        label = f"{m.id} AUC {_br(auc, 3)} ({_br(m.exposure_s / 60)} min)"
         (line,) = axes.plot(m.roc.fpr, m.roc.tpr, linewidth=1.6, label=label)
         if m.roc_unbounded is not None and m.roc_unbounded.auc is not None:
             axes.plot(
@@ -669,17 +683,26 @@ def plot(metrics: SuiteMetrics, directory: Path) -> list[Path]:
                 linewidth=1.1,
                 linestyle="--",
                 color=line.get_color(),
-                label=f"{m.id} sem prazo: AUC {m.roc_unbounded.auc:.3f}",
+                label=f"{m.id} sem prazo: AUC {_br(m.roc_unbounded.auc, 3)}",
             )
         if m.tpr is not None and m.fpr is not None:
             # The operating point is where h sits today, so a curve that looks
             # good at some threshold cannot be read as the shipped detector.
             axes.plot([m.fpr], [m.tpr], marker="o", markersize=5, color=line.get_color())
-    axes.set_xlabel("FPR — fração das exposições nominais de mesma duração")
-    axes.set_ylabel("TPR — fração das sementes com falha dentro da janela")
+    # Duas linhas: o nome por extenso da sigla não cabe numa só sem ser cortado.
+    axes.set_xlabel(
+        "Taxa de falsos positivos (FPR)\nfração das exposições nominais de mesma duração",
+        fontsize=9,
+    )
+    axes.set_ylabel(
+        "Taxa de verdadeiros positivos (TPR)\nfração das sementes com falha dentro da janela",
+        fontsize=9,
+    )
     axes.set_title(f"ROC do CUSUM por cenário (ponto: h = {metrics.h:g})")
     axes.set_xlim(-0.02, 1.02)
     axes.set_ylim(-0.02, 1.02)
+    axes.xaxis.set_major_formatter(FuncFormatter(lambda v, _: _br(v, 1)))
+    axes.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _br(v, 1)))
     axes.grid(alpha=0.3)
     axes.legend(loc="lower right", fontsize=8)
     figure.tight_layout()
@@ -707,11 +730,14 @@ def plot(metrics: SuiteMetrics, directory: Path) -> list[Path]:
         [f"{m.id}\n{len(m.seeds)} semente{'s' if len(m.seeds) != 1 else ''}" for m in delayed],
         fontsize=8,
     )
-    axes.set_ylabel("atraso até `warning` (min)")
+    axes.set_ylabel("atraso até o alarme warning (min)")
     # Symlog and not log: a log axis cannot draw a delay of 0 min, which is what
     # a seed alarmed on the first scored sample after the injection measures.
     axes.set_yscale("symlog", linthresh=1.0)
-    axes.set_title("Atraso de detecção por semente (vermelho: prazo da spec §9)")
+    # Nenhum atraso é negativo: sem este corte, metade da figura fica vazia e as
+    # amostras se achatam na metade de cima.
+    axes.set_ylim(bottom=0.0)
+    axes.set_title("Atraso de detecção por semente (vermelho: prazo de referência)")
     axes.grid(alpha=0.3, axis="y")
     figure.tight_layout()
     figure.savefig(directory / DELAY_PNG, dpi=PNG_DPI)
