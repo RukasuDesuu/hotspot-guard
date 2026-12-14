@@ -8,7 +8,7 @@ Escrito na forma de avaliação às cegas: sem nomes, instituição ou câmpus n
 
 # GÊMEO DIGITAL DE UM TRANSFORMADOR DE POTÊNCIA PARA DETECÇÃO DE FALHAS INCIPIENTES POR CUSUM SOBRE O RESÍDUO TÉRMICO
 
-Autor 1<sup>1</sup>, Autor 2<sup>2</sup>, Autor 3<sup>3</sup>, Orientador<sup>4</sup>
+Autor 1, Autor 2, Autor 3, Orientador
 
 <!-- Na versão final aprovada, substituir pelos nomes completos sem abreviações, na ordem de
 contribuição, com o orientador por último, e preencher as notas de rodapé no padrão IFSP:
@@ -188,7 +188,7 @@ operação.
 **Quadro 1 – Grandezas do modelo térmico**
 
 | Símbolo | Grandeza | Unidade |
-|---|---|---|
+|--------------|-----------------------------------------------|-------------------|
 | θ~o~ | Temperatura do óleo de topo | K |
 | θ~a~ | Temperatura ambiente | K |
 | Δθ~h~ | Gradiente entre o ponto quente do enrolamento e o óleo de topo | K |
@@ -330,7 +330,7 @@ entre eles.
 
 **Figura 1 – Diagrama de blocos do sistema**
 
-![Diagrama de blocos: à esquerda a planta no microcontrolador, com perfil de carga, modelo térmico, sensores, cliente HTTP e painel; à direita o gêmeo no serviço HTTP, com modelo nominal, resíduo, banda de incerteza, CUSUM, alarme, hipótese e estimador de vida; entre os dois, o envio de uma amostra por passo e a resposta, que não realimenta a planta.](figuras/figura-1-diagrama-blocos.png){width=13cm}
+![Diagrama de blocos: à esquerda a planta no microcontrolador, com perfil de carga, modelo térmico, sensores, cliente HTTP e painel; à direita o gêmeo no serviço HTTP, com modelo nominal, resíduo, banda de incerteza, CUSUM, alarme, hipótese e estimador de vida; entre os dois, o envio de uma amostra por passo e a resposta, que não realimenta a planta.](figuras/figura-1-diagrama-blocos.png){width=12cm}
 
 Fonte: elaborado pelos autores, 2026. Nota: a injeção de falhas atua apenas sobre a planta, e o
 ensaio de identificação fixa os parâmetros do gêmeo antes de a detecção ser habilitada.
@@ -355,7 +355,7 @@ ventiladores (F), o que é o que torna possível a falha de ventilador da Seçã
 **Tabela 1 – Parâmetros de placa da unidade de referência**
 
 | Símbolo | Valor | Descrição | Origem |
-|---|---|---|---|
+|--------------|---------------|------------------------|---------------------------|
 | τ~o~ | 9 000 s (150 min) | Constante de tempo do óleo | Tabela 4, coluna ONAF de média potência |
 | τ~w~ | 420 s (7 min) | Constante de tempo do enrolamento | Tabela 4, coluna ONAF de média potência |
 | Δθ~or~ | 55 K | Elevação nominal do óleo | específico da unidade, de ensaio de aquecimento (8.1.2) |
@@ -482,7 +482,7 @@ o requisito de 2 s. A Figura 2 mostra o painel durante um episódio de falha.
 
 **Figura 2 – Painel embarcado durante a falha F-001, 46 min após a injeção**
 
-![Painel do firmware: no topo, o card de detecção em vermelho com "Crítico: desvio sustentado" e a hipótese de perda parcial de refrigeração; abaixo, o gráfico de resíduo com a banda de mais ou menos 1,96 sigma e os dois acumuladores do CUSUM, um dos quais sobe em rampa a partir do instante da falha.](figuras/figura-2-painel.png){width=13cm}
+![Painel do firmware: no topo, o card de detecção em vermelho com "Crítico: desvio sustentado" e a hipótese de perda parcial de refrigeração; abaixo, o gráfico de resíduo com a banda de mais ou menos 1,96 sigma e os dois acumuladores do CUSUM, um dos quais sobe em rampa a partir do instante da falha.](figuras/figura-2-painel.png){width=11cm}
 
 Fonte: elaborado pelos autores, 2026. Nota: captura da gravação de demonstração da Seção 5.5, com a
 F-001 injetada às 18 h; a página é a servida pelo firmware, sem alterações. Dela foram recortados,
@@ -724,14 +724,17 @@ quatro juntos em todas.
 
 **Tabela 2 – Recuperação dos parâmetros térmicos em 20 execuções do ensaio de identificação**
 
-| Parâmetro | Valor verdadeiro | Média das estimativas | Desvio padrão entre execuções | Meia-largura média, marginal | Meia-largura média, simultânea | Execuções cobertas, marginal / simultâneo |
-|---|---|---|---|---|---|---|
+| Parâmetro | Valor real | Média | Desvio | Marginal | Simultânea | Cobertas |
+|----------------|------------|-------------|-------------|---------------|-----------------|---------------|
 | τ~o~ | 9 720 s | 9 721,0 s | 11,6 s | 20,0 s | 25,5 s | 19 / 20 |
 | τ~w~ | 394,8 s | 395,0 s | 3,1 s | 6,4 s | 8,2 s | 20 / 20 |
 | Δθ~or~ | 57,2 K | 57,196 K | 0,009 K | 0,018 K | 0,023 K | 18 / 20 |
 | Δθ~hr~ | 21,85 K | 21,856 K | 0,009 K | 0,022 K | 0,028 K | 19 / 20 |
 
-Fonte: elaborado pelos autores, 2026. Nota: sementes de ruído 0 a 19; intervalos de 95 %, os
+Fonte: elaborado pelos autores, 2026. Nota: "Média" e "Desvio" são a média e o desvio padrão das
+estimativas entre as execuções; "Marginal" e "Simultânea" são as meias-larguras médias dos
+intervalos de confiança; "Cobertas" é o número de execuções em que o intervalo marginal e o
+simultâneo contêm o valor real. Sementes de ruído 0 a 19; intervalos de 95 %, os
 simultâneos com correção de Bonferroni sobre os quatro parâmetros. Valores de uma reexecução da
 bateria sobre a versão final do código, com o mesmo resultado da medição que aprovou o ensaio
 (20 de 20) e número de condicionamento entre 3,81·10⁶ e 4,38·10⁶.
@@ -763,13 +766,13 @@ critério, acertou todas as sementes.
 
 **Tabela 3 – Detecção e classificação por cenário, com limiar h = 12**
 
-| Cenário | Sementes | Detectadas | Atraso até `warning` | Prazo | Hipótese esperada | Veredito |
-|---|---|---|---|---|---|---|
-| F-001 ventilador queimado (τ~o~ × 1,4) | 20 | 20/20 | mediana 54 min (31 a 69) | 45 min | `cooling_loss` | reprova no prazo |
-| F-002 radiador obstruído (Δθ~or~ × 1,15) | 20 | 20/20 | mediana 20,5 min (14 a 24) | 90 min | `cooling_loss` | aprova |
-| F-003 envelhecimento do óleo (+0,02 K/dia) | 5 | 5/5 | 5,72 dias (pior: 7,6) | 30 dias | `aging` | aprova |
-| F-004 viés de +2 K no sensor do ponto quente | 20 | 20/20 | mediana 1 min (1 a 2) | — | `sensor_bias`, acertada em 20/20 | aprova |
-| F-005 sobrecarga cíclica (K de pico 1,3) | 20 | 0/20 | — | alarme `critical` | — | reprova |
+| Cenário | Detectadas | Atraso até `warning` | Prazo | Hipótese esperada | Veredito |
+|---------------------|-----------------|----------------|-----------------|-----------------------|---------------|
+| F-001 ventilador queimado (τ~o~ × 1,4) | 20/20 | mediana 54 min (31 a 69) | 45 min | `cooling_loss` | reprova no prazo |
+| F-002 radiador obstruído (Δθ~or~ × 1,15) | 20/20 | mediana 20,5 min (14 a 24) | 90 min | `cooling_loss` | aprova |
+| F-003 envelhecimento do óleo (+0,02 K/dia) | 5/5 | 5,72 dias (pior: 7,6) | 30 dias | `aging` | aprova |
+| F-004 viés de +2 K no sensor do ponto quente | 20/20 | mediana 1 min (1 a 2) | — | `sensor_bias`, acertada em 20/20 | aprova |
+| F-005 sobrecarga cíclica (K de pico 1,3) | 0/20 | — | alarme `critical` | — | reprova |
 
 Fonte: elaborado pelos autores, 2026. Nota: injeção às 06 h de um dia simulado, depois de um dia de
 condicionamento; o gêmeo usa os parâmetros de placa com covariância nula, de modo que a banda é o
@@ -806,7 +809,7 @@ grandeza abaixo do seu.
 
 **Figura 3 – Atraso até o alarme `warning` por semente, contra o prazo de cada cenário**
 
-![Atraso de detecção por semente, em escala logarítmica. As sementes da F-001 se agrupam entre 31 e 69 min em torno do prazo de 45 min, com apenas três dentro dele, uma delas exatamente no limite; as da F-002 ficam perto de 20 min contra um prazo de 90 min; as da F-003 ficam perto de 6 dias contra 30 dias; as da F-004 alarmam em 1 a 2 min.](../validation/metrics-5-3/detection-delay.png){width=10.5cm}
+![Atraso de detecção por semente, em escala logarítmica. As sementes da F-001 se agrupam entre 31 e 69 min em torno do prazo de 45 min, com apenas três dentro dele, uma delas exatamente no limite; as da F-002 ficam perto de 20 min contra um prazo de 90 min; as da F-003 ficam perto de 6 dias contra 30 dias; as da F-004 alarmam em 1 a 2 min.](../validation/metrics-5-3/detection-delay.png){width=9.5cm}
 
 Fonte: elaborado pelos autores, 2026. Nota: cada ponto é uma semente; a barra é o prazo do cenário.
 A F-005 não aparece porque não alarmou em nenhuma semente.
@@ -857,7 +860,7 @@ estreita o intervalo de confiança dela, e nenhum intervalo é dado aqui.
 
 **Figura 4 – Curvas ROC do detector por cenário, com o ponto de operação h = 12**
 
-![Curvas ROC por cenário. F-002, F-003 e F-004 sobem direto ao canto superior esquerdo, com área 1,000; a F-001 dentro do prazo de 45 min tem área 0,895; a F-005 acompanha a diagonal do acaso, com 0,574. O ponto cheio marca o limiar em operação, h = 12.](../validation/metrics-5-3/roc.png){width=9cm}
+![Curvas ROC por cenário. F-002, F-003 e F-004 sobem direto ao canto superior esquerdo, com área 1,000; a F-001 dentro do prazo de 45 min tem área 0,895; a F-005 acompanha a diagonal do acaso, com 0,574. O ponto cheio marca o limiar em operação, h = 12.](../validation/metrics-5-3/roc.png){width=8cm}
 
 Fonte: elaborado pelos autores, 2026. Nota: o eixo vertical é a fração das sementes com falha
 alarmadas dentro da janela e o horizontal, a das exposições nominais de mesma duração.
@@ -930,7 +933,7 @@ temperatura real.
 Nomes só na versão final aprovada. Preencher conforme o que cada um de fato executou. -->
 
 | Autor | Papéis CRediT | O que fez no projeto |
-|---|---|---|
+|-----------------|------------------------|---------------------------------------|
 | Autor 1 | Software; Investigação; Validação | Cliente de comunicação embarcado com tempo limite e repetição; buffer circular offline e drenagem do backlog; bancada de ensaio do enlace, com medição de deriva, tempo de ida e volta e registro das amostras |
 | Autor 2 | Conceituação; Metodologia; Software; Validação; Administração do projeto; Escrita – rascunho original | Concepção do sistema e organização do repositório e da integração contínua; planta térmica embarcada com integração de Runge-Kutta de passo fixo; camada de sensores com ruído e viés; perfil diário de carga; modelo do gêmeo no serviço; estimador de vida consumida; máquina de estados de alarme com histerese e calibração do limiar do CUSUM; árvore de decisão da hipótese de falha e calibração dos seus limiares; injeção de falhas autenticada no firmware |
 | Autor 3 | Software; Análise formal; Validação; Curadoria de dados; Visualização | Contrato e instrumentação da interface de amostragem; persistência do estado por sessão; cálculo do resíduo; identificação paramétrica completa, da projeção do ensaio aos intervalos simultâneos e à qualificação; propagação de incerteza por Monte Carlo; detector CUSUM; painel embarcado |

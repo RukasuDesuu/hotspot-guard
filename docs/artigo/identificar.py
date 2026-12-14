@@ -49,7 +49,9 @@ AUTORES = (
     ),
 )
 
-ASSINATURA_CEGA = "Autor 1<sup>1</sup>, Autor 2<sup>2</sup>, Autor 3<sup>3</sup>, Orientador<sup>4</sup>"
+# sem chamadas de nota: a versão às cegas não traz as notas de identificação,
+# e o marcador solto sai como dígito colado ao rótulo ("Autor 11")
+ASSINATURA_CEGA = "Autor 1, Autor 2, Autor 3, Orientador"
 
 AVISO = """<!--
 GERADO por identificar.py a partir de artigo.md — não editar à mão: a próxima

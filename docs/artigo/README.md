@@ -17,16 +17,34 @@ seções e a numeração do modelo. A conversão para o `.docx` é o último pas
 estiver fechado:
 
 ```bash
-pandoc -f markdown-implicit_figures docs/artigo/artigo.md -o artigo.docx \
-  --reference-doc=Modelo_Artigo_Tecnico-Cientifico_IFSP-SJC.docx
+python3 docs/artigo/converter.py docs/artigo/artigo.md artigo.docx \
+  --reference-doc Modelo_Artigo_Tecnico-Cientifico_IFSP-SJC.docx
 ```
 
-O `-f markdown-implicit_figures` não é enfeite: sem ele o pandoc repete o texto alternativo de cada
-imagem como uma segunda legenda, abaixo da figura, ao lado da legenda que o `.md` já escreve.
+O `converter.py` chama o pandoc e corrige três coisas do modelo que não saem dele: centraliza o
+título do artigo sem centralizar os demais títulos de nível 1, põe nas tabelas o fio de cima, o fio
+sob o cabeçalho e o de baixo, e alinha a lista de referências à esquerda (ABNT NBR 6023). Ele
+também estica as tabelas até a largura útil da página: o pandoc fixa a grade em 7 920 twips, a
+largura que ele supõe para o texto, e quem honra a grade em vez da marca de 100 % deixa a tabela
+estreita e quebra palavra ao meio.
+
+O `-f markdown-implicit_figures` que ele passa não é enfeite: sem ele o pandoc repete o texto
+alternativo de cada imagem como uma segunda legenda, abaixo da figura.
+
+A largura de cada coluna vem do número de traços da linha separadora da tabela no `.md`, em
+proporção: uma coluna mais estreita que a sua maior palavra quebra a palavra ao meio, e é por isso
+que as separadoras não são `|---|---|`. Conte uns dois caracteres de folga por lado, para o recuo
+da célula, e mais um terço para o que estiver em fonte monoespaçada.
 
 A `--reference-doc` leva os estilos do modelo para a saída. Ainda assim, confira à mão no Word o
-que o pandoc não garante: numeração das equações, legendas, notas de rodapé dos autores e a
-contagem de páginas.
+que nem o pandoc nem o script garantem: a numeração das equações à direita, o rodapé com o número
+da página (é um campo, e nenhuma API o insere) e a contagem de páginas.
+
+A versão identificada sai da às cegas por [`identificar.py`](identificar.py), que troca a
+assinatura pelos nomes, escreve as notas de rodapé de identificação e devolve o endereço do
+repositório na declaração de disponibilidade dos dados. O e-mail institucional dos alunos não é
+versionado: vem em `--contatos <arquivo>`, uma linha `Autor 1=email` por autor, da ficha oficial na
+pasta 04 do Drive. Sem o arquivo, o e-mail sai como lacuna visível.
 
 ## Regras de formato do modelo
 
