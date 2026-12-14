@@ -939,9 +939,10 @@ O mapeamento de Autor N para nome está lá, fora da versão às cegas. -->
 ensaios e os dados brutos das execuções estão disponíveis em [ link do repositório ].
 
 **Declaração sobre uso de inteligência artificial.** Durante a preparação deste trabalho, os autores
-utilizaram [ nome da ferramenta ] para [ finalidade: implementação de parte do código, revisão de
-código e redação de documentação ]. Após o uso, os autores revisaram e editaram o conteúdo e assumem
-total responsabilidade pelo que foi publicado.
+utilizaram modelos de linguagem Claude (Anthropic), em especial o Claude Opus 5, para
+implementação de parte do código do firmware e do serviço, revisão de código, redação da
+documentação técnica e preparação do texto deste artigo. Após o uso, os autores revisaram e
+editaram o conteúdo e assumem total responsabilidade pelo que foi publicado.
 <!-- Esta declaração não é opcional neste projeto: parte do código e da documentação foi escrita com
 assistência de IA. Preencher a ferramenta e a finalidade com o que de fato foi usado. -->
 
