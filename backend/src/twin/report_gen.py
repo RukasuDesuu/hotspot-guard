@@ -40,6 +40,8 @@ import argparse
 import base64
 import json
 import logging
+import os
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterable, Mapping, Sequence
@@ -276,27 +278,44 @@ class TwinSnapshot:
     t_s: float | None
     rms_k: float | None
     condition_jtj: float | None
+    # A candidate that is not the active fit: a trial still running, or one the
+    # ±10 % qualification refused. `None` when the latest trial is the active one.
+    pending_candidate: str | None
 
     @property
     def identified(self) -> bool:
-        """Whether these parameters came from a fit, not from a stand-in.
+        """Whether the **active** parameters came from a fit, not a stand-in.
 
-        `qualified` is not enough, and neither are the intervals: the suite's
-        own activation (`suite_run.activate_nominal_fit`) writes the nameplate
-        with unit intervals and a **zero** covariance through the shipped
-        activation path, so a store it touched would otherwise read here as an
-        identified transformer. The covariance is what `J^T J` leaves behind,
-        so it is what the question turns on.
+        The intervals are not enough: the suite's own activation
+        (`suite_run.activate_nominal_fit`) writes the nameplate with unit
+        intervals and a **zero** covariance through the shipped activation path,
+        so a store it touched would otherwise read here as an identified
+        transformer. The covariance is what `J^T J` leaves behind, so it is what
+        the question turns on.
+
+        The session's `status` is deliberately *not* part of it: opening a
+        re-identification sets it to `unidentified` and a rejected candidate to
+        `rejected`, both while the previous fit stays active (`twin.storage`),
+        so testing it called a real identified twin a stand-in (review of
+        #116). The pending or rejected candidate is reported separately.
         """
-        return self.status == "qualified" and self.confidence_95 is not None and self.has_covariance
+        return self.confidence_95 is not None and self.has_covariance
 
 
 def twin_snapshot(db: Path, session_id: str) -> TwinSnapshot:
-    """Read the active parameters, intervals and accumulated life of a session."""
-    with TwinStore(db) as store, store.read_snapshot():
+    """Read the active parameters, intervals and accumulated life of a session.
+
+    Read-only: the report describes a run somebody else recorded, and opening
+    the store the normal way created the file on a typo and ran migrations over
+    it (review of #116).
+    """
+    if not Path(db).is_file():
+        raise ReportError(f"{db}: no such twin store")
+    with TwinStore(db, read_only=True) as store, store.read_snapshot():
         state = store.load(session_id)
         session_model: SessionModel = store.load_model(session_id)
     candidate = session_model.candidate
+    active = session_model.active
     covariance = session_model.covariance
     return TwinSnapshot(
         db=db,
@@ -308,8 +327,14 @@ def twin_snapshot(db: Path, session_id: str) -> TwinSnapshot:
         has_covariance=covariance is not None and any(any(row) for row in covariance),
         life_consumed_h=None if state is None else state.life_consumed_s / 3600.0,
         t_s=None if state is None else state.t,
-        rms_k=None if candidate is None else candidate.rms_k,
-        condition_jtj=None if candidate is None else candidate.condition_jtj,
+        # From the *active* trial, which is the fit these parameters came from.
+        rms_k=None if active is None else active.rms_k,
+        condition_jtj=None if active is None else active.condition_jtj,
+        pending_candidate=(
+            None
+            if candidate is None or (active is not None and candidate.trial_id == active.trial_id)
+            else f"{candidate.status} (ensaio {candidate.trial_id})"
+        ),
     )
 
 
@@ -342,7 +367,10 @@ def git_commit(repo: Path = _REPO) -> tuple[str | None, bool]:
             timeout=30,
         ).stdout.strip()
         status = subprocess.run(
-            ["git", "-C", str(repo), "status", "--porcelain"],
+            # `--untracked-files=no`: the run's own log, metrics and reports land
+            # inside the checkout, and counting them made every report `-dirty`
+            # (review of #116). What the stamp is about is tracked changes.
+            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
             capture_output=True,
             text=True,
             check=True,
@@ -403,9 +431,7 @@ def life_figure(run: RunLog, directory: Path) -> Path | None:
                 label="baseline nominal" if index == 0 else "_nolegend_",
             )
     axes.set_xticks(range(len(drawn)))
-    axes.set_xticklabels(
-        [f"{s.id}\n{len(s.life_consumed_h)} sementes" for s in drawn], fontsize=8
-    )
+    axes.set_xticklabels([f"{s.id}\n{len(s.life_consumed_h)} sementes" for s in drawn], fontsize=8)
     axes.set_ylabel("vida consumida na janela (h)")
     axes.set_title("Vida consumida por semente (vermelho: planta nominal)")
     axes.grid(alpha=0.3, axis="y")
@@ -470,9 +496,7 @@ code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.5pt; }
 
 
 def _verdict(passed: bool) -> str:
-    return (
-        '<span class="pass">PASSOU</span>' if passed else '<span class="fail">REPROVOU</span>'
-    )
+    return '<span class="pass">PASSOU</span>' if passed else '<span class="fail">REPROVOU</span>'
 
 
 def _absent(reason: str) -> str:
@@ -526,6 +550,15 @@ def _params_table(snapshot: TwinSnapshot | None) -> str:
             f"<td class='num'>{deviation:+.1f} %</td></tr>"
         )
     status = escape(snapshot.status)
+    pending = (
+        ""
+        if snapshot.pending_candidate is None
+        else (
+            " Há uma re-identificação mais recente que não está ativa: "
+            f"<code>{escape(snapshot.pending_candidate)}</code> — "
+            "os parâmetros abaixo são os do ajuste ativo."
+        )
+    )
     if snapshot.identified:
         origin = "ajuste por mínimos quadrados (spec §7)"
     elif snapshot.confidence_95 is None:
@@ -537,12 +570,10 @@ def _params_table(snapshot: TwinSnapshot | None) -> str:
         )
     return (
         f"<p>Sessão <code>{escape(snapshot.session_id)}</code>, revisão {snapshot.revision}, "
-        f"qualificação <code>{status}</code>. Origem: {origin}. "
+        f"qualificação <code>{status}</code>. Origem: {origin}.{pending} "
         f"Fonte: <code>{escape(str(snapshot.db))}</code>.</p>"
         "<table><tr><th>Parâmetro</th><th>Valor</th><th>Unidade</th>"
-        "<th>IC 95 % marginal</th><th>vs. placa</th></tr>"
-        + "".join(rows)
-        + "</table>"
+        "<th>IC 95 % marginal</th><th>vs. placa</th></tr>" + "".join(rows) + "</table>"
         f"<p>RMS do ajuste: {_fmt(snapshot.rms_k, 4, 'não registrado')} K · "
         f"cond(JᵀJ): {_fmt(snapshot.condition_jtj, 4, 'não registrado')} · "
         f"vida acumulada da sessão: {_fmt(snapshot.life_consumed_h, 4, 'sem estado')} h "
@@ -652,7 +683,9 @@ def _metrics_table(run: RunLog) -> str:
         f"({escape(str(_int(metrics.get('nominal_runs')) or 0))} runs de controle).</p>"
         "<table><tr><th>Cenário</th><th>Janela</th><th>AUC</th><th>AUC s/ prazo</th>"
         "<th>TPR</th><th>FPR</th><th>Atraso mediano</th><th>Pior atraso</th>"
-        "<th>Positivos/negativos</th></tr>" + "".join(rows) + "</table>"
+        "<th>Positivos/negativos</th></tr>"
+        + "".join(rows)
+        + "</table>"
         + (f'<p class="sub">{" ".join(tail)}</p>' if tail else "")
         + f'<p class="note">O ✓/✗ ao lado da AUC compara com a barra do Gate 5 → 6 '
         f"(AUC &gt; {GATE_5_6_AUC:g} em {escape(', '.join(GATE_5_6_SCENARIOS))}). "
@@ -668,11 +701,7 @@ def _life_section(run: RunLog) -> str:
             continue
         values = scenario.life_consumed_h
         baseline = scenario.baseline_life_h
-        ratio = (
-            max(values) / baseline
-            if baseline is not None and baseline > 0.0
-            else None
-        )
+        ratio = max(values) / baseline if baseline is not None and baseline > 0.0 else None
         rows.append(
             f"<tr><td>{escape(scenario.id)}</td>"
             f"<td class='num'>{min(values):.4g}</td>"
@@ -712,9 +741,7 @@ def _known_failures_section(run: RunLog) -> str:
         ("toleradas que voltaram a passar", stale),
     ):
         if keys:
-            items.append(
-                f"<li>{escape(label)}: <code>{escape(', '.join(keys))}</code></li>"
-            )
+            items.append(f"<li>{escape(label)}: <code>{escape(', '.join(keys))}</code></li>")
     body = "<ul>" + "".join(items) + "</ul>" if items else "<p>Nada a tolerar.</p>"
     return (
         "<h2>Baseline de falhas conhecidas</h2>"
@@ -800,9 +827,17 @@ def write_pdf(html: str, out: Path) -> Path:
         # without it raises OSError here and not ImportError.
         raise ReportError(f"weasyprint não disponível: {error}") from error
     out.parent.mkdir(parents=True, exist_ok=True)
+    # Into a neighbour and then renamed: `GET /report/latest` serves whatever is
+    # newest in the directory, and weasyprint writing straight to the final name
+    # let a request read a half-rendered PDF (review of #116).
     # base_url anchors nothing today (every image is a data URI), but it keeps
     # a future relative asset resolving beside the output instead of the cwd.
-    HTML(string=html, base_url=str(out.parent)).write_pdf(target=str(out))
+    partial = out.with_name(f".{out.name}.partial")
+    try:
+        HTML(string=html, base_url=str(out.parent)).write_pdf(target=str(partial))
+        os.replace(partial, out)
+    finally:
+        partial.unlink(missing_ok=True)
     return out
 
 
@@ -843,16 +878,21 @@ def build(
     if directory is not None:
         from twin.metrics import DELAY_PNG, ROC_PNG
 
+        # Only the figures *this* run wrote: the files are named after nothing
+        # and a directory reused between runs made a report embed the previous
+        # run's ROC (review of #116). `run.metrics` is what the log's `metrics`
+        # event listed; a run without that event gets no figures.
+        produced = {_str(name) for name in _seq((run.metrics or {}).get("files")) if _str(name)}
         figures = [
             (path, caption)
             for name, caption in (
                 (ROC_PNG, "ROC do CUSUM por cenário, com o ponto de operação em h"),
                 (DELAY_PNG, "Atraso até `warning` por semente, contra o prazo da spec §9"),
             )
-            if (path := directory / name).is_file()
+            if name in produced and (path := directory / name).is_file()
         ]
         if not figures:
-            _log.warning("no 5.3 figures in %s", directory)
+            _log.warning("no 5.3 figures of this run in %s", directory)
     snapshot = None if db is None else twin_snapshot(db, session_id)
     stamp = provenance() if stamp is None else stamp
     # The life figure goes beside the other two when there is a metrics
@@ -923,7 +963,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             html_too=args.html,
             stamp=stamp,
         )
-    except ReportError as error:
+    except (ReportError, OSError, sqlite3.Error, ValueError, KeyError) as error:
+        # Not only `ReportError`: a missing log, a `--db` that is not a store, a
+        # broken matplotlib — all of them are "the report could not be built",
+        # which is the documented exit code 2 and not a traceback (review of #116).
         print(f"report_gen: {error}", file=sys.stderr)
         return 2
     for path in written:

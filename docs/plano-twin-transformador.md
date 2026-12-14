@@ -518,7 +518,7 @@ O código é `twin.sigma_fuzz` (`python -m twin.sigma_fuzz`), e a bateria é
   `max_per_30_days: 1.0` saem de `suite/scenarios/N-001.yaml` e o veredito é o
   `twin.criteria.evaluate` da 5.2, com o σ do sensor sorteado por semente no lugar do valor de
   placa. A #79 é uma barra escrita em dois lugares, e ela não se repete aqui.
-- **σ é sorteado log-uniforme em [0,10; 0,60] K**, um fator de dois para cada lado da placa de
+- **σ é sorteado log-uniforme em [0,15; 0,60] K**, um fator de dois para cada lado da placa de
   0,3 K da spec §5. O que um σ faz ao detector é a sua **razão** para o σ declarado, não a
   diferença — por isso um fator, e não um intervalo linear. Um `default_rng` único sorteia o vetor,
   então o σ da semente *i* se reproduz do número da semente (DoD da 5.4) e `--seeds 8` mede oito
@@ -538,7 +538,7 @@ O código é `twin.sigma_fuzz` (`python -m twin.sigma_fuzz`), e a bateria é
   erro (o `rms_k` do ensaio, que sob planta sadia é o próprio σ do sensor). Comparar os dois é
   mudança de contrato e fica como item na #94.
 - **A bateria declara a sua própria taxa de reprovação.** A 0,30 por 30 dias, a barra admite até 3
-  episódios nos 100 dias somados e um detector correto reprova em ~1 % das execuções. Declarado, e
+  episódios nos 100 dias somados e um detector correto reprova em ~1,9 % dos sorteios. Declarado, e
   não escondido, como a 5.2 fez com os outros critérios.
 
 ### Decisões da 5.5 (medidas, não escolhidas)

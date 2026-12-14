@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from twin.alarm import Alarm
+from twin.detect import CUSUM_RESET_GAP_S
 from twin.diagnose import FaultHypothesis
 from twin.scenario import (
     AlarmReached,
@@ -55,10 +56,51 @@ DAY_S: Final = 86_400.0
 
 # `Alarm` is a StrEnum, so "at least warning" needs an order of its own.
 _SEVERITY: Final[dict[Alarm, int]] = {Alarm.none: 0, Alarm.warning: 1, Alarm.critical: 2}
+# The outcome kind a run shorter than its scenario reports under, so that a
+# baseline (5.5) can never tolerate it as if it were a measured criterion.
+SEEDS_KIND: Final = "seeds_run"
 
 
 def at_least(alarm: Alarm, level: Alarm) -> bool:
     return _SEVERITY[alarm] >= _SEVERITY[level]
+
+
+def cadence_s(times: Sequence[float]) -> float:
+    """A run's sampling period: the median gap, robust to a lost sample."""
+    gaps = [b - a for a, b in zip(times, times[1:], strict=False) if b > a]
+    return statistics.median(gaps) if gaps else 0.0
+
+
+def scored_exposure_s(steps: Sequence[Step], *, reset_gap_s: float = CUSUM_RESET_GAP_S) -> float:
+    """Simulated time the detector scored over `steps`.
+
+    One rule for the whole repository, because the false-alarm rate of spec §9
+    is counted here and the FPR of 5.3 is counted in `twin.metrics`, and the
+    review of #114 found them dividing the same episodes by two different
+    spans.
+
+    A contiguous stretch of scored steps counts from its first sample to one
+    cadence past its last, because a sample stands for the interval it opens:
+    1,440 samples a minute apart are a day of exposure, not a day minus a
+    minute. Two steps further apart than `reset_gap_s` are not contiguous —
+    that is where the route restarts the accumulators and the settling grace
+    (`twin.detect.CUSUM_RESET_GAP_S`), so no evidence crossed the hole and the
+    time inside it is nobody's denominator. The constant is the route's own and
+    no longer inferred from the run's own median, which called contiguous any
+    pair inside two medians and made the rate optimistic on a slow recording.
+    """
+    scored = [step.t for step in steps if step.scored]
+    if not scored:
+        return 0.0
+    dt = cadence_s([step.t for step in steps])
+    total = 0.0
+    start = previous = scored[0]
+    for t in scored[1:]:
+        if t - previous > reset_gap_s:
+            total += previous - start + dt
+            start = t
+        previous = t
+    return total + previous - start + dt
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,43 +150,48 @@ class SeedRun:
         """Simulated time the detector scored inside the window.
 
         Time, not a count times the cadence, and only the time it actually
-        scored: the sum of the gaps between *consecutive* scored steps, so a
-        stretch in the middle that the detector did not score — the settling
-        grace it restarts after a dropped sample (#67/#68, the Wokwi leg) — is
-        not in the denominator of a false-alarm rate. Reading the span from the
-        first to the last scored step instead counted that stretch and made the
-        rate optimistic, which is what the review of #111 found.
+        scored: `scored_exposure_s` sums the contiguous stretches of scored
+        steps, so a stretch in the middle that the detector did not score — the
+        settling grace it restarts after a dropped sample (#67/#68, the Wokwi
+        leg) — is not in the denominator of a false-alarm rate.
 
-        A pair separated by more than two cadences contributes nothing. Two is
-        where the route resets the accumulators (`CUSUM_RESET_GAP_S`, two
-        sample periods), so beyond it no evidence crossed the hole. The cadence
-        is the run's own — the median spacing of its steps — and not that
-        constant, so that a recording at another rate is still measured against
-        itself; the two agree on every path that exists today, because the
-        firmware posts at the profile step. They would part on a recording
-        slower than the reset gap, where every step resets and this sum would
-        call contiguous a pair that carried nothing across. No episode can open
-        under that regime (an accumulator restarted at zero would need a single
-        sample past `h`), so the bound stays an upper one.
+        The same function measures the nominal arm of 5.3
+        (`twin.metrics.nominal_peaks`), because the review of #114 found the
+        verdict and the metric dividing the same count by two different spans.
         """
-        steps = self.measured
-        if len(steps) < 2:
-            return 0.0
-        spacings = [b.t - a.t for a, b in zip(steps, steps[1:], strict=False) if b.t > a.t]
-        if not spacings:
-            return 0.0
-        contiguous = 2.0 * statistics.median(spacings)
-        return sum(
-            b.t - a.t
-            for a, b in zip(steps, steps[1:], strict=False)
-            if a.scored and b.scored and 0.0 < b.t - a.t <= contiguous
-        )
+        return scored_exposure_s(self.measured)
 
     def first_at_least(self, level: Alarm, *, after_s: float | None) -> float | None:
-        """Plant time of the first step inside the window at or above `level`."""
+        """Plant time the alarm first *reached* `level` at or after `after_s`.
+
+        Reached, not "was found at": an episode already open when the floor
+        arrives opened on evidence from before the fault existed, so the levels
+        it had already reached are a false alarm and not a detection — the
+        second rule of this module's docstring, which the level-only test this
+        replaced did not keep (the review of #111). A seed whose alarm was open
+        at the injection used to measure a delay of zero and count as detected.
+
+        An escalation *is* a detection: a level the open episode had not
+        reached before the floor is new evidence, so a `critical` that follows a
+        `warning` carried in from the warm-up is answered here. The episode ends
+        at the first `none`, after which any level counts again.
+        """
         floor = self.window_from_s if after_s is None else max(after_s, self.window_from_s)
+        carried = 0
+        before = [s for s in self.steps if s.t < floor]
+        for step in reversed(before):
+            if step.alarm is Alarm.none:
+                break
+            carried = max(carried, _SEVERITY[step.alarm])
         for step in self.measured:
-            if step.t >= floor and at_least(step.alarm, level):
+            if step.t < floor:
+                continue
+            if step.alarm is Alarm.none:
+                carried = 0
+                continue
+            if _SEVERITY[step.alarm] <= carried:
+                continue
+            if at_least(step.alarm, level):
                 return step.t
         return None
 
@@ -237,7 +284,10 @@ def _detection_delay(criterion: DetectionDelay, runs: Sequence[SeedRun]) -> Outc
             f"the rest took up to {worst / 60:.0f} min",
             measured,
         )
-    passed = worst <= criterion.max_delay_s
+    # Strictly inside the deadline, as spec §9 writes it ("Detecção < 45 min").
+    # F-003's bound is written "≤ 30 dias" there, and its measured delay is
+    # three orders of magnitude from it, so one comparison serves both.
+    passed = worst < criterion.max_delay_s
     return Outcome(
         criterion.kind,
         passed,
@@ -254,7 +304,7 @@ def _true_positive_rate(criterion: TruePositiveRate, runs: Sequence[SeedRun]) ->
     rate = hits / len(runs)
     return Outcome(
         criterion.kind,
-        rate >= criterion.min_rate,
+        rate > criterion.min_rate,
         f"{hits}/{len(runs)} seeds detected ({rate:.0%}) against {criterion.min_rate:.0%}",
         {"min_rate": criterion.min_rate, "rate": rate, "seeds_detected": hits, "seeds": len(runs)},
     )
@@ -299,7 +349,7 @@ def _classification(criterion: Classification, runs: Sequence[SeedRun]) -> Outco
     accuracy = hits / total
     return Outcome(
         criterion.kind,
-        accuracy >= criterion.min_accuracy,
+        accuracy > criterion.min_accuracy,
         f"{criterion.hypothesis} on {hits}/{total} {unit} ({accuracy:.1%}) "
         f"against {criterion.min_accuracy:.0%}",
         {
@@ -396,7 +446,7 @@ def _life_ratio(
     measured["life_consumed_h"] = worst * baseline_life_h
     return Outcome(
         criterion.kind,
-        worst >= criterion.min_ratio,
+        worst > criterion.min_ratio,
         f"{worst:.2f}x the nominal life over the same span "
         f"({worst * baseline_life_h:.2f} h against {baseline_life_h:.2f} h) "
         f"against {criterion.min_ratio:.2f}x",
@@ -436,6 +486,19 @@ def evaluate(
     """
     outcomes: list[Outcome] = []
     short = len(runs) < scenario.seeds
+    if short:
+        # Its own outcome, so that `passed` is false even for a scenario whose
+        # every criterion is deterministic: F-003 and F-005 declare no
+        # frequency, and a one-seed run of them used to read as a green
+        # scenario (the review of #111).
+        outcomes.append(
+            Outcome(
+                SEEDS_KIND,
+                False,
+                f"{len(runs)} of the {scenario.seeds} seeds {scenario.id} declares were run",
+                {"seeds": len(runs), "seeds_required": scenario.seeds},
+            )
+        )
     for criterion in scenario.criteria:
         if short and isinstance(criterion, TruePositiveRate | Classification | FalseAlarmRate):
             outcomes.append(

@@ -56,19 +56,23 @@ a suíte, não o setup. Números e condições em
 Para ver o caminho inteiro em meio minuto, sem esperar a suíte:
 
 ```bash
-make demo-quick   # 2 cenários, 2 sementes, ~30 s — reprova de propósito (veja abaixo)
+make demo-quick   # 2 cenários, 2 sementes, 28 s medidos — reprova de propósito (veja abaixo)
 ```
 
-> **O que "verde" quer dizer aqui.** `make demo` julga a run contra
-> [`suite/known-failures.yaml`](suite/known-failures.yaml), não contra "nada falhou". A suíte
-> **não passa hoje**, em dois critérios que estão medidos, escritos e abertos na
-> [#94](https://github.com/RukasuDesuu/hotspot-guard/issues/94): a F-001 detecta em 54 min de
+> **O que "verde" quer dizer aqui.** `make demo` dá o veredito cru: a suíte **não passa hoje**, em
+> dois critérios que estão medidos, escritos e abertos na
+> [#94](https://github.com/RukasuDesuu/hotspot-guard/issues/94) — a F-001 detecta em 54 min de
 > mediana contra os 45 min da spec §9, e a F-005 (sobrecarga) nunca alarma, porque planta e twin
-> integram a mesma EDO a partir do mesmo K. O baseline tolera **exatamente esses dois**, nomeados
-> um a um e com a issue que rastreia cada um; uma terceira falha, ou uma dessas voltando a passar,
-> reprova a run. `make suite` roda sem o baseline, e aí o veredito é "tudo passou ou não".
-> O `make demo-quick` reprova por outro motivo, de propósito: um critério de frequência medido
-> sobre menos sementes do que o cenário declara falha como **não medido**.
+> integram a mesma EDO a partir do mesmo K. Quanto disso o Gate 6 tolera é assunto do PR que medir
+> o gate, não deste alvo.
+>
+> `make suite` é a catraca de regressão: julga a run contra
+> [`suite/known-failures.yaml`](suite/known-failures.yaml), que tolera **exatamente esses dois**,
+> nomeados um a um, com a issue que rastreia cada um e com o número medido de cada um. Uma terceira
+> falha reprova; uma dessas voltando a passar reprova (a linha tem de ser apagada); e uma dessas
+> **piorando** além do número registrado também reprova. O `make demo-quick` reprova por outro
+> motivo, de propósito: um critério de frequência medido sobre menos sementes do que o cenário
+> declara falha como **não medido**.
 
 Depois do demo, o PDF da run fica em `suite/reports/` e o backend o serve:
 
@@ -76,8 +80,10 @@ Depois do demo, o PDF da run fica em `suite/reports/` e o backend o serve:
 TWIN_REPORT_DIR=suite/reports make serve   # http://localhost:8000/report/latest
 ```
 
-Os outros alvos (`make test`, `make lint`, `make firmware`) rodam o que a CI roda. O resto deste
-README é referência: o que cada parte faz, como rodar o firmware no Wokwi e como injetar falhas.
+Os outros alvos (`make test`, `make lint`, `make firmware`) rodam o que a CI roda em cada push —
+`make test` deixa de fora as baterias marcadas `slow`, exatamente como o `ci.yml`, e quem as roda é
+o [job noturno](.github/workflows/suite-nightly.yml). O resto deste README é referência: o que cada
+parte faz, como rodar o firmware no Wokwi e como injetar falhas.
 
 ## Estrutura do repositório
 
@@ -435,17 +441,20 @@ cd backend && uv run pytest -m slow         # só elas (Gate 3 -> 4 e fuzzing de
 ## Suíte de sistema e CI (tarefa 5.5)
 
 A suíte de sistema (`suite/`, cenários F-001..F-005 e N-001 da spec §9) **não roda a cada push**:
-são ~11 min de simulação, e as baterias marcadas `slow` somam outros ~17 min. Tudo isso está no
-workflow `suite-nightly.yml`, que dispara por `schedule` (03:17 BRT) e por `workflow_dispatch` —
-é assim que um PR que mexa na identificação ou no detector roda a bateria longa num branch, pela
-aba Actions. O job de push (`ci.yml`) roda `-m "not slow"`.
+são 10 min 22 s de simulação medidos neste container (o caminho crítico é a F-003, com cinco
+sementes de 30 dias simulados), e as baterias marcadas `slow` somam outros ~17 min. Tudo isso está
+no workflow `suite-nightly.yml`, que dispara por `schedule` (03:17 BRT), por `workflow_dispatch` e
+— desde a revisão do #115 — por `pull_request` quando o PR toca os arquivos que as baterias medem
+(identificação, planta, sensores, detector, cenários), para que o Gate 3 → 4 não dependa de alguém
+lembrar de disparar o job. O job de push (`ci.yml`) roda `-m "not slow"`.
 
 A execução noturna publica como artefatos o log JSONL da run, os CSV/PNG de 300 dpi das métricas
 da 5.3 e o **relatório PDF da run** (tarefa 6.1), inclusive quando falha. O veredito é comparado com
 [`suite/known-failures.yaml`](suite/known-failures.yaml): a F-001 (54 min de mediana contra os 45
 da spec) e a F-005 (sobrecarga invisível ao resíduo) são toleradas **nominalmente, uma a uma, com
-a issue que as rastreia**; qualquer outra falha reprova, e uma tolerada que volte a passar também
-reprova, com "tire do baseline" na mensagem. Localmente:
+a issue que as rastreia e com o número medido de cada uma**; qualquer outra falha reprova, uma
+tolerada que volte a passar também reprova (com "tire do baseline" na mensagem), e uma tolerada que
+**piore** além do número registrado reprova como regressão. Localmente:
 
 ```bash
 uv run --project backend python suite/run_suite.py --known-failures suite/known-failures.yaml

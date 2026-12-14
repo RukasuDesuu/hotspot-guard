@@ -42,17 +42,35 @@ def test_every_make_command_the_readme_promises_exists(command: str) -> None:
     assert command.removeprefix("make ") in _targets()
 
 
-def test_demo_judges_the_run_against_the_baseline_and_not_against_nothing() -> None:
-    """Without `--known-failures` the demo of a correct checkout exits 1 today.
+def test_every_target_the_readme_mentions_anywhere_exists() -> None:
+    """Extracted from the README, not a list of three.
 
-    The suite fails in two measured criteria open on the #94 (F-001's median
-    delay, F-005 never alarming), so a `make demo` that judged against
-    "nothing failed" would tell an external evaluator the repository is broken.
+    The hand-written list covered `demo`, `demo-quick` and `serve`, so renaming
+    `firmware`, `report`, `tools` or `help` broke nothing (review of #117).
+    """
+    mentioned = set(re.findall(r"`make ([a-z-]+)`", README)) | set(
+        re.findall(r"^make ([a-z-]+)", README, re.MULTILINE)
+    )
+    assert mentioned, "the README stopped naming any target"
+    missing = sorted(mentioned - _targets())
+    assert not missing, f"README promises targets the Makefile does not have: {missing}"
+
+
+def test_demo_gives_the_raw_verdict_and_says_what_fails() -> None:
+    """The demo does not judge against the baseline — that is a gate PR's call.
+
+    Tolerating a measured failure changes what "a green suite" means in the
+    Gate 6 → done, and `CONTRIBUTING.md` wants that in the PR that measures the
+    gate (review of #117). So the target prints the two known failures and the
+    issue that tracks them *while it runs*, and still shows the real verdict.
+    `make suite` is where the ratchet lives.
     """
     demo = _body("demo")
-    assert "--known-failures suite/known-failures.yaml" in demo
-    # And it has to say so while it runs, not only in the README.
-    assert "known-failures.yaml" in demo and "#94" in demo
+    assert "--known-failures" not in demo
+    assert "#94" in demo and "F-001" in demo and "F-005" in demo
+    # Exit 1 is the expected verdict today and must not fail the target; exit 2
+    # ("the run did not happen") still must.
+    assert "[ $$? -eq 1 ]" in demo
 
 
 def test_demo_produces_the_report_of_the_run_it_just_made() -> None:
@@ -61,9 +79,11 @@ def test_demo_produces_the_report_of_the_run_it_just_made() -> None:
     assert "--metrics-dir" in demo, "sem métricas o relatório sai sem ROC nem atraso"
 
 
-def test_suite_target_keeps_the_unbaselined_verdict_available() -> None:
-    """The ratchet must not be the only way to run the suite."""
-    assert "--known-failures" not in _body("suite")
+def test_suite_target_is_the_regression_ratchet() -> None:
+    """The baseline has to be reachable from the Makefile, and `demo` is not it."""
+    suite = _body("suite")
+    assert "--known-failures suite/known-failures.yaml" in suite
+    assert "mkdir -p" in suite, "a fresh clone has no .demo/ to write the log into"
 
 
 def test_the_readme_does_not_claim_a_gate_nobody_measured() -> None:

@@ -12,7 +12,8 @@ timeline:
 # Cinco sementes, e não as 20 dos outros cenários de falha, por custo de relógio:
 # cada semente são 30 dias simulados (~2,6 s por dia simulado pela rota real, medido
 # na 5.3), e a ROC ainda roda um braço nominal da mesma duração — 5 + 5 runs põem a
-# F-003 em ~13 min, que é o caminho crítico da suíte; 20 sementes seriam ~45 min.
+# F-003 em ~7 min, que é o caminho crítico da suíte (10 min 22 s medidos ao todo);
+# 20 sementes seriam ~30 min. O braço nominal só roda com `--metrics-dir`.
 # Com uma semente só (como estava), a AUC do Gate 5 → 6 saía de um único positivo.
 seeds: 5
 criteria:

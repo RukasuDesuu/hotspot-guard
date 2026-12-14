@@ -13,6 +13,11 @@ against "nothing failed". It is a ratchet, not a mute:
 
 * a criterion that fails and is **not** in the baseline is a regression, and
   the job goes red;
+* a criterion that is in the baseline whose measurement got **worse** than the
+  number the entry records is a regression too (`worse_than`/`better_than`).
+  Without it the tolerance was of the pair (scenario, criterion) and not of the
+  defect: F-001's delay could go from 54 min to three hours and the badge would
+  still read "no new regression" (review of #115);
 * a criterion that is in the baseline and **passes** fails the job too, with
   "remove it from the baseline" as the message. A tolerated failure that got
   fixed cannot rot into permanent permission;
@@ -49,6 +54,11 @@ CRITERION_KINDS: Final[frozenset[str]] = frozenset(
 )
 
 
+# An issue reference: a full URL or a `#123`. The point of the field is that
+# somebody can follow it.
+ISSUE_PATTERN: Final = r"^(https?://\S+|#\d+)$"
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -59,9 +69,17 @@ class KnownFailure(_Strict):
     scenario: ScenarioId
     criterion: str
     # What tracks it. Required: a tolerated failure nobody is tracking is just
-    # a lowered bar, which is the defect of the #79.
-    issue: Annotated[str, Field(min_length=1)]
+    # a lowered bar, which is the defect of the #79. Validated as a reference
+    # and not as "any non-empty string", which accepted `issue: "-"` while a
+    # test demanded one particular number (review of #115).
+    issue: Annotated[str, Field(pattern=ISSUE_PATTERN)]
     reason: Annotated[str, Field(min_length=1)]
+    # Ceilings and floors on the numbers of `Outcome.measured`, so that the
+    # entry tolerates a measured defect and not a criterion for ever. Keys are
+    # the measured names the criterion reports (`worst_delay_s`, `rate`, ...);
+    # anything the run does not measure is ignored.
+    worse_than: dict[str, float] = Field(default_factory=dict)
+    better_than: dict[str, float] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _known_kind(self) -> KnownFailure:
@@ -69,7 +87,23 @@ class KnownFailure(_Strict):
             raise ValueError(
                 f"criterion must be one of {sorted(CRITERION_KINDS)}, got {self.criterion!r}"
             )
+        overlap = set(self.worse_than) & set(self.better_than)
+        if overlap:
+            raise ValueError(f"a measurement cannot have both bounds: {sorted(overlap)}")
         return self
+
+    def worsened(self, measured: dict[str, float | str | None]) -> list[str]:
+        """Which recorded bounds this measurement broke, if any."""
+        broken = []
+        for name, ceiling in sorted(self.worse_than.items()):
+            value = measured.get(name)
+            if isinstance(value, int | float) and value > ceiling:
+                broken.append(f"{name} {value:.6g} > {ceiling:.6g}")
+        for name, floor in sorted(self.better_than.items()):
+            value = measured.get(name)
+            if isinstance(value, int | float) and value < floor:
+                broken.append(f"{name} {value:.6g} < {floor:.6g}")
+        return broken
 
     @property
     def key(self) -> str:
@@ -92,22 +126,24 @@ class BaselineVerdict:
     """How a run's failures line up with the baseline.
 
     `tolerated` and `not_exercised` are reported but decide nothing;
-    `regressions` and `stale` are each enough to fail the job.
+    `regressions`, `worsened` and `stale` are each enough to fail the job.
     """
 
     tolerated: tuple[str, ...]
     regressions: tuple[str, ...]
     stale: tuple[str, ...]
+    worsened: tuple[str, ...]
     not_exercised: tuple[str, ...]
 
     @property
     def passed(self) -> bool:
-        return not self.regressions and not self.stale
+        return not self.regressions and not self.stale and not self.worsened
 
     def summary(self) -> str:
         parts = [
             f"{len(self.tolerated)} tolerated",
             f"{len(self.regressions)} new",
+            f"{len(self.worsened)} worse than the baseline records",
             f"{len(self.stale)} fixed (remove from the baseline)",
         ]
         if self.not_exercised:
@@ -146,6 +182,7 @@ def compare(baseline: KnownFailures, outcomes: Sequence[ScenarioOutcome]) -> Bas
     failed: set[str] = set()
     passed: set[str] = set()
     regressions: list[str] = []
+    measured: dict[str, dict[str, float | str | None]] = {}
     for outcome in outcomes:
         if not outcome.outcomes:
             regressions.append(f"{outcome.id}/*")
@@ -153,6 +190,7 @@ def compare(baseline: KnownFailures, outcomes: Sequence[ScenarioOutcome]) -> Bas
         for criterion in outcome.outcomes:
             key = f"{outcome.id}/{criterion.kind}"
             (passed if criterion.passed else failed).add(key)
+            measured[key] = dict(criterion.measured)
     regressions.extend(sorted(failed - set(by_key)))
     tolerated = sorted(failed & set(by_key))
     stale = sorted(passed & set(by_key))
@@ -166,9 +204,17 @@ def compare(baseline: KnownFailures, outcomes: Sequence[ScenarioOutcome]) -> Bas
         )
     )
     not_exercised = sorted(key for key, entry in by_key.items() if entry.scenario not in evaluated)
+    # A tolerated failure that got worse than the number the entry records is a
+    # regression of its own kind: the defect is the same, its size is not.
+    worsened = [
+        f"{key}: {', '.join(broken)}"
+        for key in tolerated
+        if (broken := by_key[key].worsened(measured.get(key, {})))
+    ]
     return BaselineVerdict(
         tolerated=tuple(tolerated),
         regressions=tuple(sorted(regressions)),
         stale=tuple(sorted(stale)),
         not_exercised=tuple(not_exercised),
+        worsened=tuple(sorted(worsened)),
     )

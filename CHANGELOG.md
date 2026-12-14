@@ -10,6 +10,71 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 
 ## [Não lançado]
 
+### Corrigido
+- **Revisão pós-merge do Polol8 nos seis PRs internos (#111, #112, #114, #115, #116, #117).**
+  Sessenta achados, 59 procedentes, consertados num PR só a pedido do Pikachu. Evidência e números
+  remedidos em [`docs/validation/revisao-polol8-pos-merge.md`](docs/validation/revisao-polol8-pos-merge.md).
+  O que muda comportamento medido:
+  - **detecção passa a exigir uma transição, não um nível.** `SeedRun.first_at_least` devolvia o
+    primeiro passo *já* acima do nível depois da injeção, então um alarme aberto antes dela e
+    mantido pela histerese media atraso ≈ 0 e contava como detecção — o contrário do que o
+    docstring de `twin.criteria` promete. Uma escalada para um nível que o episódio aberto não
+    tinha alcançado continua sendo detecção. **Efeito medido na suíte: nenhum** (nenhuma semente
+    tinha alarme aberto na injeção), mas é a trava de que a perna gravada do Gate 4 → 5 precisa;
+  - **os limites viraram estritos, como a spec §9 os escreve** (`< 45 min`, `> 95 %`, `> 80 %`,
+    `> 2×`). Com 20 sementes, "TP > 95 %" só é 20/20; era possível passar com 19/20. Nenhum
+    veredito muda: F-001 e F-002 dão 20/20, F-004 dá 100,0 %, F-005 dá 19,96×;
+  - **uma regra só para o tempo pontuado.** `criteria.scored_exposure_s` substitui as duas contas
+    que mediam a mesma grandeza de jeitos diferentes (o veredito somava trechos contíguos, a
+    métrica ia do primeiro ao último passo e contava o buraco no meio), e o corte passa a ser
+    `twin.detect.CUSUM_RESET_GAP_S` em vez de duas vezes a mediana da run. A N-001 foi de 100,0
+    para 100,069 dias pontuados e a taxa da 5.4 de 0,30 para **0,2998 por 30 dias**;
+  - **uma run mais curta que o cenário declara reprova dizendo por quê** (`seeds_run`): a F-003 e a
+    F-005 não têm critério de frequência e passavam verdes com `--seeds 1`;
+  - **o braço nominal casado só roda com `--metrics-dir`.** Eram 5 runs de 30 dias simulados no
+    caminho crítico de toda run, inclusive sem ninguém ler a ROC: a suíte foi de **12 min 33 s para
+    8 min 34 s** sem métricas, medido;
+  - **códigos de saída:** o `--log` deixou de ser aberto fora do `try` (um diretório inexistente
+    dava traceback e saída 1, reservada a "um critério reprovou"), `sqlite3.Error` entrou em
+    `RUN_ERRORS`, as métricas passaram a ser escritas **depois** do veredito ser impresso e logado,
+    `--seeds 0`/`--jobs 0` são recusados, e `sigma_fuzz` trata argumento inválido como saída 2;
+  - **uma gravação é lida sem ser escrita:** `TwinStore(path, read_only=True)` para o driver
+    `recorded` e para o relatório — abrir do jeito normal criava o arquivo quando o caminho tinha
+    typo, trocava para WAL e rodava migrações sobre a evidência;
+  - **`TwinSnapshot.identified` passou a olhar o ajuste ativo**, não o `status` da sessão: abrir ou
+    rejeitar uma re-identificação põe o status em `unidentified`/`rejected` com o ajuste anterior
+    ainda ativo, e o PDF chamava um twin identificado de *stand-in* — imprimindo, ao lado dos
+    parâmetros ativos, o RMS e o cond(JᵀJ) do candidato novo. `SessionModel` carrega agora o ensaio
+    ativo, e o relatório declara um candidato pendente ou rejeitado separadamente;
+  - **o relatório não embute figuras de outra run** (só as que o evento `metrics` do log desta
+    listou), o PDF é escrito num nome temporário e renomeado, o carimbo `-dirty` deixou de contar
+    arquivos não rastreados (`--untracked-files=no`) e `main()` sai 2 em vez de dar traceback;
+  - **a catraca do nightly guarda o número, não só o par:** `worse_than`/`better_than` no
+    `suite/known-failures.yaml`, sobre as chaves do `measured` do critério. O atraso da F-001 podia
+    ir de 54 min para três horas e o badge continuaria dizendo "nenhuma regressão nova"; a entrada
+    registra `worst_delay_s: 5400`. O campo `issue` passou a ser validado como referência
+    (URL ou `#123`);
+  - **as baterias `slow` disparam em `pull_request`** nos arquivos que elas medem, para o Gate 3 → 4
+    não depender de alguém lembrar; agendado e manual deixaram de dividir o grupo de concorrência,
+    e o `for id in $SCENARIOS` deixou de expandir curingas;
+  - **`make demo` dá o veredito cru** (sem o baseline, que é assunto do PR do Gate 6), `make suite`
+    é a catraca, `make test` roda a partir de `backend/` (da raiz o pytest não carregava o
+    `[tool.pytest.ini_options]`, então as marcas não eram registradas), `make report` não herda as
+    métricas da run anterior, `make suite` cria o diretório do log, `|| true` virou
+    `|| [ $? -eq 1 ]` e o `CXX ?=` passou a funcionar e a ser exportado;
+  - **σ da 5.4:** `SIGMA_LOW_K` de 0,10 para **0,15 K**, porque 0,10 é fator três abaixo da placa e
+    a faixa se descrevia como fator dois para cada lado; o "~1 % de flake" da bateria é, de fato,
+    **1,9 %** de um sorteio reprovar um detector correto, e a bateria é determinística; a conta do
+    protocolo B no doc não fechava (23/4 dias não são 86 por 30 dias) e remedida dá **119,9 contra
+    os 119,53 do sintético**, que concordam.
+
+### Modificado
+- **API 0.15.1 — `GET /report/latest` prefere o PDF.** Quando o mesmo relatório existe como `.pdf`
+  e como `.html` (`report_gen.py --html` escreve o HTML depois, logo com `mtime` maior), a rota
+  serve o PDF, que é o que a DoD da 6.1 nomeia; entre relatórios diferentes o critério segue sendo
+  o `mtime`. Um arquivo que desaparece entre a listagem e a leitura deixa de virar 500. Nada do
+  contrato `/twin/*` muda.
+
 ### Modificado
 - **A IEC 60076-1:2011 e a IEC 60076-2:2011 entram na conformidade declarada (documentação).**
   O #119 deixara um item pendente: o 78 K que o repositório atribuía à IEC 60076-2 não era
@@ -176,7 +241,9 @@ de API exige bump dessa versão e uma entrada neste arquivo.
   (o veredito **sem** baseline), `serve`, `test`, `lint`, `firmware` e `clean`. O `demo` julga a
   run contra `suite/known-failures.yaml` e **diz isso enquanto roda**, não só no README: sem o
   baseline um checkout correto sai com 1 hoje, pelas duas falhas medidas e abertas na #94, e um
-  demo vermelho diria a um avaliador externo que o repositório está quebrado. O README ganhou a
+  demo vermelho diria a um avaliador externo que o repositório está quebrado. (**Revertido na
+  revisão pós-merge**: o `demo` dá o veredito cru e a catraca passou para o `make suite`, porque
+  tolerar uma falha medida muda o que "suíte verde" quer dizer no Gate 6 → done.) O README ganhou a
   seção "Do clone ao relatório" na frente de tudo, e `backend/tests/test_makefile_6_3.py` amarra
   os dois: todo `make <alvo>` que o README promete tem de existir no Makefile. Medições em
   `docs/validation/setup-6-3.md`. Nada do contrato `/twin/*` muda.
@@ -218,7 +285,7 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 - **Suíte: fuzzing do σ do sensor na N-001 (#32, tarefa 5.4).** `twin.sigma_fuzz`
   (`python -m twin.sigma_fuzz`, bateria em `backend/tests/test_sigma_fuzz_5_4.py`) roda **o cenário
   de controle** — mesma planta, mesma rota, mesmo avaliador — com o σ do sensor **sorteado por
-  semente**, log-uniforme em [0,10; 0,60] K (um fator de dois para cada lado da placa de 0,3 K da
+  semente**, log-uniforme em [0,15; 0,60] K (um fator de dois para cada lado da placa de 0,3 K da
   spec §5), declarado ao twin, e agrupa os episódios na taxa por 30 dias que a
   `suite/scenarios/N-001.yaml` já define. A barra, as 100 sementes e as 24 h saem do YAML e o
   veredito é o `twin.criteria.evaluate` da 5.2: a 5.4 não escreve uma segunda cópia da regra (o

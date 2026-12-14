@@ -57,6 +57,7 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -71,7 +72,7 @@ from typing import Final, Literal
 import numpy as np
 
 import twin.api as api
-from twin import host_plant, metrics
+from twin import host_plant, life, metrics
 from twin.alarm import Alarm
 from twin.criteria import DAY_S, ScenarioOutcome, SeedRun, Step, evaluate
 from twin.host_plant import FloatArray, PlantRun
@@ -112,6 +113,9 @@ RUN_ERRORS: Final = (
     OSError,
     subprocess.SubprocessError,
     BrokenProcessPool,
+    # A recording this run cannot read is a run that could not happen, not a
+    # metric that failed; `sqlite3.Error` is not an `OSError` (review of #111).
+    sqlite3.Error,
 )
 
 Driver = Literal["host", "recorded"]
@@ -442,7 +446,9 @@ def run_scenario_recorded(
     injected_at_s = (
         None if scenario.timeline.inject_at_s is None else warmup_s + scenario.timeline.inject_at_s
     )
-    with TwinStore(db) as store:
+    # Read-only: the recording is the evidence this run is judged from, and
+    # opening it for writing created it on a typo and migrated it in place.
+    with TwinStore(db, read_only=True) as store:
         recorded = store.recorded_episode(session)
     if not recorded:
         raise ScenarioError(f"{db}: session {session!r} has no step logged")
@@ -452,7 +458,7 @@ def run_scenario_recorded(
             k_load=row.I_load,
             alarm=row.alarm,
             hypothesis=row.hypothesis,
-            life_consumed_h=row.life_consumed_s / 3600.0,
+            life_consumed_h=row.life_consumed_s / life.SECONDS_PER_HOUR,
             scored=row.scored,
             score=row.score,
         )
@@ -668,7 +674,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--jobs",
         type=int,
-        default=min(len(os.sched_getaffinity(0)), 6),
+        # `os.cpu_count()` and not `os.sched_getaffinity`, which exists only on
+        # Linux and broke even `--help` elsewhere (review of #111).
+        default=min(os.cpu_count() or 1, 6),
         help="scenarios in parallel (host driver)",
     )
     parser.add_argument(
@@ -735,9 +743,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     args = _parser().parse_args(argv)
     _twin_log_level(args.twin_log)
-    log = _Log(args.log, echo=not args.quiet)
     started = time.perf_counter()
+    log = _Log(None, echo=not args.quiet)
     try:
+        # Inside the `try`, like everything else that can fail before a scenario
+        # runs: a `--log` under a directory that does not exist used to leave a
+        # traceback and exit 1, the code reserved for "a criterion failed"
+        # (review of #111, and `make suite` in a fresh clone, review of #117).
+        if args.log is not None:
+            log = _Log(args.log, echo=not args.quiet)
+        if args.seeds is not None and args.seeds < 1:
+            raise ScenarioError("--seeds has to be at least 1")
+        if args.jobs < 1:
+            raise ScenarioError("--jobs has to be at least 1")
         scenarios = _selected(load_suite(args.scenarios), args.only)
         # Before the run, not after it: a baseline with a typo in it must not
         # cost eleven minutes of simulation to find out.
@@ -770,8 +788,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             # beat before the metrics would have to resample it. Unknown when
             # the control scenario is not part of this run, and then no arm is
             # built — the metrics say so instead of inventing one.
-            control_duration_s = next(
-                (s.timeline.duration_s for s in scenarios if s.id == metrics.CONTROL_ID), None
+            # Only when the metrics are asked for: the arm exists for the ROC of
+            # 5.3 and nothing else reads it, and for F-003 it is five 30-day
+            # runs on the critical path of a plain `run_suite.py` (review of #112).
+            control_duration_s = (
+                next((s.timeline.duration_s for s in scenarios if s.id == metrics.CONTROL_ID), None)
+                if args.metrics_dir is not None
+                else None
             )
             tasks = [
                 _HostTask(
@@ -797,15 +820,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     result = _host_worker(task)
                     results.append(result)
                     _log_result(log, result)
-        # Inside the try: the metrics never decide the verdict, but a
-        # `--metrics-dir` that could not be written (no matplotlib in the
-        # environment) is a run that did not produce what it was asked for,
-        # which is exit code 2 and not "a criterion failed".
-        if args.metrics_dir is not None:
-            try:
-                _write_metrics(log, scenarios, results, args.metrics_dir)
-            except ImportError as error:
-                raise ScenarioError(f"--metrics-dir needs matplotlib: {error}") from error
     except RUN_ERRORS as error:
         log.write("suite_error", error=str(error))
         print(f"run_suite: {error}", file=sys.stderr)
@@ -829,15 +843,39 @@ def main(argv: Sequence[str] | None = None) -> int:
             tolerated=list(verdict.tolerated),
             regressions=list(verdict.regressions),
             stale=list(verdict.stale),
+            worsened=list(verdict.worsened),
             not_exercised=list(verdict.not_exercised),
         )
-    log.close()
     for result in results:
         mark = "PASS" if result.outcome.passed else "FAIL"
         print(f"{mark} {result.outcome.id} {result.outcome.name}")
         for criterion in result.outcome.outcomes:
             prefix = "ok " if criterion.passed else "no "
             print(f"     {prefix} {criterion.kind}: {criterion.detail}")
+    # After the verdict was logged and printed, never in its place: a
+    # `--metrics-dir` that cannot be written is still exit code 2 ("the run did
+    # not produce what it was asked for"), but the measured PASS/FAIL has to
+    # reach the log and the terminal first (review of #112 and #114).
+    if args.metrics_dir is not None:
+        try:
+            _write_metrics(log, scenarios, results, args.metrics_dir)
+        except ImportError as error:
+            name = error.name or ""
+            detail = (
+                f"--metrics-dir needs matplotlib: {error}"
+                if "matplotlib" in name
+                else f"--metrics-dir could not be written: {error}"
+            )
+            log.write("suite_error", error=detail)
+            print(f"run_suite: {detail}", file=sys.stderr)
+            log.close()
+            return EXIT_ERROR
+        except RUN_ERRORS as error:
+            log.write("suite_error", error=str(error))
+            print(f"run_suite: {error}", file=sys.stderr)
+            log.close()
+            return EXIT_ERROR
+    log.close()
     if verdict is None:
         return EXIT_FAILED if failed else EXIT_OK
     # The baseline changes the exit code and nothing else: every failure above
@@ -847,6 +885,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"     tolerated {key}")
     for key in verdict.regressions:
         print(f"     NEW       {key} - not in the baseline", file=sys.stderr)
+    for key in verdict.worsened:
+        print(f"     WORSE     {key}", file=sys.stderr)
     for key in verdict.stale:
         print(f"     FIXED     {key} - remove it from the baseline", file=sys.stderr)
     return EXIT_OK if verdict.passed else EXIT_FAILED

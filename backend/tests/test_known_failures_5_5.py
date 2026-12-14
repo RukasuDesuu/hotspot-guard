@@ -13,6 +13,7 @@ measurement, kept in `docs/validation/ci-nightly-5-5.md` and open on the #94.
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Final
 
@@ -173,25 +174,86 @@ def test_the_shipped_baseline_names_criteria_the_scenarios_still_have() -> None:
     }
     assert {f.key for f in baseline.failures} <= declared
     for failure in baseline.failures:
-        assert "94" in failure.issue, "a tolerated failure has to point at what tracks it"
+        # A reference somebody can follow, whichever issue it is: the schema
+        # validates the shape and this asserts the shape is used, instead of
+        # demanding one particular number (review of #115).
+        assert re.fullmatch(r"https?://\S+|#\d+", failure.issue), (
+            "a tolerated failure has to point at what tracks it"
+        )
+        assert failure.worse_than or failure.better_than or "alarm_reached" in failure.key, (
+            "a tolerated measurement has to record the number it is tolerated at"
+        )
+
+
+def _one_hour_scenario(tmp_path: Path, scenario_id: str = "F-005") -> Path:
+    """A one-seed, one-hour copy of a scenario, so the runner can be driven fast.
+
+    The end-to-end legs below used to run the shipped F-005 and assert that it
+    fails, which tied two tests about the *baseline* to a defect of the
+    *detector*: whoever implements the load-limit rule the #94 asks for would
+    have broken them (review of #115). The verdict itself is stubbed, so what is
+    exercised here is the baseline's effect on the exit code and nothing else.
+    """
+    directory = tmp_path / "scenarios"
+    directory.mkdir()
+    # Every scenario, because `load_suite` refuses a directory missing one of
+    # the six of spec §9; only the one under test is shortened.
+    for shipped in DEFAULT_SCENARIOS.glob("*.yaml"):
+        (directory / shipped.name).write_text(shipped.read_text(encoding="utf-8"), encoding="utf-8")
+    (directory / f"{scenario_id}.yaml").write_text(
+        f"id: {scenario_id}\n"
+        "name: cenário sintético de uma hora\n"
+        "fault: {type: " + scenario_id + ", effect: {k_scale: 1.3}}\n"
+        "timeline: {duration_s: 3600, inject_at_s: 1800}\n"
+        "seeds: 1\n"
+        "criteria:\n"
+        "  - {kind: alarm_reached, alarm: critical}\n",
+        encoding="utf-8",
+    )
+    return directory
+
+
+def _stub_verdict(
+    monkeypatch: pytest.MonkeyPatch, *, scenario_id: str = "F-005", passed: bool = False
+) -> None:
+    """Make `alarm_reached` fail (or pass) whatever the plant did."""
+
+    def fake_evaluate(
+        scenario: object, runs: object, baseline_life_h: float | None = None
+    ) -> ScenarioOutcome:
+        return ScenarioOutcome(
+            id=scenario_id,
+            name="cenário sintético de uma hora",
+            seeds_run=1,
+            seeds_required=1,
+            simulated_days=1 / 24,
+            outcomes=(
+                Outcome(
+                    "alarm_reached",
+                    passed,
+                    "stub",
+                    {"seeds_reached": 1 if passed else 0, "seeds": 1},
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(suite_run, "evaluate", fake_evaluate)
 
 
 def test_the_runner_exits_zero_when_the_only_failure_is_the_baselined_one(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """End to end on F-005, which fails `alarm_reached` and is in the shipped file.
-
-    One seed is enough: F-005's two criteria are not frequencies, so a single
-    seed measures both. This is the nightly's own code path, minus the eleven
-    minutes of the full suite.
-    """
+    """End to end: a failure the baseline names moves the exit code and nothing else."""
+    _stub_verdict(monkeypatch)
     log = tmp_path / "run.jsonl"
     code = suite_run.main(
         [
+            "--scenarios",
+            str(_one_hour_scenario(tmp_path)),
             "--scenario",
             "F-005",
-            "--seeds",
-            "1",
+            "--warmup-s",
+            "0",
             "--jobs",
             "1",
             "--log",
@@ -212,15 +274,20 @@ def test_the_runner_exits_zero_when_the_only_failure_is_the_baselined_one(
     assert tail["not_exercised"] == ["F-001/detection_delay"]
 
 
-def test_a_baseline_that_does_not_cover_the_failure_still_exits_one(tmp_path: Path) -> None:
+def test_a_baseline_that_does_not_cover_the_failure_still_exits_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_verdict(monkeypatch)
     empty = tmp_path / "known-failures.yaml"
     empty.write_text("failures: []\n", encoding="utf-8")
     code = suite_run.main(
         [
+            "--scenarios",
+            str(_one_hour_scenario(tmp_path)),
             "--scenario",
             "F-005",
-            "--seeds",
-            "1",
+            "--warmup-s",
+            "0",
             "--jobs",
             "1",
             "--quiet",
@@ -229,6 +296,44 @@ def test_a_baseline_that_does_not_cover_the_failure_still_exits_one(tmp_path: Pa
         ]
     )
     assert code == EXIT_FAILED
+
+
+def _measured_outcome(scenario: str, kind: str, **measured: float) -> ScenarioOutcome:
+    # One failing criterion, with the numbers a baseline bound is read against.
+    return ScenarioOutcome(
+        id=scenario,
+        name=scenario,
+        seeds_run=20,
+        seeds_required=20,
+        simulated_days=1.0,
+        outcomes=(Outcome(kind, False, "detail", dict(measured)),),
+    )
+
+
+def test_a_tolerated_failure_that_got_worse_is_a_regression(tmp_path: Path) -> None:
+    """The tolerance is of a measured defect, not of a criterion for ever.
+
+    F-001's delay going from 54 min to three hours used to stay `tolerated` and
+    the badge kept saying "no new regression" (review of #115).
+    """
+    path = tmp_path / "known-failures.yaml"
+    path.write_text(
+        "failures:\n"
+        "  - scenario: F-001\n"
+        "    criterion: detection_delay\n"
+        "    issue: '#94'\n"
+        "    reason: measured at 69 min of worst case\n"
+        "    worse_than: {worst_delay_s: 5400.0}\n",
+        encoding="utf-8",
+    )
+    baseline = load_known_failures(path)
+    inside = _measured_outcome("F-001", "detection_delay", worst_delay_s=4140.0)
+    assert compare(baseline, [inside]).passed
+    worse = _measured_outcome("F-001", "detection_delay", worst_delay_s=10800.0)
+    verdict = compare(baseline, [worse])
+    assert not verdict.passed
+    assert verdict.tolerated == ("F-001/detection_delay",)
+    assert verdict.worsened == ("F-001/detection_delay: worst_delay_s 10800 > 5400",)
 
 
 def test_a_broken_baseline_is_refused_before_anything_is_simulated(tmp_path: Path) -> None:

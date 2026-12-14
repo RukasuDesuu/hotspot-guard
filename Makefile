@@ -22,7 +22,12 @@ DEMO_DIR ?= .demo
 REPORT_DIR ?= suite/reports
 # The suite drives the firmware's own plant, compiled on this machine; this is
 # the same variable `twin.host_plant` reads.
-CXX ?= c++
+# `CXX` is a built-in of GNU make (default `g++`), so `?=` never fired, and it
+# was not exported either - `twin.host_plant` saw nothing (review of #117).
+ifeq ($(origin CXX),default)
+CXX := $(shell command -v c++ 2>/dev/null || command -v g++ 2>/dev/null || echo c++)
+endif
+export CXX
 
 .PHONY: help tools setup demo demo-quick demo-video demo-live suite report serve test lint firmware clean
 
@@ -46,17 +51,20 @@ tools: ## Conferir se o uv e um compilador C++ estão presentes
 setup: tools ## Instalar as dependências do backend (uv sync)
 	$(UV) sync --project backend --all-groups
 
-demo: setup ## Clone -> suíte completa -> métricas -> relatório PDF (~10 min)
+demo: setup ## Clone -> suíte completa -> métricas -> relatório PDF (10 min 22 s medidos)
 	@mkdir -p $(DEMO_DIR) $(REPORT_DIR)
 	@echo
-	@echo "==> Suíte de sistema (6 cenários da spec §9, ~11 min nesta máquina)."
-	@echo "    'verde' aqui é contra suite/known-failures.yaml: a F-001 e a F-005"
-	@echo "    reprovam hoje, estão medidas e abertas na #94, e são toleradas uma a"
-	@echo "    uma. Qualquer outra falha — ou uma dessas voltando a passar — reprova."
+	@echo "==> Suíte de sistema (6 cenários da spec §9, 10 min 22 s medidos)."
+	@echo "    A suíte REPROVA hoje, em dois critérios medidos e abertos na #94: a"
+	@echo "    F-001 detecta em 54 min de mediana contra os 45 min da spec §9, e a"
+	@echo "    F-005 (sobrecarga) não alarma. O veredito sai inteiro abaixo."
+	@echo "    Para o veredito contra o baseline-catraca: make suite."
+	@# Sem o baseline-catraca aqui: julgar o demo contra ele mudaria o que
+	@# "suíte verde" mede no Gate 6 -> done, e isso é PR de gate (review do #117).
 	$(PY) python suite/run_suite.py \
 		--log $(DEMO_DIR)/run.jsonl \
 		--metrics-dir $(DEMO_DIR)/metrics \
-		--known-failures suite/known-failures.yaml
+		|| [ $$? -eq 1 ]
 	@echo
 	@echo "==> Relatório da run (tarefa 6.1)."
 	$(PY) python suite/report_gen.py $(DEMO_DIR)/run.jsonl \
@@ -66,7 +74,7 @@ demo: setup ## Clone -> suíte completa -> métricas -> relatório PDF (~10 min)
 	@echo "300 dpi em $(DEMO_DIR)/metrics, e o PDF em $(REPORT_DIR)."
 	@echo "Para servi-lo: TWIN_REPORT_DIR=$(REPORT_DIR) make serve"
 
-demo-quick: setup ## O mesmo caminho em ~1 min, com 2 cenários e 2 sementes (não é veredito)
+demo-quick: setup ## O mesmo caminho em 28 s medidos, com 2 cenários e 2 sementes (não é veredito)
 	@mkdir -p $(DEMO_DIR) $(REPORT_DIR)
 	@echo "==> Fumaça: F-001 + N-001 com 2 sementes. Reprova de propósito —"
 	@echo "    um critério de frequência medido sobre menos sementes do que o"
@@ -74,17 +82,27 @@ demo-quick: setup ## O mesmo caminho em ~1 min, com 2 cenários e 2 sementes (n�
 	@echo "    caminho inteiro funcionando, não para julgar o detector."
 	@# `|| true`: reprovar é o resultado esperado aqui, e um `make` vermelho
 	@# numa fumaça diria a coisa errada a quem está só conferindo o caminho.
+	@# `|| [ $$? -eq 1 ]` e não `|| true`: a saída 1 é a reprovação esperada, e a 2
+	@# é "a run não aconteceu" e tem de continuar derrubando o alvo (review do #117).
 	$(PY) python suite/run_suite.py --scenario F-001 --scenario N-001 --seeds 2 \
-		--log $(DEMO_DIR)/run.jsonl --metrics-dir $(DEMO_DIR)/metrics --quiet || true
+		--log $(DEMO_DIR)/run.jsonl --metrics-dir $(DEMO_DIR)/metrics --quiet \
+		|| [ $$? -eq 1 ]
 	$(PY) python suite/report_gen.py $(DEMO_DIR)/run.jsonl \
 		--metrics-dir $(DEMO_DIR)/metrics --out $(REPORT_DIR)
 
-suite: setup ## A suíte sem o baseline: sai 0 só se tudo passar (hoje, não passa)
-	$(PY) python suite/run_suite.py --log $(DEMO_DIR)/run.jsonl
+suite: setup ## A suíte julgada contra suite/known-failures.yaml (catraca de regressão)
+	@mkdir -p $(DEMO_DIR)
+	@echo "==> Catraca: falha nova, falha que piorou além do número registrado, ou"
+	@echo "    falha tolerada que voltou a passar reprovam."
+	$(PY) python suite/run_suite.py --log $(DEMO_DIR)/run.jsonl \
+		--metrics-dir $(DEMO_DIR)/metrics \
+		--known-failures suite/known-failures.yaml
 
-report: setup ## Regerar o PDF a partir da última run do `make demo`
-	$(PY) python suite/report_gen.py $(DEMO_DIR)/run.jsonl \
-		--metrics-dir $(DEMO_DIR)/metrics --out $(REPORT_DIR)
+report: setup ## Regerar o PDF a partir da última run gravada em .demo/
+	@# Sem --metrics-dir: o relatório usa o diretório que a própria run registrou
+	@# no log, então uma run sem métricas não herda as figuras da anterior
+	@# (review do #116 e do #117).
+	$(PY) python suite/report_gen.py $(DEMO_DIR)/run.jsonl --out $(REPORT_DIR)
 
 # The 6.4 video is a recording of the real plant and backend, not an edit: this
 # runs the scenario again, captures the firmware's page in headless Chromium and
@@ -106,14 +124,22 @@ serve: setup ## Subir o backend em http://localhost:8000 (com /report/latest)
 	TWIN_REPORT_DIR=$(REPORT_DIR) $(PY) uvicorn twin.api:app --reload
 
 test: setup ## Testes rápidos do backend (os mesmos de todo push)
-	$(PY) pytest -q -m "not slow"
+	@# A partir de backend/, como a CI: da raiz o pytest não encontra
+	@# [tool.pytest.ini_options], roda sem testpaths e sem as marcas registradas,
+	@# e um -m com erro de digitação passaria calado (review do #117).
+	cd backend && $(UV) run pytest -q -m "not slow"
 
-lint: setup ## ruff + mypy --strict, como na CI
+lint: setup ## ruff check + ruff format --check + mypy --strict, como na CI
 	$(PY) ruff check backend
+	$(PY) ruff format --check backend
 	cd backend && $(UV) run mypy src
 
-firmware: ## Build e testes de host do firmware (precisa de PlatformIO)
-	cd firmware && pio run && pio test -e native
+firmware: ## Build, check e testes de host do firmware, como na CI (precisa de PlatformIO)
+	cd firmware && pio check --fail-on-defect medium
+	cd firmware && pio run
+	cd firmware && pio test -e native
+	cd firmware && python tools/gen_load_profile.py --check
+	node firmware/tools/test_dashboard.cjs
 
 clean: ## Apagar os artefatos do demo
 	rm -rf $(DEMO_DIR) $(REPORT_DIR)

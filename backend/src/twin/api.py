@@ -16,7 +16,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from twin import diagnose, identification_trial, identify, life, model, uncertainty
 from twin.alarm import Alarm, alarm_config_from_env, next_alarm
-from twin.detect import CusumState, cusum_config_from_env
+
+# `PROFILE_STEP_S` and `CUSUM_RESET_GAP_S` live in `twin.detect` so that the
+# suite's evaluator and the metrics of 5.3 can read the cadence without
+# importing the app; they are re-exported here, where every caller expects them.
+from twin.detect import (
+    CUSUM_RESET_GAP_S,
+    PROFILE_STEP_S,
+    CusumState,
+    cusum_config_from_env,
+)
 from twin.diagnose import FaultHypothesis
 from twin.identification_trial import IdentifyError
 from twin.instrumentation import configure_logging, install_instrumentation
@@ -98,7 +107,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 # 0.13.0 populates `alarm` from the CUSUM and raises the calibrated h to 12.
 # 0.14.0 populates `fault_hypothesis` from the residual pattern and the load.
 # 0.15.0 adds GET /report/latest.
-app = FastAPI(title="Twin Trafo Backend", version="0.15.0", lifespan=_lifespan)
+app = FastAPI(title="Twin Trafo Backend", version="0.15.1", lifespan=_lifespan)
 install_instrumentation(app)
 
 
@@ -228,12 +237,6 @@ def _to_si(sample: StepRequest) -> Sample:
     )
 
 
-# Spacing of the load profile's points and of the plant's samples alike. The
-# firmware ties both to 60 s: load_profile.h's kSampleIntervalS, and one 1 Hz
-# tick = kPlantTimeCompression (60) x kPlantDtS (1 s) in plant.h. Change either
-# and samples stop landing on profile points, K is no longer a straight line
-# between two samples, and the ~1e-3 K midpoint error below grows.
-PROFILE_STEP_S = 60.0
 # Cap on the substeps of one interval. Past a ~1 h gap the error is all in the
 # straight line assumed for K, not in the discretization: 720 substeps over a
 # 12 h gap give the same 6.35 K as 60. Uncapped, a 55 h gap (a ~1 h outage of
@@ -241,8 +244,6 @@ PROFILE_STEP_S = 60.0
 MAX_SUBSTEPS = 60
 # Thermal error left by activation or a gap decays during continuous telemetry.
 CUSUM_SETTLING_CONSTANTS = 5
-# Allow one missed reading at the nominal cadence before clearing evidence.
-CUSUM_RESET_GAP_S = 2 * PROFILE_STEP_S
 # Interpolation across 30 minutes stays inside the default deadband on the nominal profile.
 CUSUM_SETTLING_GAP_S = 30 * 60.0
 
@@ -966,17 +967,32 @@ def latest_report(directory: Path | None) -> Path | None:
     Newest by modification time and not by name: `twin.report_gen` names a
     report after the commit and the run's end, but a report copied out of a CI
     artifact keeps the name it had and loses nothing by arriving later.
+
+    A PDF wins over an HTML of the same run, whatever the times say:
+    `report_gen.py --html` writes the HTML after the PDF, so the newest file was
+    the debugging copy and this route served it instead of the report (review of
+    #116). The stat is guarded because a file can go between the listing and the
+    reading, which answered 500.
     """
     if directory is None or not directory.is_dir():
         return None
-    reports = [
-        path
-        for path in directory.iterdir()
-        if path.is_file() and path.suffix.lower() in _REPORT_MEDIA_TYPES
-    ]
+    reports: list[tuple[str, float, Path]] = []
+    for path in directory.iterdir():
+        suffix = path.suffix.lower()
+        if suffix not in _REPORT_MEDIA_TYPES:
+            continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if not path.is_file():
+            continue
+        reports.append((suffix, mtime, path))
     if not reports:
         return None
-    return max(reports, key=lambda path: path.stat().st_mtime)
+    # Sort key: PDFs first, then by time. One stem written as both is one
+    # report, and the PDF is the one the DoD of 6.1 names.
+    return max(reports, key=lambda entry: (entry[0] == ".pdf", entry[1]))[2]
 
 
 @app.get(
