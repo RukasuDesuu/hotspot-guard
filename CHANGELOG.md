@@ -618,6 +618,15 @@ de API exige bump dessa versão e uma entrada neste arquivo.
 de versão.
 
 ### Corrigido
+- **O OpenAPI de `POST /twin/step` passa a declarar 409, 422 e 503 (#76).** O endpoint já
+  respondia esses três, mas o schema só listava 200 e o 422 padrão do FastAPI. A distinção
+  409 × 503 é a que o firmware usa (`twin_should_retry` descarta um 4xx e mantém um 5xx na
+  cabeça do buffer), e a única instrução acionável do backend, "start a new session_id", não
+  estava em documentação nenhuma. O corpo de 409 e de 503 é modelado (`StepErrorBody`,
+  `{"detail": str}`), e o de 422 é o `ValidationErrorBody` que o handler customizado de fato
+  devolve, não o `HTTPValidationError` padrão. Um teste falha se qualquer um dos três sumir do
+  schema. **Sem bump de versão:** nenhum status, corpo ou campo muda; passa a estar documentado
+  o que já acontece.
 - **A linha de status do README afirmava uma fase que já tinha passado.** Dizia "Fase 4 —
   Detecção e diagnóstico (em andamento)" com o código das Fases 4 e 5 inteiro na `main`. Agora
   diz o que é verificável e nada além: o código das Fases 0 a 5 está na `main` (com o CHANGELOG
