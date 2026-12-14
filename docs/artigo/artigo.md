@@ -794,7 +794,7 @@ grandeza abaixo do seu.
 
 **Figura 2 – Atraso até o alarme `warning` por semente, contra o prazo de cada cenário**
 
-![Atraso de detecção por semente, em escala logarítmica. As sementes da F-001 se agrupam entre 31 e 69 min em torno do prazo de 45 min, com apenas três abaixo dele; as da F-002 ficam perto de 20 min contra um prazo de 90 min; as da F-003 ficam perto de 6 dias contra 30 dias; as da F-004 alarmam em 1 a 2 min.](../validation/metrics-5-3/detection-delay.png){width=12.5cm}
+![Atraso de detecção por semente, em escala logarítmica. As sementes da F-001 se agrupam entre 31 e 69 min em torno do prazo de 45 min, com apenas três dentro dele, uma delas exatamente no limite; as da F-002 ficam perto de 20 min contra um prazo de 90 min; as da F-003 ficam perto de 6 dias contra 30 dias; as da F-004 alarmam em 1 a 2 min.](../validation/metrics-5-3/detection-delay.png){width=12.5cm}
 
 Fonte: elaborado pelos autores (ano). Nota: cada ponto é uma semente de ruído; a barra horizontal é
 o prazo do cenário na especificação. A F-005 não aparece porque não alarmou em nenhuma semente.
@@ -837,6 +837,14 @@ verdadeiros positivos da F-001 em 45 min a 85 %, o limiar teria de cair para 5,2
 que não deixa resíduo; com uma única semente essa área havia saído 0,950, o que registra que uma
 semente não mede uma área sob a curva.
 
+Uma ressalva pertence a esses números: os negativos não são independentes dos positivos. Todo
+cenário parte da mesma base de sementes, e o bloco sem falha de cada semente é o contrafactual
+pareado do bloco com falha dela, o que a estatística de postos que define a área sob a curva não
+pressupõe. O pareamento reduz a variância da comparação, e não a enviesa em favor do detector, mas o
+intervalo de confiança de uma área medida assim é mais estreito do que o de uma medição com
+negativos sorteados à parte, e nenhum intervalo é dado aqui.
+<!-- fonte: docs/validation/revisao-polol8-pos-merge.md §7; issue #94 -->
+
 **Figura 3 – Curvas ROC do detector por cenário, com o ponto de operação h = 12**
 
 ![Curvas ROC por cenário. F-002, F-003 e F-004 sobem direto ao canto superior esquerdo, com área 1,000; a F-001 dentro do prazo de 45 min tem área 0,895; a F-005 acompanha a diagonal do acaso, com 0,574. O ponto cheio marca o limiar em operação, h = 12.](../validation/metrics-5-3/roc.png){width=11cm}
@@ -862,8 +870,8 @@ ponto quente chegou a 122,3 °C, cerca de 29 K acima do pico nominal, e a taxa d
 dobra a cada 6 K. Esse pico também excede em 2,3 K o limite de 120 °C da Tabela 2 da IEC 60076-7
 para carregamento normal cíclico, que o gêmeo não avalia (Seção 4.10 d) — o estimador de vida é,
 neste trabalho, o único subsistema que registra a sobrecarga.
-<!-- fonte: docs/validation/suite-5-2.md (life_ratio); valores de 24 h medidos com
-     twin.life.cumulative_life_s sobre a trajetória da planta de host -->
+<!-- fonte: docs/validation/vida-artigo.md (os quatro valores de 24 h, reconferidos em
+     6f581ea); docs/validation/suite-5-2.md (life_ratio) -->
 
 # 6 Conclusão
 
