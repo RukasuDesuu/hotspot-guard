@@ -81,180 +81,62 @@ def arrow(ax, p0, p1, *, style="-|>", lw=1.1, color=EDGE, dashed=False):
 
 
 def build(path: str) -> None:
-    fig, ax = plt.subplots(figsize=(10.0, 6.4))
+    # A figura entra na página com 15,5 cm de largura. Desenhá-la grande e deixar o pandoc
+    # encolher foi o erro da primeira versão: o texto chegava na página em corpo 6. Esta é
+    # desenhada perto do tamanho final, com pouca palavra por caixa — o detalhe vai na nota
+    # abaixo da figura, que é texto do corpo.
+    fig, ax = plt.subplots(figsize=(5.15, 3.35))
     ax.set_xlim(0, 100)
-    ax.set_ylim(0, 64)
+    ax.set_ylim(0, 72)
     ax.axis("off")
 
     # --- planta -----------------------------------------------------------
-    box(ax, 2, 10, 32, 50, "", fill=PLANT_FILL, style="round,pad=0.01")
-    ax.text(18, 57.4, "PLANTA", ha="center", va="center", fontsize=9.6, fontweight="bold")
-    ax.text(
-        18,
-        54.6,
-        "firmware C++ no ESP32 (simulado no Wokwi)",
-        ha="center",
-        va="center",
-        fontsize=7.6,
-        color="#444444",
-    )
+    box(ax, 0.5, 15, 31, 47.5, "", fill=PLANT_FILL, style="round,pad=0.01")
+    ax.text(16.0, 69.0, "PLANTA", ha="center", va="center", fontsize=9.5, fontweight="bold")
+    ax.text(16.0, 65.3, "firmware no ESP32", ha="center", va="center", fontsize=8, color="#444444")
 
-    box(ax, 4.5, 47.0, 27, 5.6, "Perfil diário de carga $K(t)$ em memória de programa")
-    box(
-        ax,
-        4.5,
-        37.6,
-        27,
-        7.6,
-        "Modelo térmico IEC 60076-7\nEq. (5) a (8), Runge-Kutta de 4ª ordem, $dt$ = 1 s",
-    )
-    box(
-        ax,
-        4.5,
-        30.0,
-        27,
-        5.8,
-        "Sensores simulados\nruído gaussiano, $\\sigma$ = 0,300 K, semente explícita",
-    )
-    box(
-        ax,
-        4.5,
-        19.4,
-        27,
-        8.8,
-        "Cliente HTTP\n"
-        "tempo limite e repetição com espera exponencial\n"
-        "anel de 300 amostras drenado em ordem",
-    )
-    box(ax, 4.5, 12.0, 27, 5.6, "Painel HTML embarcado\ncurvas, banda, CUSUM, alarme e hipótese")
+    box(ax, 2.0, 54.5, 28, 6.5, "Perfil de carga $K(t)$", size=8.4)
+    box(ax, 2.0, 44.5, 28, 8.5, "Modelo térmico\nIEC 60076-7", size=8.4)
+    box(ax, 2.0, 35.5, 28, 7.0, "Sensores\n$\\sigma$ = 0,300 K", size=8.4)
+    box(ax, 2.0, 26.5, 28, 7.0, "Cliente HTTP\ncom buffer", size=8.4)
+    box(ax, 2.0, 17.5, 28, 7.0, "Painel HTML", size=8.4)
 
     # --- gêmeo ------------------------------------------------------------
-    box(ax, 66, 10, 32, 50, "", fill=TWIN_FILL, style="round,pad=0.01")
-    ax.text(82, 57.4, "GÊMEO", ha="center", va="center", fontsize=9.6, fontweight="bold")
-    ax.text(
-        82,
-        54.6,
-        "serviço HTTP em Python (FastAPI), fora da malha",
-        ha="center",
-        va="center",
-        fontsize=7.6,
-        color="#444444",
-    )
+    box(ax, 68.5, 15, 31, 47.5, "", fill=TWIN_FILL, style="round,pad=0.01")
+    ax.text(84.5, 69.0, "GÊMEO", ha="center", va="center", fontsize=9.5, fontweight="bold")
+    ax.text(84.5, 65.3, "serviço HTTP", ha="center", va="center", fontsize=8, color="#444444")
 
-    box(
-        ax,
-        68.5,
-        46.2,
-        27,
-        6.4,
-        "Modelo nominal IEC 60076-7\nmesmas equações, integração LSODA",
-    )
-    box(ax, 68.5, 40.2, 27, 4.8, "Resíduo  $r = $ medido $-$ previsto")
-    box(
-        ax,
-        68.5,
-        33.0,
-        27,
-        6.0,
-        "Banda de incerteza do resíduo\nMonte Carlo, $N$ = 500, em cache",
-    )
-    box(
-        ax,
-        68.5,
-        25.8,
-        27,
-        6.0,
-        "CUSUM bilateral de Page\n$k$ = 0,5 $\\sigma$,  $h$ = 12",
-    )
-    box(
-        ax,
-        68.5,
-        18.6,
-        27,
-        6.0,
-        "Alarme com histerese\ne hipótese de falha por árvore de decisão",
-    )
-    box(
-        ax,
-        68.5,
-        12.0,
-        27,
-        5.4,
-        "Estimador de vida consumida\nlei de Arrhenius sobre o ponto quente",
-    )
+    box(ax, 70.0, 54.5, 28, 6.5, "Modelo nominal", size=8.4)
+    box(ax, 70.0, 46.5, 28, 6.5, "Resíduo", size=8.4)
+    box(ax, 70.0, 38.5, 28, 6.5, "Banda de incerteza", size=8.4)
+    box(ax, 70.0, 30.5, 28, 6.5, "CUSUM  $h$ = 12", size=8.4)
+    box(ax, 70.0, 22.5, 28, 6.5, "Alarme e hipótese", size=8.4)
+    box(ax, 70.0, 15.5, 28, 5.8, "Vida consumida", size=8.4)
 
-    # fluxo interno de cada lado
-    for x, ys in ((18, (47.0, 45.2)), (18, (37.6, 35.8)), (18, (30.0, 28.2))):
-        arrow(ax, (x, ys[0]), (x, ys[1]))
-    for ys in ((46.2, 45.0), (40.2, 39.0), (33.0, 31.8), (25.8, 24.6)):
-        arrow(ax, (82, ys[0]), (82, ys[1]))
+    for y0, y1 in ((54.5, 53.0), (44.5, 42.5), (35.5, 33.5), (26.5, 24.5)):
+        arrow(ax, (16.0, y0), (16.0, y1))
+    for y0, y1 in ((54.5, 53.0), (46.5, 45.0), (38.5, 37.0), (30.5, 29.0), (22.5, 21.3)):
+        arrow(ax, (84.5, y0), (84.5, y1))
 
     # injeção de falhas: entra só na planta
-    box(
-        ax,
-        36.5,
-        40.0,
-        27,
-        6.6,
-        "Injeção de falhas F-001 a F-005\n"
-        "rota autenticada do próprio microcontrolador;\n"
-        "altera a planta, e só a planta",
-        fill=FAULT_FILL,
-        size=7.8,
-    )
-    arrow(ax, (36.3, 42.0), (31.8, 42.0))
+    box(ax, 36.5, 45.5, 27, 7.0, "Injeção de falhas\nF-001 a F-005", fill=FAULT_FILL, size=8.4)
+    arrow(ax, (36.3, 49.0), (31.3, 49.0))
 
-    # ensaio de identificação alimenta os parâmetros do gêmeo
-    box(
-        ax,
-        36.5,
-        48.6,
-        27,
-        7.0,
-        "Ensaio de identificação\n"
-        "degrau + PRBS, mínimos quadrados limitados,\n"
-        "IC 95 % simultâneo e qualificação de $\\pm$10 %",
-        size=7.8,
-    )
-    arrow(ax, (63.8, 51.5), (68.3, 49.4))
+    # o ensaio de identificação fixa os parâmetros do gêmeo
+    box(ax, 36.5, 54.5, 27, 6.5, "Ensaio de\nidentificação", size=8.4)
+    arrow(ax, (63.8, 57.8), (68.7, 57.8))
 
     # --- enlace -----------------------------------------------------------
-    arrow(ax, (34.2, 26.4), (65.8, 26.4), lw=1.5)
-    ax.text(
-        50,
-        28.9,
-        "POST /twin/step",
-        ha="center",
-        va="center",
-        fontsize=8.6,
-        fontweight="bold",
-        family="monospace",
-    )
-    ax.text(
-        50,
-        27.0,
-        "uma amostra por passo: $t$, $K$, $\\theta_a$, $\\theta_o$, $\\theta_h$",
-        ha="center",
-        va="center",
-        fontsize=7.8,
-        color="#333333",
-    )
+    arrow(ax, (31.3, 36.0), (68.3, 36.0), lw=1.4)
+    ax.text(50, 37.4, "uma amostra", ha="center", va="center", fontsize=8.4)
 
-    arrow(ax, (65.8, 21.6), (34.2, 21.6), lw=1.2, dashed=True)
+    arrow(ax, (68.3, 29.5), (31.3, 29.5), lw=1.1, dashed=True)
+    ax.text(50, 30.9, "resposta", ha="center", va="center", fontsize=8.4)
+
     ax.text(
         50,
-        19.9,
-        "resposta JSON: previsão, resíduo, $\\sigma$ da banda,\n"
-        "estado do CUSUM, alarme, hipótese e vida consumida",
-        ha="center",
-        va="center",
-        fontsize=7.8,
-        color="#333333",
-    )
-    ax.text(
-        50,
-        15.6,
-        "A resposta alimenta apenas o painel:\nnão há ação de controle sobre a planta.",
+        24.0,
+        "sem ação de controle",
         ha="center",
         va="center",
         fontsize=7.8,
@@ -263,16 +145,8 @@ def build(path: str) -> None:
     )
 
     # persistência
-    box(
-        ax,
-        68.5,
-        3.4,
-        27,
-        5.0,
-        "Persistência por sessão\nestado em SQLite e amostras em Parquet",
-        size=7.8,
-    )
-    arrow(ax, (82, 11.9), (82, 8.6))
+    box(ax, 70.0, 6.0, 28, 6.0, "SQLite + Parquet", size=8.4)
+    arrow(ax, (84.5, 15.4), (84.5, 12.3))
 
     fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
     fig.savefig(path, dpi=DPI)
