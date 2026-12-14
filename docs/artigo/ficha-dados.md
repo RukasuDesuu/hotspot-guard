@@ -70,8 +70,8 @@ Três dos seis itens já estão fechados; os outros três dependem de material q
 |---|---|
 | 1. Artigo no template (15 a 25 páginas) | Em andamento — rascunho em [`artigo.md`](artigo.md) |
 | 2. Grafia dos nomes conferida | Pronto — nome completo e nome de citação confirmados pelos três |
-| 3. Figuras em alta resolução | Pendente — subpasta 02 vazia |
-| 4. Vídeo de até 30 s | Pendente — subpasta 03 vazia |
+| 3. Figuras em alta resolução | Pronto — as três figuras do artigo estão na subpasta 02, em 300 dpi |
+| 4. Vídeo de até 30 s | Pronto — `hotspot-guard-demo-30s.mp4` na subpasta 03 |
 | 5. ORCID e Lattes ativos | Pronto — ORCID e Lattes dos três informados; conferir se cada currículo está atualizado |
 | 6. Dados pessoais completos | Pronto — preenchidos na ficha do Drive; fora deste repositório |
 
@@ -80,7 +80,9 @@ Três dos seis itens já estão fechados; os outros três dependem de material q
 | Falta | Onde se obtém |
 |---|---|
 | Evento ou revista de destino | Decisão do grupo com o orientador; define formato e padrão de referências |
-| Figura 1 (diagrama de blocos) e figuras soltas em 300 dpi | A Figura 2 já existe em [`../validation/metrics-5-3/roc.png`](../validation/metrics-5-3/roc.png) |
-| Abstract e keywords | Tradução do resumo, por último |
-| Seção 3.1: equações numeradas e tabela de variáveis | Spec §4; as equações estão em comentário no rascunho |
+| E-mail institucional dos três alunos | Com cada um; é o que falta nas notas de rodapé da versão identificada |
+| Agradecimentos, se houver | Decisão do grupo; o modelo os deixa opcionais |
 | Conferir no IEEE Xplore a ordem dos autores de Radakovic (2025) e Souza (2024) | Comentário na lista de referências |
+
+O texto, as três figuras, o abstract e as equações numeradas estão fechados; o que resta na lista
+acima não depende de escrita.

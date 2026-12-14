@@ -505,3 +505,10 @@ Com `TWIN_REPORT_DIR=suite/reports/`, `GET /report/latest` serve o mais recente 
 que a run produziu e não recalcula veredito nenhum; o que ele deliberadamente não afirma está em
 [`docs/validation/report-6-1.md`](docs/validation/report-6-1.md).
 
+
+## Licença
+
+MIT — ver [`LICENSE`](LICENSE). O trabalho é acadêmico, do grupo de pesquisa do IFSP, Câmpus São
+José dos Campos, e a licença permissiva é deliberada: o artigo que descreve este repositório afirma,
+na disponibilidade dos dados, que o código está disponível, e sem licença explícita "disponível"
+significaria apenas legível.
