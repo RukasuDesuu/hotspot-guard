@@ -936,7 +936,11 @@ O mapeamento de Autor N para nome está lá, fora da versão às cegas. -->
 **Conflito de interesses.** Os autores declaram não haver conflito de interesses.
 
 **Disponibilidade dos dados.** O código-fonte do firmware e do serviço, os registros de validação dos
-ensaios e os dados brutos das execuções estão disponíveis em [ link do repositório ].
+ensaios e os dados brutos das execuções estão disponíveis em
+https://github.com/RukasuDesuu/hotspot-guard.
+<!-- Duas condições para esta frase. O repositório ainda é privado neste commit: ela só passa a ser
+     verdadeira quando ele for aberto. E o link identifica os autores, enquanto a submissão é às
+     cegas: na versão de avaliação ele sai e dá lugar a "disponíveis mediante solicitação". -->
 
 **Declaração sobre uso de inteligência artificial.** Durante a preparação deste trabalho, os autores
 utilizaram modelos de linguagem Claude (Anthropic), em especial o Claude Opus 5, como auxílio na
