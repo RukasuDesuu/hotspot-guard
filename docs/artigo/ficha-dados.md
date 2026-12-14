@@ -80,4 +80,7 @@ Três dos seis itens já estão fechados; os outros três dependem de material q
 | Falta | Onde se obtém |
 |---|---|
 | Evento ou revista de destino | Decisão do grupo com o orientador; define formato e padrão de referências |
-| Resultados de detecção (F-001…F-005, N-001, ROC) | Fase 5 do plano, ainda não executada |
+| Referências: o mínimo é 10, e a lista tem só as normas | Revisão de literatura; metade livros ou periódicos dos últimos 10 anos |
+| Introdução: contexto, problema e justificativa com fonte | Relatórios de concessionária, CIGRÉ ou IEEE, citados |
+| Figura 1 (diagrama de blocos) e figuras soltas em 300 dpi | A Figura 2 já existe em [`../validation/metrics-5-3/roc.png`](../validation/metrics-5-3/roc.png) |
+| Abstract e keywords | Tradução do resumo, por último |

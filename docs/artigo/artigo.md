@@ -25,24 +25,24 @@ ficha oficial, pasta 04 do Drive. -->
 
 <!-- 150 a 250 palavras, um parágrafo, sem citações, figuras ou equações, na ordem
 contexto → problema → objetivo → método → resultado principal com número → conclusão.
-Escrever por último. Este é um rascunho: o resultado de detecção depende da Fase 5. -->
+Escrever por último. -->
 
-A falha de um transformador de potência raramente é súbita: ela é precedida por semanas ou meses de
-degradação térmica da isolação, que nem a proteção elétrica convencional nem o monitoramento por
-limiar fixo de temperatura observam, porque o limiar só dispara quando o dano já está feito. Este
-trabalho apresenta um gêmeo digital de transformador de potência ONAN/ONAF de 25 MVA, modelado
-conforme a IEC 60076-7, que detecta falhas incipientes de refrigeração e de instrumentação pelo
-desvio entre a temperatura medida e a prevista. Uma
-planta térmica simulada em um microcontrolador ESP32, integrada por Runge-Kutta de quarta ordem com
-passo fixo de 1 s, envia cada amostra por HTTP a um gêmeo nominal em serviço Python independente,
-que devolve previsão, resíduo e estado do detector. Os quatro parâmetros térmicos são identificados
-por mínimos quadrados não lineares sobre um ensaio de degrau combinado com sinal binário
-pseudoaleatório, com intervalos de confiança simultâneos de 95 % derivados da matriz de covariância. Em uma bateria de 20 sementes
-de ruído, os quatro parâmetros foram recuperados conjuntamente dentro dos intervalos em 20 de 20
-execuções, com número de condicionamento entre 3,79·10⁶ e 4,38·10⁶, e o desvio quadrático médio do
-ajuste, de 0,296 K a 0,305 K, coincidiu com os 0,300 K de ruído injetado. [ Resultado de detecção:
-tempos de detecção de F-001 a F-005 e taxa de falso alarme de N-001, pendentes da Fase 5. ]
-Conclui-se que [ conclusão em uma frase, com o número principal ].
+A falha de um transformador de potência raramente é súbita: ela é precedida por degradação térmica
+da isolação que nem a proteção elétrica nem o monitoramento por limiar fixo de temperatura observam
+a tempo. Este trabalho apresenta um gêmeo digital de transformador ONAN/ONAF de 25 MVA, modelado
+conforme a IEC 60076-7, que detecta falhas incipientes pelo desvio entre a temperatura medida e a
+prevista. Uma planta térmica simulada em microcontrolador ESP32, integrada por Runge-Kutta de
+quarta ordem, envia cada amostra por HTTP a um gêmeo nominal em serviço Python independente, que
+normaliza o resíduo pela sua incerteza e o monitora por soma cumulativa bilateral. Os quatro
+parâmetros térmicos são identificados por mínimos quadrados sobre um ensaio de degrau com sinal
+binário pseudoaleatório. Em 20 sementes de ruído, os quatro foram recuperados conjuntamente dentro
+dos intervalos simultâneos de 95 % em 20 de 20 execuções, com desvio quadrático médio do ajuste
+igual ao ruído injetado de 0,300 K. Na suíte de falhas injetadas, as de radiador, envelhecimento do
+óleo e viés de sensor foram detectadas em todas as sementes dentro do prazo, sem alarme falso em
+100 dias simulados; a de ventilador foi detectada com atraso mediano de 54 min, contra o prazo de
+45 min, e a sobrecarga não deixou resíduo. Conclui-se que o resíduo normalizado detecta falhas que
+alteram o regime térmico, e que as que alteram só o transitório ou a carga exigem, respectivamente,
+movimento de carga após a falha e uma regra de limite de temperatura.
 
 **PALAVRAS-CHAVE:** controle estatístico de processo; diagnóstico térmico; identificação de parâmetros; IEC 60076-7; sistemas embarcados.
 
@@ -64,7 +64,7 @@ A contagem ao lado de cada linha é o que tem de caber. -->
 - Gêmeo digital IEC 60076-7 validado contra planta embarcada em ESP32. <!-- 68 -->
 - Quatro parâmetros térmicos recuperados nos IC simultâneos em 20/20 seeds. <!-- 73 -->
 - Resíduo normalizado pela incerteza do ajuste, não por limiar fixo. <!-- 66 -->
-- [ Falha F-001 detectada em [x] min simulados, contra o limite de 45 min. ] <!-- pendente Fase 5 -->
+- Zero alarme falso em 100 dias simulados; três falhas detectadas no prazo. <!-- 74 -->
 - Firmware, backend e evidências dos ensaios em repositório aberto. <!-- 65 -->
 
 # 1 Introdução
@@ -123,7 +123,7 @@ onde o resultado está, ou que ele ainda não existe. -->
 5. Detectar desvios sustentados do resíduo por CUSUM bilateral, com limiar calibrado contra a taxa
    de alarme falso, e classificar a hipótese de falha pelo padrão do resíduo. <!-- resultado: 5.5 -->
 6. Avaliar o sistema contra um conjunto de falhas injetadas, medindo tempo de detecção, taxa de
-   acerto da classificação e taxa de falso alarme. <!-- resultado: 5.6, pendente da Fase 5 -->
+   acerto da classificação e taxa de falso alarme. <!-- resultado: 5.5 e 5.6 -->
 
 # 3 Fundamentação teórica
 
@@ -272,8 +272,9 @@ descreve e contra o qual nenhuma medição de referência serve de comparação.
 
 Cada amostra é enviada por HTTP com corpo JSON validado no limite da API. O cliente embarcado aplica
 tempo limite e repetição com espera exponencial e, se o serviço estiver indisponível, acumula até 300
-amostras em um anel circular, drenado em ordem quando o enlace volta. [ Taxa de entrega medida no
-ensaio de enlace: ver relatório do Gate 1 → 2. ]
+amostras em um anel circular, drenado em ordem quando o enlace volta. O enlace foi verificado por
+um ensaio de 3 600 amostras consecutivas pela rota real do serviço, contando perdas no registro em
+Parquet, e o tempo de ida e volta é medido pelo próprio firmware em um histograma de baldes de 5 ms.
 
 ## 4.5 Gêmeo nominal
 
@@ -357,13 +358,36 @@ execução roda a janela completa do ensaio e passa pelo mesmo ajuste, intervalo
 serviço. Critérios: os quatro valores verdadeiros dentro dos intervalos simultâneos de 95 %,
 convergência, qualificação e número de condicionamento abaixo de 10⁸.
 
-**Ensaios de detecção.** [ Pendente da Fase 5. Cada cenário roda 24 h simuladas com o perfil de carga
-padrão e a falha injetada em t = 6 h: F-001 ventilador queimado (τ_o × 1,4), F-002 radiador
-parcialmente obstruído (Δθ_or × 1,15), F-003 envelhecimento do óleo (Δθ_or + 0,02 K/dia), F-004 viés
-de +2 K no sensor do ponto quente, F-005 sobrecarga cíclica (K de pico de 1,0 para 1,3) e N-001 sem
-falha, como controle. Métricas: tempo até o alarme, acerto da classificação e falso alarme. ]
+**Ensaio da banda de incerteza.** Vinte execuções do ensaio de identificação, sementes 0 a 19,
+sobre a planta com os parâmetros de placa. Cada ajuste foi ativado no serviço com a sua própria
+covariância, e a planta foi então percorrida por dois dias simulados do perfil nominal, com
+sementes de ruído distintas das do ensaio; no segundo dia, já fora da carência do detector, foram
+registrados σ_r e a fração de amostras com resíduo dentro de ±1,96 σ_r, por canal.
 
-<!-- fonte: docs/spec-twin-transformador.md §9; docs/validation/gate-3-4.md -->
+**Ensaios de detecção.** Os cenários da especificação foram executados pela rota real do serviço,
+com a planta do firmware compilada para o computador hospedeiro em vez do microcontrolador: a suíte
+soma 191 dias simulados, o que levaria cerca de 76 h na compressão de tempo do firmware, e a
+semente de ruído do microcontrolador é fixa em compilação. Cada execução condicionou a planta por um
+dia simulado antes do cenário, porque a carência do detector após a ativação, 5·τ_o ≈ 12,5 h,
+engoliria uma falha injetada às 6 h de uma sessão nova; a falha foi injetada às 6 h do dia seguinte
+e o cenário durou 24 h. Os cenários foram F-001 ventilador queimado (τ_o × 1,4), F-002 radiador
+parcialmente obstruído (Δθ_or × 1,15), F-003 envelhecimento do óleo (Δθ_or + 0,02 K/dia, 30 dias),
+F-004 viés de +2 K no sensor do ponto quente, F-005 sobrecarga cíclica (K de pico de 1,0 para 1,3)
+e N-001 sem falha, como controle, com 20 sementes de ruído cada, exceto F-003, com 5, e N-001, com
+100. O gêmeo foi ativado com os parâmetros de placa e covariância nula, de modo que a banda é o
+ruído do sensor e o resíduo carrega apenas a falha, sem erro de identificação sobreposto; um ajuste
+real alarga a banda (Seção 5.4) e só pode atrasar o alarme. Métricas: atraso até `warning`,
+fração de sementes detectadas, acerto da hipótese, episódios de alarme por 30 dias no controle e
+área sob a curva ROC do pico do escore dentro do prazo de cada cenário, contra exposições sem falha
+de mesma duração.
+
+**Ensaio de falso alarme com ruído variável.** O controle N-001 foi repetido com 100 sementes e o
+desvio padrão do sensor sorteado por semente, log-uniforme entre 0,10 K e 0,60 K, informado ao
+gêmeo; e, como controle positivo, com o desvio padrão real acima do informado.
+
+<!-- fonte: docs/spec-twin-transformador.md §9; docs/validation/gate-3-4.md;
+     docs/validation/suite-5-2.md §1; docs/validation/metrics-5-3.md §1;
+     docs/validation/sigma-fuzz-5-4.md (protocolos) -->
 
 ## 4.10 Conformidade normativa e limitações do modelo
 
@@ -481,13 +505,51 @@ k11, k21 e k22, pela razão dada no item a).
 
 ## 5.1 Planta e sensores
 
-[ Resultado do objetivo 1: estabilidade da integração e caracterização do ruído dos sensores.
-Números disponíveis no repositório; falta consolidar em tabela. ]
+A estabilidade da integração embarcada foi verificada analiticamente e confirmada por comparação. O
+jacobiano da forma reduzida é diagonal e constante, de autovalores −1/τ_o e −1/τ_w; o mais rápido,
+−1/τ_w, dá |λ_max·dt| = 2,381·10⁻³ para dt = 1 s, três ordens de grandeza dentro da região de
+estabilidade do Runge-Kutta de quarta ordem no eixo real, que vai até cerca de 2,79. A comparação
+direta com o gêmeo, sem ruído e com os mesmos parâmetros nos dois lados, ao longo de um dia simulado
+(1 441 amostras, K entre 0,41 e 1,007), deu diferença máxima de 7,34·10⁻⁴ K entre a trajetória do
+microcontrolador e a do LSODA. É o piso de discretização dos dois integradores, cerca de 400 vezes
+menor que o ruído dos sensores, de modo que nenhum resíduo dos ensaios seguintes é atribuível à
+integração.
+
+O ruído dos sensores foi caracterizado sobre 100 sementes e os dois canais, cerca de 290 000
+amostras: o desvio padrão agregado foi de 0,2993 K, contra os 0,300 K configurados. O resíduo
+normalizado que alimenta o detector teve média −0,016, desvio padrão 1,003 e autocorrelação de
+defasagem 1 de −0,01, isto é, foi compatível com ruído normal padrão independente, que é a hipótese
+sob a qual a taxa de falso alarme do CUSUM é definida (Seção 5.6).
+<!-- fonte: firmware/src/plant.h (autovalores); PR #70 (Gate 2 → 3, piso de 7,34e-4 K e σ agregado);
+     docs/validation/cusum-4-2.md (estatística de z) -->
+
+No enlace, 3 600 amostras consecutivas atravessaram a rota real do serviço até o registro em
+Parquet sem perda. O tempo de ida e volta mediano medido na gravação de demonstração, com 2 581
+amostras todas aceitas, foi de 2,6 ms, contra o requisito de 200 ms. Esse valor foi obtido com o
+serviço na mesma máquina que a planta e mede o custo do serviço, não o da rede: o ensaio de enlace
+com o microcontrolador simulado na rede do Wokwi tem roteiro e relatório automatizados no
+repositório, mas o seu resultado não foi registrado, e o tempo de ida e volta através da rede
+permanece não reportado neste trabalho.
+<!-- fonte: backend/tests/test_link_integration.py; docs/validation/demo-6-4.md §4 -->
 
 ## 5.2 Resíduo em regime sem falha
 
-[ Resultado do objetivo 2: resíduo do gêmeo nominal contra a planta sem falha, ao longo de 24 h
-simuladas. Relatório do Gate 1 → 2 e do Gate 2 → 3. ]
+Com parâmetros iguais na planta e no gêmeo, o resíduo deveria ser apenas o ruído dos sensores, e
+foi. Em 100 sementes de um dia simulado cada, nos dois canais, o pior valor absoluto da média do
+resíduo foi de 0,0293 K, e a mediana, de 0,0043 K, contra o requisito de 0,1 K. O teste de
+Kolmogorov-Smirnov contra a distribuição do ruído injetado rejeitou 11 das 200 séries ao nível de
+5 %, quando cerca de 10 rejeições são esperadas por construção mesmo sob hipótese nula verdadeira, e
+os 200 valores-p foram compatíveis com a distribuição uniforme (p = 0,13). O critério foi lido,
+portanto, como taxa de rejeição e uniformidade dos valores-p, e não como exigência de p > 0,05 em
+cada série, que reprovaria um resíduo perfeito em 5 % dos casos.
+
+Este ensaio também mostrou o que não funcionava. Na primeira versão do firmware a amostra inicial
+da sessão era enviada depois do primeiro passo de integração, de modo que o gêmeo, que se inicializa
+em regime permanente para a carga recebida, partia de um equilíbrio deslocado: +0,10 K de resíduo
+na primeira amostra, decaindo com τ_o. A média do dia sobrevivia a esse erro (0,037 K), mas o teste
+de Kolmogorov-Smirnov não — 20 rejeições em 200 e uniformidade com p < 0,001. A correção foi enviar
+a condição inicial antes do primeiro passo, e o caso ficou como teste de regressão.
+<!-- fonte: PR #70 (Gate 2 → 3), backend/tests/test_gate_2_3.py -->
 
 ## 5.3 Identificação paramétrica
 
@@ -507,29 +569,149 @@ excitam as duas escalas de tempo de forma suficientemente independente. Uma vers
 e foi reprovada, porque quatro intervalos marginais de 95 % não cobrem conjuntamente 95 %. A
 reprovação está preservada no registro de validação, e a correção foi no critério, não nos dados.
 
-[ Inserir Tabela 2 — parâmetro, valor verdadeiro, estimativa média, meia-largura marginal e
-simultânea, e número de execuções cobertas. ]
+A Tabela 2 detalha a recuperação por parâmetro. A dispersão das estimativas entre as sementes
+ficou abaixo da meia-largura média dos intervalos nos quatro casos, e o viés da média ficou em
+menos de 0,1 % do valor verdadeiro. Nos intervalos marginais, cada parâmetro foi coberto em 18 a 20
+das 20 execuções, como esperado de intervalos individuais de 95 %; só os simultâneos cobriram os
+quatro juntos em todas.
+
+**Tabela 2 – Recuperação dos parâmetros térmicos em 20 execuções do ensaio de identificação**
+
+| Parâmetro | Valor verdadeiro | Média das estimativas | Desvio padrão entre execuções | Meia-largura média, marginal | Meia-largura média, simultânea | Execuções cobertas, marginal / simultâneo |
+|---|---|---|---|---|---|---|
+| τ_o | 9 720 s | 9 721,0 s | 11,6 s | 20,0 s | 25,5 s | 19 / 20 |
+| τ_w | 394,8 s | 395,0 s | 3,1 s | 6,4 s | 8,2 s | 20 / 20 |
+| Δθ_or | 57,2 K | 57,196 K | 0,009 K | 0,018 K | 0,023 K | 18 / 20 |
+| Δθ_hr | 21,85 K | 21,856 K | 0,009 K | 0,022 K | 0,028 K | 19 / 20 |
+
+Fonte: elaborado pelos autores (ano). Nota: sementes de ruído 0 a 19; intervalos de 95 %, os
+simultâneos com correção de Bonferroni sobre os quatro parâmetros. Valores de uma reexecução da
+bateria sobre a versão final do código, com o mesmo resultado da medição que aprovou o ensaio
+(20 de 20) e número de condicionamento entre 3,81·10⁶ e 4,38·10⁶.
+<!-- fonte: backend/tests/test_gate_3_4.py, reexecutado em 3c217ec (Python 3.11.15, SciPy 1.16.3,
+     NumPy 2.4.6); o JSON da bateria não é versionado (docs/validation/gate-3-4.md) -->
 
 ## 5.4 Banda de incerteza
 
-[ Resultado do objetivo 4: σ_r ao longo de um dia simulado e fração de amostras dentro da banda de
-±1,96 σ_r em regime sem falha. ]
+Com o ajuste real de cada uma das 20 execuções ativado no serviço, o desvio padrão preditivo do
+resíduo ficou entre 0,3000 K e 0,3002 K nos dois canais, ao longo de um dia simulado inteiro. A
+parcela atribuível à identificação é, portanto, de no máximo 0,012 K, somada em quadratura aos
+0,300 K do sensor: a incerteza dos parâmetros, com os intervalos da Tabela 2, quase não se propaga
+para a temperatura prevista. É a consequência esperada de um ensaio que identifica os parâmetros
+com erro relativo abaixo de 1 %, e significa que a banda é, na prática, a do sensor — o que
+justifica a convenção da Seção 4.9 de medir a detecção com a banda do sensor sozinha.
+<!-- fonte: docs/validation/banda-artigo.md -->
+
+A banda de ±1,96 σ_r conteve 94,8 % das 57 640 amostras de resíduo (20 execuções, dois canais, 1 441
+amostras por canal), contra os 95 % nominais, com mínimo de 93,2 % e máximo de 95,9 % por execução
+e canal. A média do resíduo por execução ficou entre −0,018 K e +0,027 K. A banda está, assim,
+calibrada: nem larga a ponto de esconder um desvio, nem estreita a ponto de transformar ruído em
+evidência para o detector.
 
 ## 5.5 Detecção
 
-[ Pendente da Fase 5 — resultado do objetivo 5. Para cada cenário: curva do CUSUM, instante da
-injeção, instante do alarme e hipótese classificada. F-001 tem de alarmar em warning dentro de
-30 min simulados e em critical dentro de 45 min. ]
+A Tabela 3 resume a suíte de cenários. Quatro das cinco falhas foram detectadas em todas as
+sementes, e três delas dentro do prazo da especificação; a classificação da hipótese, onde é
+critério, acertou todas as sementes.
+
+**Tabela 3 – Detecção e classificação por cenário, com limiar h = 12**
+
+| Cenário | Sementes | Detectadas | Atraso até `warning` | Prazo | Hipótese esperada | Veredito |
+|---|---|---|---|---|---|---|
+| F-001 ventilador queimado (τ_o × 1,4) | 20 | 20/20 | mediana 54 min (31 a 69) | 45 min | `cooling_loss` | reprova no prazo |
+| F-002 radiador obstruído (Δθ_or × 1,15) | 20 | 20/20 | mediana 20,5 min (14 a 24) | 90 min | `cooling_loss` | aprova |
+| F-003 envelhecimento do óleo (+0,02 K/dia) | 5 | 5/5 | 5,72 dias (pior: 7,6) | 30 dias | `aging` | aprova |
+| F-004 viés de +2 K no sensor do ponto quente | 20 | 20/20 | 1 min | — | `sensor_bias`, acertada em 20/20 | aprova |
+| F-005 sobrecarga cíclica (K de pico 1,3) | 20 | 0/20 | — | alarme `critical` | — | reprova |
+
+Fonte: elaborado pelos autores (ano). Nota: injeção às 06 h de um dia simulado, depois de um dia de
+condicionamento; o gêmeo usa os parâmetros de placa com covariância nula, de modo que a banda é o
+ruído do sensor e o resíduo carrega só a falha (Seção 4.9). A classificação é critério da
+especificação só para a F-004; o acerto nos demais cenários está no parágrafo seguinte.
+<!-- fonte: docs/validation/suite-5-2.md (Resumo); docs/validation/metrics-5-3.md §2 (F-003 com 5
+     sementes e F-005 com 20, atraso da F-003); docs/validation/diagnosis-4-4.md (hipóteses) -->
+
+Fora da suíte, sobre um conjunto mais amplo de injeções que inclui as da Tabela 3 em outros
+instantes, a árvore de decisão nomeou a hipótese certa em 117 de 120 casos na primeira amostra
+alarmada, e em pelo menos 98,4 % das amostras de todo episódio de alarme. O pior caso foi o
+envelhecimento do óleo, com 18 de 20, contra a barra de 80 % adotada; o erro na primeira amostra é
+`cooling_loss`, porque nos primeiros minutos do episódio a janela que distingue um viés antigo de um
+novo ainda tem poucas amostras, e a hipótese se corrige quando ela cresce.
+
+A falha F-001 é a que este trabalho não detecta dentro do prazo, e a causa foi identificada e medida.
+Multiplicar τ_o não muda o regime permanente, só o transitório: sob carga constante a falha é
+invisível por construção, e o que a revela é a carga se mover depois da injeção. Às 06 h, instante
+prescrito pela especificação, a carga está no vale do perfil diário (K = 0,52), e a evidência
+acumulada nos 30 min seguintes é de 1,57 desvio padrão; às 18 h, na rampa do fim da tarde, a mesma
+janela acumula 5,72. Com o mesmo detector, as medianas até `warning` e `critical` foram de 48 e
+63 min para a injeção às 06 h e de 22 e 30 min para a injeção às 18 h, sobre 400 sementes. A
+gravação de demonstração, com a injeção às 18 h, registrou 22 e 29 min. O critério de transição de
+fase do projeto pede `warning` em menos de 30 min e `critical` em menos de 45 min, e é cumprido no
+segundo instante e não no primeiro: o limiar não decide esse resultado — baixá-lo de 12 para 5
+reduz o atraso às 06 h apenas para 30 e 44 min, ao custo de quase mil vezes mais falsos alarmes
+(Seção 5.6). O que decide é a hora da injeção em relação ao perfil de carga, e a especificação
+fixou-a no instante desfavorável.
+<!-- fonte: docs/validation/alarm-4-3.md §2 e §3; docs/validation/demo-6-4.md §4 -->
+
+A falha F-005 não é detectada por nenhum limiar, e também por razão estrutural. Planta e gêmeo
+integram a mesma equação a partir do mesmo fator de carga medido, de modo que uma sobrecarga não
+deixa resíduo: o gêmeo prevê corretamente o aquecimento, e o resíduo continua sendo ruído do
+sensor. O alarme crítico que a especificação pede para esse cenário exige uma regra de limite de
+temperatura de ponto quente, como a da Tabela 2 da IEC 60076-7, que não foi implementada (Seção
+4.10 d). O estimador de vida, ao contrário, registra o cenário com folga (Seção 5.7).
+<!-- fonte: docs/validation/diagnosis-4-4.md; docs/validation/metrics-5-3.md §3 -->
 
 ## 5.6 Falso alarme e curva ROC
 
-[ Pendente da Fase 5 — resultado do objetivo 6. Taxa de falso alarme em N-001 ao longo de 30 dias
-simulados, contra o requisito de menos de um alarme por mês, e curva ROC varrendo h. ]
+No cenário sem falha, a suíte registrou zero episódios de alarme em 100 dias simulados (100
+sementes de 24 h), contra o requisito de menos de um alarme a cada 30 dias. O resultado é coerente
+com a calibração do limiar, que mediu 0,27 alarme por 30 dias em h = 12 sobre 8 333 dias de
+resíduo normalizado sintético, e 247 em h = 5, o valor inicialmente previsto no plano. Com
+0,27 por 30 dias, observar zero em 100 dias tem probabilidade de cerca de 41 %, de modo que este
+ensaio confirma a calibração, mas não a estreita. O ensaio que a estreita sorteou o desvio padrão
+do sensor por semente entre 0,10 K e 0,60 K, informando-o ao gêmeo: houve um episódio em 100 dias,
+ou 0,30 por 30 dias, isto é, a taxa não depende do nível de ruído quando o gêmeo o conhece.
+
+O mesmo ensaio mostrou que a taxa depende muito do ruído declarado estar correto. Com o desvio
+padrão real do sensor 8 % acima do informado ao gêmeo, a taxa sobe para 1,08 por 30 dias e já
+excede o requisito; com 20 % acima, para 6,80; com o dobro, para 960. O gêmeo não confere o ruído
+declarado contra o desvio quadrático médio do ensaio de identificação, que sob planta sadia é a
+própria estimativa do ruído (Seção 5.3), e essa verificação fica como trabalho futuro.
+<!-- fonte: docs/validation/suite-5-2.md §4; docs/validation/alarm-4-3.md §1;
+     docs/validation/sigma-fuzz-5-4.md §1 e §2 -->
+
+A curva ROC foi obtida varrendo o limiar sobre o pico do escore do CUSUM dentro do prazo de cada
+cenário, com exposições sem falha da mesma duração como negativos (Figura 2). As falhas F-002,
+F-003 e F-004 tiveram área sob a curva de 1,000. A F-001 teve 0,895 dentro do prazo de 45 min e
+1,000 sem prazo, o que é o achado da Seção 5.5 em outra unidade: toda semente com falha é
+separável da planta sadia, mas não a tempo, quando injetada às 06 h. Para levar a taxa de
+verdadeiros positivos da F-001 em 45 min a 85 %, o limiar teria de cair para 5,21, com cerca de
+141 falsos alarmes por 30 dias. A F-005 teve 0,574, próximo do acaso, como esperado de um cenário
+que não deixa resíduo; com uma única semente essa área havia saído 0,950, o que registra que uma
+semente não mede uma área sob a curva.
+
+[ Inserir Figura 2 — curvas ROC por cenário, com o ponto de operação h = 12 marcado. Arquivo:
+docs/validation/metrics-5-3/roc.png, 300 dpi. ]
+<!-- fonte: docs/validation/metrics-5-3.md §2 e §3 -->
 
 ## 5.7 Vida consumida
 
-[ Resultado do estimador de vida: vida consumida em 24 h sob o perfil nominal e sob a sobrecarga
-cíclica de F-005, que deve superar o dobro do nominal. ]
+Sob o perfil diário nominal, o gêmeo integrou 2,57 h de vida consumida em 24 h, com ponto quente
+máximo de 93,4 °C: como a carga só alcança K = 1,0 no pico e por pouco tempo, a temperatura não
+chega ao regime permanente, e a isolação envelhece cerca de um nono do ritmo de referência. Em
+carga nominal constante, o mesmo modelo dá 42,8 h por dia a 25 °C de ambiente e exatamente 24 h a
+20 °C, que é o ponto de referência V = 1 da norma; a razão de 1,78 entre os dois é o custo da
+ambiente fixa discutido na Seção 4.10 c).
+
+No cenário de sobrecarga cíclica, com o pico do perfil multiplicado por 1,3 a partir das 06 h, a
+vida consumida no mesmo dia foi de 51,3 h, ou 19,96 vezes a do perfil nominal, contra o requisito
+de mais que o dobro. A razão grande é consequência da lei de envelhecimento e não erro de cálculo: o
+ponto quente chegou a 122,3 °C, cerca de 29 K acima do pico nominal, e a taxa de envelhecimento
+dobra a cada 6 K. Esse pico também excede em 2,3 K o limite de 120 °C da Tabela 2 da IEC 60076-7
+para carregamento normal cíclico, que o gêmeo não avalia (Seção 4.10 d) — o estimador de vida é,
+neste trabalho, o único subsistema que registra a sobrecarga.
+<!-- fonte: docs/validation/suite-5-2.md (life_ratio); valores de 24 h medidos com
+     twin.life.cumulative_life_s sobre a trajetória da planta de host -->
 
 # 6 Conclusão
 
@@ -537,21 +719,41 @@ cíclica de F-005, que deve superar o dobro do nominal. ]
 específico sem repetir os dados da Seção 5. Fecha com limitações e trabalhos futuros.
 Sem informação nova e sem citações. -->
 
-[ Este trabalho desenvolveu um gêmeo digital de transformador ONAN/ONAF conforme a IEC 60076-7 e
-[ atingiu / atingiu parcialmente ] o objetivo proposto. A identificação recuperou os quatro
-parâmetros térmicos dentro dos intervalos simultâneos de 95 % em 20 de 20 execuções, com
-condicionamento cerca de 23 vezes abaixo do teto adotado, e o resíduo do ajuste ficou no piso
-do ruído de instrumentação. [ Resultado de detecção, pendente da Fase 5. ] ]
+Este trabalho desenvolveu um gêmeo digital de transformador ONAN/ONAF conforme a IEC 60076-7 e
+atingiu parcialmente o objetivo proposto: o gêmeo detectou e classificou corretamente, em todas as
+sementes, as falhas de radiador, de envelhecimento do óleo e de viés de sensor dentro dos prazos
+especificados, sem nenhum falso alarme em 100 dias simulados, mas detectou a falha de ventilador
+fora do prazo quando injetada no vale do perfil de carga e não detectou a sobrecarga.
 
-[ Limitações: a planta é simulada, e o modelo que gera os dados é o mesmo que o gêmeo integra, com
-parâmetros diferentes — o que não captura erro de estrutura de modelo, apenas de parâmetro. A
-unidade de referência é única, e não há validação contra medição de campo. O prazo de detecção
-depende de quanto a carga se move depois da falha: a medição da calibração do limiar dá 48 min para
-o primeiro aviso de F-001 injetada às 06 h, contra 22 min às 18 h, de modo que a hora de injeção
-prescrita pela suíte, e não só o limiar, decide se o critério de 30 min é cumprido. ]
+A planta embarcada integrou o modelo com margem de estabilidade ampla e erro desprezível diante do
+ruído dos sensores, e o gêmeo nominal reproduziu a planta até esse ruído. A identificação recuperou
+os quatro parâmetros térmicos dentro dos intervalos simultâneos de 95 % em todas as execuções, com
+condicionamento cerca de 23 vezes abaixo do teto adotado e resíduo do ajuste no piso da
+instrumentação. A incerteza propagada a partir desse ajuste revelou-se pequena diante do ruído,
+de modo que a banda do resíduo é, na prática, a do sensor. O detector, com limiar calibrado contra
+a taxa de falso alarme e não escolhido, cumpriu o requisito de menos de um alarme falso por mês
+para qualquer nível de ruído conhecido pelo gêmeo, e a árvore de decisão nomeou a hipótese certa
+em quase todos os episódios. O estimador de vida registrou a sobrecarga que o detector não vê.
 
-[ Trabalhos futuros: ensaio em transformador de bancada com sensor de temperatura real, estimação
-recursiva dos parâmetros em serviço, e discriminação entre falhas simultâneas. ]
+As duas falhas não cumpridas têm causa medida, e nenhuma delas é de limiar. A falha de ventilador
+altera apenas o transitório térmico, e a sua detecção depende de a carga se mover depois dela: o
+mesmo detector cumpre o critério de 30 e 45 min quando a falha ocorre na rampa do fim da tarde e o
+perde no vale da manhã, instante que a especificação prescreveu. A sobrecarga não deixa resíduo,
+porque o gêmeo prevê corretamente o aquecimento que ela causa, e exige uma regra de limite de
+temperatura, que a norma fornece e este trabalho não implementou.
+
+Como limitações, a planta é simulada e integra a mesma forma reduzida do modelo que o gêmeo usa,
+com parâmetros diferentes, o que exercita erro de parâmetro, mas não de estrutura de modelo; a
+unidade de referência é única, a ambiente é fixa e não há validação contra medição de campo. A taxa
+de falso alarme depende de o ruído do sensor declarado ao gêmeo estar correto, e o gêmeo não o
+verifica.
+
+Como trabalhos futuros, propõem-se: a regra de limite de ponto quente da norma ao lado do detector;
+um critério de prazo para a falha de ventilador medido a partir do primeiro movimento de carga, ou
+um detector que explore a forma temporal do resíduo em vez de um viés constante; a verificação do
+ruído declarado contra o desvio quadrático médio do ensaio de identificação; a forma completa das
+equações, com as constantes k21 e k22; e o ensaio em transformador de bancada com sensor de
+temperatura real.
 
 # Contribuição dos autores
 
