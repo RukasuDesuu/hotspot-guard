@@ -28,6 +28,7 @@ from twin.detect import (
 )
 from twin.diagnose import FaultHypothesis
 from twin.identification_trial import IdentifyError
+from twin.influx import InfluxSink, StepPoint, influx_sink_from_env
 from twin.instrumentation import configure_logging, install_instrumentation
 from twin.storage import (
     CusumStep,
@@ -50,6 +51,8 @@ _alarm_log = logging.getLogger("twin.alarm")
 
 # Module-level so tests can swap it; None unless TWIN_SAMPLE_LOG is set.
 sample_log: SampleLog | None = sample_log_from_env()
+# Optional InfluxDB sink for the Grafana stack; None unless TWIN_INFLUX_URL is set.
+influx_sink: InfluxSink | None = influx_sink_from_env()
 # Module-level for the same reason; in memory unless TWIN_STATE_DB is set.
 store = twin_store_from_env()
 # The ESP32's trial routes; None unless TWIN_PLANT_URL is set, and then
@@ -87,6 +90,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     # clean shutdown, and the Gate run ends with exactly such a batch.
     if sample_log is not None:
         sample_log.flush()
+    if influx_sink is not None:
+        influx_sink.close()
 
 
 # Version tracks the /twin/* API contract, not the package (see CHANGELOG.md).
@@ -707,7 +712,34 @@ def twin_step(request: StepRequest) -> StepResponse:
                 "fault_hypothesis": None if hypothesis is None else str(hypothesis),
             },
         )
-    return _respond(sample, new, sigmas, scores, alarm, hypothesis)
+    response = _respond(sample, new, sigmas, scores, alarm, hypothesis)
+    if influx_sink is not None:
+        # Published only after commit so a rolled-back StaleState never reaches
+        # InfluxDB, and omitted on replays so retries do not duplicate points.
+        influx_sink.publish(
+            StepPoint(
+                session_id=session,
+                t_sim_s=sample.t,
+                I_load=sample.I_load,
+                theta_amb=request.theta_amb,
+                theta_oil_meas=request.theta_oil_meas,
+                theta_oil_pred=response.theta_oil_pred,
+                theta_hs_meas=request.theta_hs_meas,
+                theta_hs_pred=response.theta_hs_pred,
+                residual_oil=response.residual_oil,
+                residual_hs=response.residual_hs,
+                sigma_residual_oil_k=response.sigma_residual_oil_k,
+                sigma_residual_hs_k=response.sigma_residual_hs_k,
+                cusum_pos=None if scores is None else scores.positive,
+                cusum_neg=None if scores is None else scores.negative,
+                cusum_h=alarm_config.h,
+                life_consumed_h=response.life_consumed_h,
+                alarm=response.alarm,
+                fault_hypothesis=response.fault_hypothesis,
+                detection_eligible=response.detection_eligible,
+            )
+        )
+    return response
 
 
 class Confidence95(BaseModel):
