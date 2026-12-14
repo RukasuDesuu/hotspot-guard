@@ -48,11 +48,25 @@ movimento de carga após a falha e uma regra de limite de temperatura.
 
 ## TÍTULO EM INGLÊS
 
-<!-- Tradução fiel, escrita por último. -->
 
 DIGITAL TWIN OF A POWER TRANSFORMER FOR INCIPIENT FAULT DETECTION BY CUSUM ON THE THERMAL RESIDUAL
 
-**ABSTRACT:** [ Tradução do resumo para o inglês, com o mesmo conteúdo e a mesma ordem de frases. ]
+**ABSTRACT:** The failure of a power transformer is seldom sudden: it is preceded by thermal
+degradation of the insulation that neither electrical protection nor fixed-threshold temperature
+monitoring observes in time. This work presents a digital twin of a 25 MVA ONAN/ONAF transformer,
+modelled according to IEC 60076-7, that detects incipient faults from the deviation between measured
+and predicted temperature. A thermal plant simulated on an ESP32 microcontroller, integrated by the
+fourth-order Runge-Kutta method, sends each sample over HTTP to a nominal twin in an independent
+Python service, which normalizes the residual by its uncertainty and monitors it with a two-sided
+cumulative sum. The four thermal parameters are identified by least squares over a step test combined
+with a pseudo-random binary signal. Over 20 noise seeds, the four were jointly recovered within the
+95 % simultaneous intervals in 20 of 20 runs, with a root mean square fit error equal to the injected
+noise of 0.300 K. In the injected-fault suite, the radiator, oil-ageing and sensor-bias faults were
+detected in every seed within the deadline, with no false alarm in 100 simulated days; the fan fault
+was detected with a median delay of 54 min against the 45 min deadline, and the overload left no
+residual. The normalized residual detects faults that change the thermal steady state, whereas faults
+that change only the transient or the load require, respectively, load movement after the fault and
+a temperature limit rule.
 
 **KEYWORDS:** embedded systems; IEC 60076-7; parameter identification; statistical process control; thermal diagnosis.
 
@@ -156,11 +170,44 @@ de refrigeração (IEC, 2018). As duas equações abaixo são a **forma reduzida
 (8) da norma: nela as três constantes térmicas do modelo, k11, k21 e k22, valem 1. A Seção 4.10 a)
 declara essa redução, a justificativa normativa para adotá-la e o que ela deixa de reproduzir.
 
-<!-- Equação (1): τ_o dθ_o/dt = -(θ_o - θ_a) + Δθ_or [(1 + R K²)/(1 + R)]^x -->
-<!-- Equação (2): τ_w dΔθ_h/dt = -Δθ_h + Δθ_hr K^y, com θ_h = θ_o + Δθ_h -->
+$$
+\tau_o \,\frac{d\theta_o}{dt} = -\left(\theta_o - \theta_a\right) + \Delta\theta_{or}\left[\frac{1 + R\,K^2}{1 + R}\right]^{x} \qquad (1)
+$$
 
-[ Inserir as equações numeradas e a tabela de variáveis com unidades. A fonte das equações é a
-Seção 4 da especificação do projeto, que as reproduz da norma. ]
+$$
+\tau_w \,\frac{d\,\Delta\theta_h}{dt} = -\Delta\theta_h + \Delta\theta_{hr}\,K^{y} \qquad (2)
+$$
+
+$$
+\theta_h = \theta_o + \Delta\theta_h \qquad (3)
+$$
+
+As grandezas das equações (1) a (3) estão no Quadro 1. Em regime permanente as derivadas se
+anulam, e o óleo e o gradiente assentam em θ_a + Δθ_or·[(1 + R·K²)/(1 + R)]^x e Δθ_hr·K^y; com
+K = 1, a elevação do ponto quente sobre o ambiente é Δθ_or + Δθ_hr. Como K entra apenas como
+forçante, o sistema é linear no estado, com autovalores −1/τ_o e −1/τ_w em qualquer ponto de
+operação.
+
+**Quadro 1 – Grandezas do modelo térmico**
+
+| Símbolo | Grandeza | Unidade |
+|---|---|---|
+| θ_o | Temperatura do óleo de topo | K |
+| θ_a | Temperatura ambiente | K |
+| Δθ_h | Gradiente entre o ponto quente do enrolamento e o óleo de topo | K |
+| θ_h | Temperatura do ponto quente do enrolamento | K |
+| K | Fator de carga, I/I_r | adimensional |
+| τ_o | Constante de tempo do óleo | s |
+| τ_w | Constante de tempo do enrolamento | s |
+| Δθ_or | Elevação do óleo de topo sobre o ambiente sob carga nominal, em regime | K |
+| Δθ_hr | Gradiente ponto quente–óleo sob carga nominal, em regime | K |
+| R | Razão entre perdas em carga e perdas em vazio sob carga nominal | adimensional |
+| x | Expoente do óleo | adimensional |
+| y | Expoente do enrolamento | adimensional |
+| t | Tempo | s |
+
+Fonte: IEC (2018). Nota: as diferenças de temperatura valem o mesmo em K e em °C; os valores da
+unidade de referência estão na Tabela 1.
 
 A separação de escalas entre as duas constantes — τ_o da ordem de horas e τ_w de minutos — torna o
 sistema rígido, o que condiciona a escolha do integrador (Seção 4).
@@ -169,16 +216,24 @@ sistema rígido, o que condiciona a escolha do integrador (Seção 4).
 
 A taxa relativa de envelhecimento da isolação celulósica dobra a cada 6 K acima da referência de
 98 °C, conforme a lei de Arrhenius na forma simplificada adotada pela norma, e a vida consumida é a
-integral dessa taxa no tempo. A cláusula 6.3 da norma oferece duas leis: a equação (2), adotada
-aqui, vale para papel **não** termoestabilizado (definição 3.12), e a equação (3), de forma de
+integral dessa taxa no tempo. A cláusula 6.3 da norma oferece duas leis: a equação (2) da norma, adotada
+aqui, vale para papel **não** termoestabilizado (definição 3.12), e a equação (3) da norma, de forma de
 Arrhenius completa, para papel termoestabilizado (definição 3.13), cuja referência de V = 1 é
 110 °C e não 98 °C. Este trabalho supõe isolação de papel kraft não termoestabilizado, e a escolha
 não é cosmética: a 103 °C de ponto quente a primeira lei dá V = 1,78 e a segunda V ≈ 0,48, um
 fator de cerca de 3,7 na vida consumida.
 
-<!-- Equação (3): V = 2^((θ_h - 98)/6), com θ_h em °C — é a única equação do artigo em que a
-     temperatura não é diferença, então a unidade precisa estar explícita ao lado da equação;
-     Equação (4): L(t) = ∫ V dτ -->
+Na forma adotada, com θ_h em graus Celsius — a única equação deste trabalho em que a temperatura
+não é uma diferença —, a taxa relativa de envelhecimento V e a vida consumida L entre os instantes
+t_1 e t_2, em horas equivalentes à referência, são
+
+$$
+V = 2^{\left(\theta_h - 98\right)/6} \qquad (4)
+$$
+
+$$
+L = \int_{t_1}^{t_2} V \, dt \qquad (5)
+$$
 
 ## 3.3 Identificação de parâmetros e condicionamento
 
@@ -198,7 +253,17 @@ que os intervalos individuais, embora estreitos, não se sustentam em conjunto.
 
 Quatro intervalos marginais de 95 % não garantem cobertura conjunta de 95 %. A correção de
 Bonferroni divide o nível por parâmetro pelo número de parâmetros da família, controlando o erro da
-família sem exigir independência entre as estimativas (NIST/SEMATECH, 2012).
+família sem exigir independência entre as estimativas (NIST/SEMATECH, 2012). Para p parâmetros,
+nível conjunto 1 − α e n observações com q parâmetros ajustados no total, a meia-largura do
+intervalo do parâmetro j é
+
+$$
+h_j = t_{1-\alpha/(2p);\; n-q}\,\sqrt{C_{jj}} \qquad (6)
+$$
+
+em que C_jj é o elemento diagonal da matriz de covariância e t o quantil da distribuição t de
+Student. Neste trabalho p = 4, α = 0,05, n = 2N, com N amostras por canal, e q = 6, porque os dois
+estados iniciais são ajustados junto com os quatro parâmetros térmicos.
 
 ## 3.5 Detecção sequencial por CUSUM
 
@@ -207,7 +272,21 @@ quando o acumulado cruza um limiar h (PAGE, 1954; MONTGOMERY, 2020). Comparado a
 detecta desvios pequenos e sustentados — exatamente o regime de uma falha incipiente — ao custo de
 um atraso que cresce quando o desvio diminui.
 
-<!-- Equações (5) e (6): P ← max(0, P + z − k) e N ← max(0, N − z − k), com z = r/σ_r -->
+Para cada canal, com o resíduo r normalizado por z = r/σ_r, as duas somas acumuladas da amostra
+i são
+
+$$
+P_i = \max\left(0,\; P_{i-1} + z_i - k\right) \qquad (7)
+$$
+
+$$
+N_i = \max\left(0,\; N_{i-1} - z_i - k\right) \qquad (8)
+$$
+
+com P_0 = N_0 = 0. P cresce sob desvio positivo sustentado e N sob desvio negativo, e o escore do
+detector é o maior dos quatro acumuladores, dois por canal. A folga k, em unidades de σ_r, faz o
+acumulador descer sob ruído puro, e o limiar h fixa o compromisso entre atraso de detecção e taxa
+de falso alarme.
 
 ## 3.6 Trabalhos relacionados
 
@@ -351,8 +430,15 @@ Um ajuste só entra em serviço se os quatro parâmetros caírem dentro de ±10 
 A incerteza dos parâmetros é propagada por Monte Carlo com 500 membros correlacionados pela
 covariância do ajuste e restritos aos limites físicos. Os mesmos membros acompanham a trajetória
 térmica da sessão, o que dá, a cada instante, a dispersão do resíduo atribuível à identificação. A
-banda preditiva é ±1,96 σ_r centrada em zero, com σ_r composto da dispersão do conjunto e do desvio
-padrão do sensor.
+banda preditiva é ±1,96 σ_r centrada em zero, com σ_r composto em quadratura da dispersão do
+conjunto e do desvio padrão do sensor:
+
+$$
+\sigma_r = \sqrt{\sigma_{\mathrm{MC}}^2 + \sigma_s^2} \qquad (9)
+$$
+
+em que σ_MC é o desvio padrão amostral da temperatura prevista pelos 500 membros e σ_s o desvio
+padrão do sensor do canal.
 
 ## 4.8 Detector e classificação da hipótese
 
@@ -439,7 +525,7 @@ aparece nos resultados da Seção 5. Os itens f) a i) invocam a IEC 60076-1:2011
 IEC 60076-2:2011, e não a parte 7; a IEC 60076-11, de transformadores a seco, não se aplica a uma
 unidade imersa em líquido.
 
-**a) Forma reduzida das equações (5) a (8).** A norma modela o gradiente de ponto quente como a
+**a) Forma reduzida das equações (5) a (8) da norma.** A norma modela o gradiente de ponto quente como a
 diferença de duas exponenciais: uma rápida, de constante k22·τ_w, e uma lenta, de constante
 τ_o/k22, que representa a inércia mecânica do óleo em escoamento junto ao ponto quente. O efeito
 combinado é o sobressinal da Figura 14 da norma, em que Δθ_h(t)/Δθ_hr excede a unidade após um
@@ -452,7 +538,7 @@ only if the transformer is equipped with fibre optic sensors". A planta simulada
 instrumentação de fibra óptica no enrolamento — como não dispõe a maior parte das unidades em
 serviço —, de modo que as três constantes não são identificáveis pelo ensaio da Seção 4.6. Fixá-las
 na unidade é a hipótese que não introduz informação indisponível. Duas consequências devem ser
-consideradas na leitura da Seção 5.3: pela equação (5), a dinâmica do óleo responde com k11·τ_o, de
+consideradas na leitura da Seção 5.3: pela equação (5) da norma, a dinâmica do óleo responde com k11·τ_o, de
 forma que o τ_o estimado é a constante observável sob k11 = 1 e não é comparável, sem conversão, a
 um valor de placa declarado sob k11 = 0,5; e o sinal de ensaio em degrau com PRBS, que seria a
 excitação mais favorável para evidenciar o sobressinal, identifica τ_o, τ_w, Δθ_or e Δθ_hr, mas não
@@ -465,7 +551,7 @@ umidade, oxigênio e acidez. Este trabalho permanece na cláusula 6.3: nenhum do
 óleo mineral é hipótese implícita, já que óleos alternativos são objeto do Anexo M.
 
 **c) Temperatura ambiente fixa.** A planta opera com θ_a constante em 25 °C. A cláusula 8.3.1 pede
-o perfil real de temperatura para uso dinâmico e a ambiente ponderada anual θ_E da equação (27)
+o perfil real de temperatura para uso dinâmico e a ambiente ponderada anual θ_E da equação (27) da norma
 para cálculo de envelhecimento; os exemplos dos anexos H e J adotam 20 °C. A consequência é
 quantificável e deve acompanhar os números da Seção 5.7: no pico do perfil nominal (K = 1,0) os
 25 °C põem o ponto quente em 103 °C e V em 1,78, de modo que a condição nominal deste trabalho
