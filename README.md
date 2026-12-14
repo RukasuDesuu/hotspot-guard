@@ -32,6 +32,7 @@ Documentação completa:
 - [`docs/spec-twin-transformador.md`](docs/spec-twin-transformador.md) — especificação do sistema.
 - [`docs/plano-twin-transformador.md`](docs/plano-twin-transformador.md) — plano de execução (WBS, gates, decisões técnicas).
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — fluxo de trabalho: branches, rebase, PR, definition of done.
+- **Vídeo demo (~3 min):** [`docs/demo/hotspot-guard-demo.mp4`](docs/demo/hotspot-guard-demo.mp4) — simulação, painel embarcado real e detecção da falha `F-001` (`warning` → `critical`, hipótese `cooling_loss`); roteiro e protocolo em [`docs/validation/demo-6-4.md`](docs/validation/demo-6-4.md).
 
 ## Do clone ao relatório
 

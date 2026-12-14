@@ -2080,6 +2080,7 @@ dev = [
     { name = "scipy-stubs", version = "1.18.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "types-pyyaml" },
     { name = "weasyprint" },
+    { name = "websockets" },
 ]
 
 [package.metadata]
@@ -2109,6 +2110,7 @@ dev = [
     { name = "scipy-stubs", specifier = ">=1.13" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20261206" },
     { name = "weasyprint", specifier = ">=66" },
+    { name = "websockets", specifier = ">=15" },
 ]
 
 [[package]]

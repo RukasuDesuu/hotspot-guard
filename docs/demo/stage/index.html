@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Hotspot Guard — vídeo demo (WBS 6.4)</title>
+<link rel="stylesheet" href="stage.css">
+</head>
+<body>
+<!--
+  Palco do vídeo demo da 6.4 (#37), gerado por `make demo-video`. Todo número
+  entre `data-v` vem da gravação (`/recording.json`, `twin.demo_video.record`)
+  ou é citado de um arquivo do repositório; o texto fixo daqui não carrega
+  medida nenhuma. O painel à esquerda do capítulo 3/4 é a página do firmware
+  (`/`, extraída de dashboard_view.cpp), sem alteração.
+-->
+<div id="stage">
+
+<section class="scene slide" id="opening">
+  <div class="kicker">Demonstração técnica · issue #37 (WBS 6.4)</div>
+  <h1 class="title in">Hotspot Guard</h1>
+  <p class="lead in">Gêmeo digital térmico de um transformador de 25 MVA ONAN/ONAF, modelado pela
+    IEC 60076-7:2018: o twin roda em paralelo à planta, compara o que ela mede com o que ele
+    prevê e alarma quando o desvio se sustenta.</p>
+  <div class="pills in">
+    <span>ESP32 · RK4 dt = 1 s · 60×</span>
+    <span>FastAPI · LSODA</span>
+    <span>Monte Carlo N = 500 · ±1,96 σ</span>
+    <span>CUSUM bilateral · k = <b data-v="kVal"></b> · h = <b data-v="hVal"></b></span>
+    <span>Arrhenius / Montsinger</span>
+  </div>
+  <div class="cols3">
+    <div class="card in"><h3>1 · Planta</h3><p>O firmware do ESP32 integra a EDO térmica sob o perfil
+      diário de carga, soma o ruído dos sensores e envia cada amostra por <code>POST /twin/step</code>.</p></div>
+    <div class="card in"><h3>2 · Twin e detecção</h3><p>O backend integra o modelo nominal em paralelo,
+      normaliza o resíduo pela banda de incerteza e acumula a evidência num CUSUM: <code>warning</code>
+      em h, <code>critical</code> em 2h, com uma hipótese de causa.</p></div>
+    <div class="card in"><h3>3 · Painel e validação</h3><p>O painel embarcado mostra curvas, banda e
+      CUSUM; a suíte de sistema mede atraso, ROC e falso alarme de cada cenário de falha.</p></div>
+  </div>
+  <footer><span>RukasuDesuu/hotspot-guard · gravado no commit <b data-v="commit"></b></span>
+    <span data-v="span:opening"></span></footer>
+</section>
+
+<section class="scene slide" id="architecture">
+  <div class="kicker">Capítulo 1 · Arquitetura e circuito Wokwi</div>
+  <h2 class="title in">Planta no ESP32 → twin observador no backend</h2>
+  <div class="cols2">
+    <div class="card in">
+      <h3>Circuito em <code>wokwi/diagram.json</code></h3>
+      <div class="wiring">
+        <div class="mcu">ESP32 DevKit v1<small>planta RK4 · 60× tempo real<br>anel offline de 300 amostras<br>painel HTML · /fault/inject</small></div>
+        <div class="oled">OLED SSD1306 <code>0x3C</code><small>I²C · D21 (SDA) · D22 (SCL)</small></div>
+        <ul class="leds">
+          <li><i class="led red"></i>D2 · led1 <em>alarm</em></li>
+          <li><i class="led yellow"></i>D4 · led2 <em>warning</em></li>
+          <li><i class="led green"></i>D5 · led3 <em>ok</em></li>
+          <li><i class="led blue"></i>D18 · led4 <em>link</em></li>
+        </ul>
+      </div>
+      <p class="note">No firmware atual o OLED e os LEDs de estado estão só ligados no diagrama: o único
+        pino acionado é o D2, que pisca a 1 Hz como <i>heartbeat</i> (<code>main.cpp</code>). O estado do
+        alarme aparece no painel HTML e na resposta do backend.</p>
+    </div>
+    <div class="card in">
+      <h3>Fluxo de dados (unidirecional, fora da malha)</h3>
+      <ul class="bullets">
+        <li><b>Planta → backend:</b> <code>POST /twin/step</code> a cada amostra (JSON em °C), 500 ms por
+          tentativa e 3 retries, anel offline de 300 amostras.</li>
+        <li><b>Modelo nominal (SI):</b> <code>solve_ivp</code> (LSODA) com <span data-v="params"></span>.</li>
+        <li><b>Incerteza e detecção:</b> Monte Carlo (N = 500) dá σ<sub>r</sub>; CUSUM bilateral de Page
+          (k = <span data-v="kVal"></span>, h = <span data-v="hVal"></span>) sobre o resíduo normalizado r/σ<sub>r</sub>.</li>
+        <li><b>Diagnóstico e vida:</b> árvore de hipóteses (<code>cooling_loss</code>, <code>sensor_bias</code>,
+          <code>aging</code>, <code>overload</code>) e integral de Arrhenius <span class="nw">V = 2<sup>(θ<sub>h</sub> − 98)/6</sup></span>.</li>
+        <li><b>Persistência:</b> SQLite + Parquet; InfluxDB e Grafana opcionais via Docker Compose.</li>
+      </ul>
+    </div>
+  </div>
+  <footer><span>O twin só observa a planta — nunca fecha malha de controle.</span>
+    <span data-v="span:architecture"></span></footer>
+</section>
+
+<section class="scene slide" id="backend">
+  <div class="kicker">Capítulo 2 · Backend ao vivo e sessão qualificada</div>
+  <h2 class="title in">Respostas reais de <code>GET /health</code> e <code>GET /twin/state</code></h2>
+  <div class="cols2 wide-right">
+    <div class="stack">
+      <div class="card in">
+        <h3>Como esta gravação rodou</h3>
+        <pre class="term"><span class="p">$</span> make demo-video
+<span class="c"># planta: C++ do firmware, compilado no host</span>
+<span class="c"># backend: uvicorn twin.api:app em </span><span class="c" data-v="backendUrl"></span>
+<span class="c"># API </span><span class="c" data-v="apiVersion"></span><span class="c"> · sessão </span><span class="c" data-v="session"></span>
+
+<span class="p">GET</span> /health <span class="ok" data-v="healthCode"></span>
+<span data-v="healthBody"></span></pre>
+      </div>
+      <div class="card in">
+        <ul class="bullets">
+          <li><b data-v="posts"></b> amostras, uma a cada 60 s de planta, de t = 0 a 43 h; RTT mediano de
+            <b data-v="rttMedian"></b> em localhost.</li>
+          <li>Sem ESP32 não há <code>/trial</code> nem <code>POST /twin/identify</code>: a sessão é ativada
+            como na suíte de sistema (<code>activate_nominal_fit</code>), um ajuste nominal que o backend
+            qualifica contra a placa (±10 %).</li>
+          <li>Detecção armada desde t = <b data-v="firstScored"></b>: a carência de 5·τ<sub>o</sub> depois da
+            ativação.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="card in">
+      <h3><code>GET /twin/state?session_id=<span data-v="session"></span></code> · t = 40,50 h</h3>
+      <pre class="json" data-v="stateJson"></pre>
+      <p class="note small"><code>confidence_95</code> e <code>candidate</code> omitidos aqui por espaço.</p>
+    </div>
+  </div>
+  <footer><span>A partir de t = 40,50 h (16:30 no perfil diário), o painel embarcado mostra a operação
+    nominal antes da falha.</span><span data-v="span:backend"></span></footer>
+</section>
+
+<section class="scene" id="dashboard">
+  <div id="dashcol"><div id="dashwrap"><iframe id="panel" src="/" title="painel embarcado"></iframe></div></div>
+  <aside id="side">
+    <div class="caption">
+      <div class="chap" data-live="chap"></div>
+      <div class="captext" data-live="caption"></div>
+      <div class="badge" data-live="badge"></div>
+    </div>
+    <div class="scard">
+      <h4>Planta · C++ do firmware no host</h4>
+      <dl>
+        <dt>Tempo simulado</dt><dd data-live="t"></dd>
+        <dt>Hora no perfil diário</dt><dd data-live="clock"></dd>
+        <dt>Carga (K)</dt><dd data-live="k"></dd>
+        <dt>Falha injetada</dt><dd data-live="fault"></dd>
+        <dt>θ óleo / hotspot medidos</dt><dd data-live="meas"></dd>
+      </dl>
+    </div>
+    <div class="scard">
+      <h4>Resposta de <code>POST /twin/step</code></h4>
+      <dl>
+        <dt>Resíduo óleo / hotspot</dt><dd data-live="res"></dd>
+        <dt>Banda ±1,96 σ</dt><dd data-live="band"></dd>
+        <dt>Alarme · hipótese</dt><dd data-live="alarm"></dd>
+        <dt>Vida consumida</dt><dd data-live="life"></dd>
+      </dl>
+      <div class="meter">
+        <div class="mlabel"><span>CUSUM max(P, N)</span><b data-live="score"></b></div>
+        <div class="mbar"><div class="mfill" data-live="fill"></div>
+          <i class="tick" style="left:33.333%"><span data-v="hTick"></span></i>
+          <i class="tick" style="left:66.667%"><span data-v="h2Tick"></span></i></div>
+      </div>
+    </div>
+    <div class="scard log">
+      <h4>Log HTTP desta gravação</h4>
+      <pre data-live="log"></pre>
+    </div>
+    <p class="srcnote">À esquerda: a página de <code>firmware/src/dashboard_view.cpp</code> sem alterações
+      (Chart.js 4.4.1), em Chromium headless.</p>
+  </aside>
+</section>
+
+<section class="scene slide" id="inject">
+  <div class="kicker">Capítulo 4 · Injeção de falha (WBS 4.5)</div>
+  <h2 class="title in">F-001 — ventilador queimado (τ<sub>o</sub> × 1,4)</h2>
+  <div class="cols2">
+    <div class="card in">
+      <h3>Na bancada: a rota do firmware</h3>
+      <pre class="term"><span class="p">$</span> curl -X POST http://&lt;esp32&gt;/fault/inject \
+    -H <span class="s">'X-Fault-Token: &lt;token&gt;'</span> \
+    -H <span class="s">'Content-Type: application/json'</span> \
+    -d <span class="s">'{"type": "F-001"}'</span></pre>
+      <h3 class="sub">Nesta gravação: a mesma tabela <code>effect_of</code> de <code>fault_inject.h</code>, na planta C++</h3>
+      <pre class="term"><span class="p">$</span> <span data-v="plantArgv"></span></pre>
+    </div>
+    <div class="card in">
+      <h3>O que acontece fisicamente</h3>
+      <ul class="bullets">
+        <li>A constante térmica do óleo passa de <b data-v="tauO"></b> a <b data-v="tauOFault"></b> às
+          <b>18:00</b> (t = 42,00 h), com a carga subindo de <span data-v="kAtFault"></span> para
+          <span data-v="kAtEnd"></span> p.u. na hora seguinte.</li>
+        <li>O twin segue com o modelo nominal, sem saber da falha: a planta esquenta mais devagar do que
+          ele prevê, e o resíduo medido − previsto sai da banda ±1,96 σ.</li>
+        <li>Nesta gravação o CUSUM cruza <b>h = <span data-v="hVal"></span> em +<span data-v="warnMin"></span> min</b>
+          (<code>warning</code>) e <b>2h = <span data-v="h2Val"></span> em +<span data-v="critMin"></span> min</b>
+          (<code>critical</code>), com a hipótese <b data-v="hypLabel"></b> (<code data-v="hyp"></code>).</li>
+      </ul>
+    </div>
+  </div>
+  <footer><span>Whitelist fechada (F-001…F-005 | none), token comparado em tempo constante.</span>
+    <span data-v="span:inject"></span></footer>
+</section>
+
+<section class="scene slide" id="metrics">
+  <div class="kicker">Capítulo 5 · Resultados da suíte automatizada (Fase 5)</div>
+  <h2 class="title in">Curva ROC, atraso de detecção e vida útil</h2>
+  <div class="cols2">
+    <div class="card in fig"><h3>ROC por cenário (<code>metrics-5-3/roc.png</code>)</h3>
+      <img src="/metrics/roc.png" alt="ROC por cenário"></div>
+    <div class="card in fig"><h3>Atraso vs. prazo (<code>metrics-5-3/detection-delay.png</code>)</h3>
+      <img src="/metrics/detection-delay.png" alt="atraso de detecção por semente"></div>
+  </div>
+  <div class="chips in">
+    <span class="ok">Esta gravação · F-001 às 18:00: <code>warning</code> +<b data-v="warnMin"></b> min ·
+      <code>critical</code> +<b data-v="critMin"></b> min · <code data-v="hyp"></code></span>
+    <span class="bad">Condição da suíte · F-001 às 06:00: mediana de 54 min contra 45 min da spec §9 — reprova,
+      aberto no #94</span>
+    <span>N-001 · fuzzing de σ: 0,30 falso alarme / 30 dias (&lt; 1)</span>
+    <span>Vida consumida na gravação: <b data-v="lifeEnd"></b> em 43 h simuladas</span>
+  </div>
+  <footer><span>18:00 é a hora favorável ao detector: quanto a carga se move depois da falha decide o
+    atraso (<code>alarm-4-3.md</code>).</span><span data-v="span:metrics"></span></footer>
+</section>
+
+<section class="scene slide" id="closing">
+  <div class="kicker">Capítulo 6 · Reprodutibilidade (Fase 6 — entrega)</div>
+  <h2 class="title in">Do clone ao relatório — e a este vídeo</h2>
+  <div class="cols2">
+    <div class="card in">
+      <pre class="term"><span class="p">$</span> git clone https://github.com/RukasuDesuu/hotspot-guard.git
+<span class="p">$</span> cd hotspot-guard
+
+<span class="c"># suíte + métricas + PDF (10 min 22 s medidos)</span>
+<span class="p">$</span> <span class="ok">make demo</span>
+
+<span class="c"># caminho curto (~30 s; reprova de propósito com 2 sementes)</span>
+<span class="p">$</span> make demo-quick
+
+<span class="c"># InfluxDB + Grafana opcionais</span>
+<span class="p">$</span> docker compose up -d
+
+<span class="c"># este vídeo: gravação + captura + encode</span>
+<span class="p">$</span> make demo-video</pre>
+    </div>
+    <div class="card in">
+      <h3>Nota de transparência desta gravação</h3>
+      <ul class="bullets small">
+        <li><b>Planta:</b> o C++ do firmware (<code>plant.cpp</code>, <code>load_profile.cpp</code>,
+          <code>fault_inject.h</code>) compilado no host, como na suíte. Sem a interface do Wokwi:
+          <code>wokwi-cli</code> não estava disponível.</li>
+        <li><b>Backend:</b> <code>twin.api:app</code> real, por HTTP: <span data-v="posts"></span> chamadas
+          a <code>POST /twin/step</code>. Curvas, banda, CUSUM, alarmes, hipótese e vida vêm dessas respostas.</li>
+        <li><b>Painel:</b> a página de <code>dashboard_view.cpp</code> sem alterações. O gravador só cadencia
+          o timer de 0,75 s do laço de polling e serve o <code>/data</code> espelhando
+          <code>dashboard_format_data</code>.</li>
+        <li><b>Sessão:</b> ativada como na suíte, sem <code>/twin/identify</code>.</li>
+        <li>Detalhes em <code>docs/validation/demo-6-4.md</code>.</li>
+      </ul>
+    </div>
+  </div>
+  <footer><span>github.com/RukasuDesuu/hotspot-guard · commit <b data-v="commit"></b></span>
+    <span data-v="span:closing"></span></footer>
+</section>
+
+</div>
+<script src="stage.js"></script>
+</body>
+</html>
