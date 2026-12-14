@@ -80,4 +80,7 @@ Três dos seis itens já estão fechados; os outros três dependem de material q
 | Falta | Onde se obtém |
 |---|---|
 | Evento ou revista de destino | Decisão do grupo com o orientador; define formato e padrão de referências |
-| Resultados de detecção (F-001…F-005, N-001, ROC) | Fase 5 do plano, ainda não executada |
+| Figura 1 (diagrama de blocos) e figuras soltas em 300 dpi | A Figura 2 já existe em [`../validation/metrics-5-3/roc.png`](../validation/metrics-5-3/roc.png) |
+| Abstract e keywords | Tradução do resumo, por último |
+| Seção 3.1: equações numeradas e tabela de variáveis | Spec §4; as equações estão em comentário no rascunho |
+| Conferir no IEEE Xplore a ordem dos autores de Radakovic (2025) e Souza (2024) | Comentário na lista de referências |
