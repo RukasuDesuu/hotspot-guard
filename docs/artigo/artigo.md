@@ -322,11 +322,18 @@ microcontrolador ESP32 integra o modelo térmico com os parâmetros reais da uni
 com ruído e, a cada amostra, envia a leitura ao segundo processo. O segundo é o gêmeo: um serviço
 HTTP que integra o mesmo modelo com os parâmetros nominais identificados, calcula o resíduo, atualiza
 o detector e devolve a previsão. O gêmeo **não** está na malha: ele apenas observa, e a comunicação é
-unidirecional por amostra.
+unidirecional por amostra. A Figura 1 resume os dois processos, os módulos de cada lado e o enlace
+entre eles.
 
-<!-- Figura 1: diagrama de blocos. Fonte do conteúdo: Seção 3 da especificação do projeto. -->
+<!-- Figura 1: diagrama de blocos. Fonte do conteúdo: Seção 3 da especificação do projeto.
+     Gerada por docs/artigo/figuras/figura-1-diagrama-blocos.py, 300 dpi. -->
 
-[ Inserir Figura 1 — diagrama de blocos do sistema. ]
+**Figura 1 – Diagrama de blocos do sistema**
+
+![Diagrama de blocos: à esquerda a planta no microcontrolador, com perfil de carga, modelo térmico, sensores, cliente HTTP e painel; à direita o gêmeo no serviço HTTP, com modelo nominal, resíduo, banda de incerteza, CUSUM, alarme, hipótese e estimador de vida; entre os dois, o envio de uma amostra por passo e a resposta, que não realimenta a planta.](figuras/figura-1-diagrama-blocos.png){width=15.5cm}
+
+Fonte: elaborado pelos autores (ano). Nota: a injeção de falhas atua apenas sobre a planta; o ensaio
+de identificação fixa os parâmetros do gêmeo antes de a detecção ser habilitada.
 
 ## 4.2 Planta térmica embarcada
 
@@ -781,6 +788,18 @@ reduz o atraso às 06 h apenas para 30 e 44 min, ao custo de quase mil vezes mai
 fixou-a no instante desfavorável.
 <!-- fonte: docs/validation/alarm-4-3.md §2 e §3; docs/validation/demo-6-4.md §4 -->
 
+A Figura 2 mostra por que essa é uma reprovação estreita e não uma falha do detector: as sementes da
+F-001 se distribuem logo acima do prazo, enquanto os demais cenários ficam uma ou mais ordens de
+grandeza abaixo do seu.
+
+**Figura 2 – Atraso até o alarme `warning` por semente, contra o prazo de cada cenário**
+
+![Atraso de detecção por semente, em escala logarítmica. As sementes da F-001 se agrupam entre 31 e 69 min em torno do prazo de 45 min, com apenas três dentro dele, uma delas exatamente no limite; as da F-002 ficam perto de 20 min contra um prazo de 90 min; as da F-003 ficam perto de 6 dias contra 30 dias; as da F-004 alarmam em 1 a 2 min.](../validation/metrics-5-3/detection-delay.png){width=12.5cm}
+
+Fonte: elaborado pelos autores (ano). Nota: cada ponto é uma semente de ruído; a barra horizontal é
+o prazo do cenário na especificação. A F-005 não aparece porque não alarmou em nenhuma semente.
+<!-- fonte: docs/validation/metrics-5-3/detection-delay.csv -->
+
 A falha F-005 não é detectada por nenhum limiar, e também por razão estrutural. Planta e gêmeo
 integram a mesma equação a partir do mesmo fator de carga medido, de modo que uma sobrecarga não
 deixa resíduo: o gêmeo prevê corretamente o aquecimento, e o resíduo continua sendo ruído do
@@ -809,7 +828,7 @@ própria estimativa do ruído (Seção 5.3), e essa verificação fica como trab
      docs/validation/sigma-fuzz-5-4.md §1 e §2 -->
 
 A curva ROC foi obtida varrendo o limiar sobre o pico do escore do CUSUM dentro do prazo de cada
-cenário, com exposições sem falha da mesma duração como negativos (Figura 2). As falhas F-002,
+cenário, com exposições sem falha da mesma duração como negativos (Figura 3). As falhas F-002,
 F-003 e F-004 tiveram área sob a curva de 1,000. A F-001 teve 0,895 dentro do prazo de 45 min e
 1,000 sem prazo, o que é o achado da Seção 5.5 em outra unidade: toda semente com falha é
 separável da planta sadia, mas não a tempo, quando injetada às 06 h. Para levar a taxa de
@@ -818,8 +837,21 @@ verdadeiros positivos da F-001 em 45 min a 85 %, o limiar teria de cair para 5,2
 que não deixa resíduo; com uma única semente essa área havia saído 0,950, o que registra que uma
 semente não mede uma área sob a curva.
 
-[ Inserir Figura 2 — curvas ROC por cenário, com o ponto de operação h = 12 marcado. Arquivo:
-docs/validation/metrics-5-3/roc.png, 300 dpi. ]
+Uma ressalva pertence a esses números: os negativos não são independentes dos positivos. Todo
+cenário parte da mesma base de sementes, e o bloco sem falha de cada semente é o contrafactual
+pareado do bloco com falha dela, o que a estatística de postos que define a área sob a curva não
+pressupõe. O pareamento reduz a variância da comparação, e não a enviesa em favor do detector, mas o
+intervalo de confiança de uma área medida assim é mais estreito do que o de uma medição com
+negativos sorteados à parte, e nenhum intervalo é dado aqui.
+<!-- fonte: docs/validation/revisao-polol8-pos-merge.md §7; issue #94 -->
+
+**Figura 3 – Curvas ROC do detector por cenário, com o ponto de operação h = 12**
+
+![Curvas ROC por cenário. F-002, F-003 e F-004 sobem direto ao canto superior esquerdo, com área 1,000; a F-001 dentro do prazo de 45 min tem área 0,895; a F-005 acompanha a diagonal do acaso, com 0,574. O ponto cheio marca o limiar em operação, h = 12.](../validation/metrics-5-3/roc.png){width=11cm}
+
+Fonte: elaborado pelos autores (ano). Nota: o eixo vertical é a fração das sementes com falha
+alarmadas dentro da janela do cenário e o horizontal, a fração das exposições nominais de mesma
+duração. Os eixos usam ponto decimal por serem a saída direta da ferramenta de medição.
 <!-- fonte: docs/validation/metrics-5-3.md §2 e §3 -->
 
 ## 5.7 Vida consumida
@@ -838,8 +870,8 @@ ponto quente chegou a 122,3 °C, cerca de 29 K acima do pico nominal, e a taxa d
 dobra a cada 6 K. Esse pico também excede em 2,3 K o limite de 120 °C da Tabela 2 da IEC 60076-7
 para carregamento normal cíclico, que o gêmeo não avalia (Seção 4.10 d) — o estimador de vida é,
 neste trabalho, o único subsistema que registra a sobrecarga.
-<!-- fonte: docs/validation/suite-5-2.md (life_ratio); valores de 24 h medidos com
-     twin.life.cumulative_life_s sobre a trajetória da planta de host -->
+<!-- fonte: docs/validation/vida-artigo.md (os quatro valores de 24 h, reconferidos em
+     6f581ea); docs/validation/suite-5-2.md (life_ratio) -->
 
 # 6 Conclusão
 
@@ -904,12 +936,17 @@ O mapeamento de Autor N para nome está lá, fora da versão às cegas. -->
 **Conflito de interesses.** Os autores declaram não haver conflito de interesses.
 
 **Disponibilidade dos dados.** O código-fonte do firmware e do serviço, os registros de validação dos
-ensaios e os dados brutos das execuções estão disponíveis em [ link do repositório ].
+ensaios e os dados brutos das execuções estão disponíveis em
+https://github.com/RukasuDesuu/hotspot-guard.
+<!-- Duas condições para esta frase. O repositório ainda é privado neste commit: ela só passa a ser
+     verdadeira quando ele for aberto. E o link identifica os autores, enquanto a submissão é às
+     cegas: na versão de avaliação ele sai e dá lugar a "disponíveis mediante solicitação". -->
 
 **Declaração sobre uso de inteligência artificial.** Durante a preparação deste trabalho, os autores
-utilizaram [ nome da ferramenta ] para [ finalidade: implementação de parte do código, revisão de
-código e redação de documentação ]. Após o uso, os autores revisaram e editaram o conteúdo e assumem
-total responsabilidade pelo que foi publicado.
+utilizaram modelos de linguagem Claude (Anthropic), em especial o Claude Opus 5, como auxílio na
+implementação de parte do código do firmware e do serviço, na revisão de código, na redação da
+documentação técnica e na preparação do texto deste artigo. Após o uso, os autores revisaram e
+editaram o conteúdo e assumem total responsabilidade pelo que foi publicado.
 <!-- Esta declaração não é opcional neste projeto: parte do código e da documentação foi escrita com
 assistência de IA. Preencher a ferramenta e a finalidade com o que de fato foi usado. -->
 

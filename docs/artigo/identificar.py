@@ -1,0 +1,97 @@
+"""Escreve a versão identificada do artigo a partir da versão às cegas.
+
+O `artigo.md` é escrito sem nomes, instituição ou câmpus, porque é essa a forma
+que a submissão pede. A entrega ao grupo, porém, quer o artigo identificado — é
+o que diz o nome da pasta `01 - Template com identificação`. Manter dois textos
+faria o segundo envelhecer na primeira correção do primeiro, então a versão
+identificada é *gerada*: este script troca a assinatura, acrescenta as notas de
+rodapé de identificação e resolve "Autor N" para o nome de cada um.
+
+Os dados vêm de `ficha-dados.md` §2 e são só os públicos: nome, afiliação,
+ORCID e, do orientador, o e-mail institucional que a página do câmpus publica.
+CPF, celular e e-mail pessoal não entram aqui nem no repositório.
+
+Uso: python3 identificar.py [artigo.md] [artigo-identificado.md]
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ALUNO = (
+    "Graduando em Engenharia de Controle e Automação, Instituto Federal de Educação, Ciência e "
+    "Tecnologia de São Paulo, Câmpus São José dos Campos."
+)
+ORIENTADOR = (
+    "Professor Titular, Instituto Federal de Educação, Ciência e Tecnologia de São Paulo, "
+    "Câmpus São José dos Campos."
+)
+
+# ordem de autoria definida pelo grupo em 2026-12-04; o orientador é o último autor
+AUTORES = (
+    ("Autor 1", "Paulo Ricardo Rotband Rangel", ALUNO, "0009-0008-6492-0339", None),
+    ("Autor 2", "Lucas Camargo Ekroth", ALUNO, "0009-0004-5589-7860", None),
+    ("Autor 3", "César Henrique Almeida Kerber", ALUNO, "0009-0002-3987-0575", None),
+    (
+        "Orientador",
+        "Valdeci Donizete Gonçalves",
+        ORIENTADOR,
+        "0009-0006-0188-4540",
+        "valdecidgoncalves@ifsp.edu.br",
+    ),
+)
+
+ASSINATURA_CEGA = "Autor 1<sup>1</sup>, Autor 2<sup>2</sup>, Autor 3<sup>3</sup>, Orientador<sup>4</sup>"
+
+AVISO = """<!--
+GERADO por identificar.py a partir de artigo.md — não editar à mão: a próxima
+geração desfaz. Corrija o artigo.md, ou este script, e gere de novo.
+-->"""
+
+
+def _assinatura() -> str:
+    return ", ".join(f"{nome}[^{i}]" for i, (_, nome, _, _, _) in enumerate(AUTORES, start=1))
+
+
+def _notas() -> str:
+    linhas = []
+    for i, (_, _, vinculo, orcid, email) in enumerate(AUTORES, start=1):
+        # o e-mail de quem ainda não informou o institucional fica como lacuna visível: o modelo
+        # pede um por autor, e inventar um endereço é pior que mostrar o que falta
+        contato = email or "[ e-mail institucional ]"
+        correspondente = " Autor correspondente." if i == len(AUTORES) else ""
+        linhas.append(f"[^{i}]: {vinculo} E-mail: {contato}. ORCID: {orcid}.{correspondente}")
+    return "\n\n".join(linhas)
+
+
+# o comentário que manda identificar os autores deixa de valer no arquivo identificado
+INSTRUCAO_CEGA = """<!-- Na versão final aprovada, substituir pelos nomes completos sem abreviações, na ordem de
+contribuição, com o orientador por último, e preencher as notas de rodapé no padrão IFSP:
+curso ou titulação, vínculo de bolsa, instituição, câmpus, e-mail institucional e ORCID.
+Nome de citação e ORCID de cada autor estão em ficha-dados.md; CPF, celular e e-mail só na
+ficha oficial, pasta 04 do Drive. -->
+
+"""
+
+
+def identificar(texto: str) -> str:
+    if ASSINATURA_CEGA not in texto:
+        raise SystemExit("a assinatura às cegas não está no artigo: o cabeçalho mudou de forma")
+    texto = texto.replace(ASSINATURA_CEGA, _assinatura() + "\n\n" + _notas(), 1)
+    texto = texto.replace(INSTRUCAO_CEGA, "", 1)
+    texto = texto.replace(
+        "Escrito na forma de avaliação às cegas: sem nomes, instituição ou câmpus no corpo.",
+        "Versão identificada, gerada da versão às cegas por identificar.py.",
+        1,
+    )
+    for rotulo, nome, _, _, _ in AUTORES:
+        texto = texto.replace(f"| {rotulo} |", f"| {nome} |")
+    return AVISO + "\n" + texto
+
+
+if __name__ == "__main__":
+    origem = Path(sys.argv[1] if len(sys.argv) > 1 else "artigo.md")
+    destino = Path(sys.argv[2] if len(sys.argv) > 2 else "artigo-identificado.md")
+    destino.write_text(identificar(origem.read_text()))
+    print(f"{destino} escrito")
