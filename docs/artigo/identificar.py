@@ -9,9 +9,16 @@ rodapé de identificação e resolve "Autor N" para o nome de cada um.
 
 Os dados vêm de `ficha-dados.md` §2 e são só os públicos: nome, afiliação,
 ORCID e, do orientador, o e-mail institucional que a página do câmpus publica.
-CPF, celular e e-mail pessoal não entram aqui nem no repositório.
+CPF, celular e e-mail dos alunos não entram aqui nem no repositório: o modelo
+pede um e-mail por autor, então eles entram em tempo de geração, por um arquivo
+de contatos que fica fora do repositório (a fonte é a ficha oficial, pasta 04 do
+Drive). Sem esse arquivo o e-mail de cada aluno sai como lacuna visível, que é
+melhor que um endereço inventado.
 
-Uso: python3 identificar.py [artigo.md] [artigo-identificado.md]
+Uso: python3 identificar.py [artigo.md] [artigo-identificado.md] [--contatos arquivo]
+
+O arquivo de contatos tem uma linha `rotulo=email` por autor, com o rótulo da
+versão às cegas (`Autor 1`, `Autor 2`, `Autor 3`, `Orientador`); `#` comenta.
 """
 
 from __future__ import annotations
@@ -48,6 +55,28 @@ AVISO = """<!--
 GERADO por identificar.py a partir de artigo.md — não editar à mão: a próxima
 geração desfaz. Corrija o artigo.md, ou este script, e gere de novo.
 -->"""
+
+
+def _contatos(caminho: Path) -> dict[str, str]:
+    mapa: dict[str, str] = {}
+    for linha in caminho.read_text().splitlines():
+        linha = linha.split("#", 1)[0].strip()
+        if not linha:
+            continue
+        rotulo, _, email = linha.partition("=")
+        mapa[rotulo.strip()] = email.strip()
+    desconhecidos = set(mapa) - {rotulo for rotulo, *_ in AUTORES}
+    if desconhecidos:
+        raise SystemExit(f"rótulo que não existe na assinatura: {sorted(desconhecidos)}")
+    return mapa
+
+
+def _com_contatos(mapa: dict[str, str]) -> None:
+    global AUTORES
+    AUTORES = tuple(
+        (rotulo, nome, vinculo, orcid, mapa.get(rotulo) or email)
+        for rotulo, nome, vinculo, orcid, email in AUTORES
+    )
 
 
 def _assinatura() -> str:
@@ -91,7 +120,12 @@ def identificar(texto: str) -> str:
 
 
 if __name__ == "__main__":
-    origem = Path(sys.argv[1] if len(sys.argv) > 1 else "artigo.md")
-    destino = Path(sys.argv[2] if len(sys.argv) > 2 else "artigo-identificado.md")
+    argv = sys.argv[1:]
+    if "--contatos" in argv:
+        i = argv.index("--contatos")
+        _com_contatos(_contatos(Path(argv[i + 1])))
+        del argv[i : i + 2]
+    origem = Path(argv[0] if argv else "artigo.md")
+    destino = Path(argv[1] if len(argv) > 1 else "artigo-identificado.md")
     destino.write_text(identificar(origem.read_text()))
     print(f"{destino} escrito")

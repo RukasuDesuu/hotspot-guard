@@ -80,7 +80,6 @@ Três dos seis itens já estão fechados; os outros três dependem de material q
 | Falta | Onde se obtém |
 |---|---|
 | Evento ou revista de destino | Decisão do grupo com o orientador; define formato e padrão de referências |
-| E-mail institucional dos três alunos | Com cada um; é o que falta nas notas de rodapé da versão identificada |
 | Agradecimentos, se houver | Decisão do grupo; o modelo os deixa opcionais |
 | Conferir no IEEE Xplore a ordem dos autores de Radakovic (2025) e Souza (2024) | Comentário na lista de referências |
 
