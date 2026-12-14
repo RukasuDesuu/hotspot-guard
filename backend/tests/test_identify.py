@@ -391,21 +391,21 @@ def test_full_firmware_trial_identifies_a_slow_oil_response() -> None:
 
 
 @pytest.mark.parametrize(
-    ("k_load", "y0", "error"),
+    ("k_load", "y0"),
     [
         # 1 K off equilibrium: a small transient barely excites the time
         # constants; the fit stays inside the bounds with tau_w ~90 % off.
-        (1.0, [298.15 + 57.2 - 1.0, 21.85 - 1.0], InsufficientExcitation),
-        # Near zero load, SciPy may hit a thermal bound before checking cond.
-        (1e-6, [320.0, 9.0], InvalidFit),
+        (1.0, [298.15 + 57.2 - 1.0, 21.85 - 1.0]),
+        # Near zero load the refusal is still the conditioning one, on both legs
+        # of the CI matrix (#88): accepting any InvalidFit here would let a
+        # bound hit pass as "under-excited", which is not what this case claims.
+        (1e-6, [320.0, 9.0]),
         # At K = 0 it does not depend on it at all: the column is zero.
-        (0.0, [320.0, 9.0], InsufficientExcitation),
+        (0.0, [320.0, 9.0]),
     ],
 )
-def test_under_excited_window_is_refused(
-    k_load: float, y0: list[float], error: type[InvalidFit]
-) -> None:
-    with pytest.raises(error):
+def test_under_excited_window_is_refused(k_load: float, y0: list[float]) -> None:
+    with pytest.raises(InsufficientExcitation, match=r"cond\(J\^T J\)"):
         fit(constant_load_window(k_load, np.array(y0)))
 
 
