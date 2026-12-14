@@ -17,8 +17,12 @@ seções e a numeração do modelo. A conversão para o `.docx` é o último pas
 estiver fechado:
 
 ```bash
-pandoc docs/artigo/artigo.md -o artigo.docx --reference-doc=Modelo_Artigo_Tecnico-Cientifico_IFSP-SJC.docx
+pandoc -f markdown-implicit_figures docs/artigo/artigo.md -o artigo.docx \
+  --reference-doc=Modelo_Artigo_Tecnico-Cientifico_IFSP-SJC.docx
 ```
+
+O `-f markdown-implicit_figures` não é enfeite: sem ele o pandoc repete o texto alternativo de cada
+imagem como uma segunda legenda, abaixo da figura, ao lado da legenda que o `.md` já escreve.
 
 A `--reference-doc` leva os estilos do modelo para a saída. Ainda assim, confira à mão no Word o
 que o pandoc não garante: numeração das equações, legendas, notas de rodapé dos autores e a
@@ -54,6 +58,34 @@ Distribuição de páginas sugerida pelo modelo, sobre o total de 15 a 25:
 
 **O edital do evento ou da revista de destino vence estas regras.** O modelo diz isso
 explicitamente, porque as regras mudam a cada edição.
+
+## Figuras
+
+| Figura | Arquivo | Origem |
+|---|---|---|
+| 1 – Diagrama de blocos | `figuras/figura-1-diagrama-blocos.png` | desenhada por `figuras/figura-1-diagrama-blocos.py` |
+| 2 – Atraso de detecção | `../validation/metrics-5-3/detection-delay.png` | saída da medição da tarefa 5.3 |
+| 3 – Curvas ROC | `../validation/metrics-5-3/roc.png` | saída da medição da tarefa 5.3 |
+
+As três saem em 300 dpi, que é o mínimo do modelo, e são também os arquivos que vão soltos para a
+pasta `02 - Fotos e figuras de alta resolução` do entregável.
+
+A Figura 1 é gerada por script, e não desenhada à mão, porque cada caixa dela nomeia um módulo do
+repositório: quando um módulo muda, o diff do script mostra o que a figura passou a afirmar.
+Regerar:
+
+```bash
+cd docs/artigo/figuras && python3 figura-1-diagrama-blocos.py figura-1-diagrama-blocos.png
+```
+
+As Figuras 2 e 3 não são copiadas para cá de propósito: elas são a saída direta de
+`suite/run_suite.py --metrics-dir`, e uma cópia viraria uma segunda verdade na primeira vez que a
+medição for refeita. O `.md` as referencia pelo caminho de `docs/validation/`. Por virem da
+ferramenta de medição, os eixos delas trazem ponto decimal e um título embutido; a legenda abaixo
+de cada uma, no artigo, é que carrega o número e o título em português.
+
+A largura de cada figura é fixada no próprio `.md` (`{width=...}`), porque sem isso o pandoc as
+insere no tamanho nativo e o artigo estoura o limite de 25 páginas.
 
 ## Dados dos autores
 
