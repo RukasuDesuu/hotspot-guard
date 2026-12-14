@@ -72,13 +72,24 @@ A contagem ao lado de cada linha é o que tem de caber. -->
 <!-- 2 a 3 páginas, em funil: contexto → problema → justificativa → proposta e organização.
 Toda afirmação que não é nossa precisa de citação. Evitar primeira pessoa. -->
 
-[ Contexto: papel do transformador de potência no sistema elétrico, custo e tempo de reposição de
-uma unidade de média potência, e o peso da degradação térmica da isolação entre as causas de falha.
-Precisa de dado com fonte — relatório de concessionária, CIGRÉ ou IEEE. ]
+O transformador de potência é o equipamento que liga os níveis de tensão do sistema elétrico, e a
+sua indisponibilidade raramente é breve. Uma unidade de grande porte é projetada e fabricada sob
+encomenda, e os prazos de entrega desse tipo de equipamento chegaram, em 2024, a valores entre 80 e
+210 semanas (NIAC, 2024). Levantamentos internacionais de confiabilidade calculam taxas de falha de
+transformadores sobre populações de milhares de unidades e classificam as falhas por local, causa,
+modo e efeito (CIGRE, 2015). Com uma reposição que leva anos, detectar a degradação antes da falha
+vale mais que reagir a ela.
 
-[ Problema: a proteção elétrica atua sobre a falta já estabelecida, e o monitoramento térmico por
-limiar fixo dispara quando a perda de vida já ocorreu. Entre os dois não há observação do
-*desvio de comportamento*, que é o que antecede a falha. ]
+A degradação que antecede a falha é, em grande parte, térmica: a isolação celulósica envelhece a uma
+taxa que cresce exponencialmente com a temperatura do ponto mais quente do enrolamento (IEC, 2018),
+e uma refrigeração deficiente, um radiador obstruído ou um óleo envelhecido elevam essa temperatura
+por semanas sem produzir nenhum evento elétrico. A proteção elétrica atua sobre a falta já
+estabelecida, e o monitoramento térmico por limiar fixo de temperatura só dispara quando a
+temperatura já passou do admissível, isto é, quando a vida da isolação já foi consumida. Os métodos
+de monitoramento em linha existem justamente para dar informação contínua sobre a condição da
+unidade e permitir a detecção de falhas incipientes, mas a interpretação dos dados medidos continua
+sendo o ponto difícil (JIN et al., 2022). Entre a proteção e o limiar fixo não há observação do
+*desvio de comportamento*, que é o que antecede a falha.
 
 A norma IEC 60076-7 fornece um modelo térmico de duas constantes de tempo que prevê a temperatura do
 óleo de topo e do ponto mais quente do enrolamento a partir da carga e da temperatura ambiente
@@ -87,9 +98,17 @@ temperatura medida e a prevista — o resíduo — carrega a informação de fal
 queimado aumenta a constante de tempo do óleo, um radiador obstruído aumenta a elevação nominal, e
 um sensor em deriva produz um viés constante que o modelo não acompanha.
 
-[ Justificativa: por que agora, e por que em simulação. A planta simulada permite injetar falhas que
-não se pode provocar em uma unidade em serviço, e permite medir o tempo de detecção contra um
-instante de injeção conhecido, que em campo não existe. ]
+Comparar o comportamento medido com o previsto por um modelo e decidir sobre o resíduo é a ideia da
+detecção de falhas baseada em modelo (ISERMANN, 2006), e o gêmeo digital — uma réplica virtual que
+acompanha o ativo físico em tempo real a partir dos seus dados (TAO et al., 2019) — é a forma atual
+de organizá-la, com aplicações já levantadas no monitoramento de condição de transformadores, redes e
+subestações (MANSOUR et al., 2023). A dificuldade prática é dupla. Os parâmetros do modelo de uma unidade específica
+não são os valores típicos da norma e precisam ser identificados, com incerteza; e o resíduo de uma
+unidade sadia nunca é zero, de modo que o limiar sobre ele tem de ser calibrado contra a taxa de
+falso alarme que a operação tolera, e não escolhido. Este trabalho trata as duas em simulação, por
+um motivo metodológico: só uma planta simulada permite injetar falhas que não se provocam em uma
+unidade em serviço, repetir cada ensaio sobre dezenas de realizações de ruído e medir o tempo de
+detecção contra um instante de injeção conhecido, que em campo não existe.
 
 Neste contexto, este trabalho apresenta o projeto, a implementação e a validação de um gêmeo digital
 de transformador ONAN/ONAF com identificação paramétrica, propagação de incerteza e detecção de falhas
@@ -163,8 +182,13 @@ fator de cerca de 3,7 na vida consumida.
 
 ## 3.3 Identificação de parâmetros e condicionamento
 
-[ Mínimos quadrados não lineares, região de confiança, matriz de covariância a partir do jacobiano
-no ótimo e intervalo de confiança marginal. Citar uma referência de estimação de parâmetros. ]
+Os parâmetros são estimados por mínimos quadrados não lineares, minimizando a soma dos quadrados
+dos resíduos entre a trajetória medida e a simulada. Com limites físicos sobre cada parâmetro, o
+problema é resolvido por um método de região de confiança refletiva, que mantém as iterações
+dentro dos limites (BRANCH; COLEMAN; LI, 1999). No ótimo, a linearização do modelo em torno da
+estimativa dá a matriz de covariância dos parâmetros como s²(JᵀJ)⁻¹, em que J é o jacobiano dos
+resíduos em relação aos parâmetros e s² a variância residual, e dela saem os intervalos de
+confiança marginais pela distribuição t de Student (SEBER; WILD, 2003).
 
 O número de condicionamento de JᵀJ mede a identificabilidade conjunta dos parâmetros a partir do
 ensaio: um valor alto indica que combinações de parâmetros produzem trajetórias quase idênticas, e
@@ -174,12 +198,12 @@ que os intervalos individuais, embora estreitos, não se sustentam em conjunto.
 
 Quatro intervalos marginais de 95 % não garantem cobertura conjunta de 95 %. A correção de
 Bonferroni divide o nível por parâmetro pelo número de parâmetros da família, controlando o erro da
-família sem exigir independência entre as estimativas (NIST, [ano]).
+família sem exigir independência entre as estimativas (NIST/SEMATECH, 2012).
 
 ## 3.5 Detecção sequencial por CUSUM
 
 O CUSUM bilateral de Page acumula o desvio padronizado do resíduo em relação a uma folga k e dispara
-quando o acumulado cruza um limiar h (PAGE, 1954). Comparado a um teste amostra a amostra, ele
+quando o acumulado cruza um limiar h (PAGE, 1954; MONTGOMERY, 2020). Comparado a um teste amostra a amostra, ele
 detecta desvios pequenos e sustentados — exatamente o regime de uma falha incipiente — ao custo de
 um atraso que cresce quando o desvio diminui.
 
@@ -187,10 +211,28 @@ um atraso que cresce quando o desvio diminui.
 
 ## 3.6 Trabalhos relacionados
 
-[ 3 a 5 trabalhos: monitoramento térmico de transformadores, gêmeos digitais em ativos elétricos e
-detecção por resíduo de modelo. Para cada um, o que fez e a limitação que este trabalho ataca —
-tipicamente: usam limiar fixo, não propagam a incerteza da identificação, ou não medem tempo de
-detecção contra um instante de injeção conhecido. ]
+Susa, Lehtonen e Nordman (2005) propuseram modelos dinâmicos de óleo de topo e de ponto quente
+construídos a partir do ensaio de aquecimento, com a variação da viscosidade do óleo e das perdas
+com a temperatura, e os validaram contra medição por fibra óptica em unidades de 250 MVA a
+605 MVA; é um trabalho de modelagem, sem detecção de falhas. Wang et al. (2021) detectaram o mau
+funcionamento incipiente de ventiladores de transformadores ONAF acompanhando o expoente do óleo,
+estimado a partir da temperatura de óleo de topo já registrada pelas concessionárias, o que dispensa
+sensores novos. Doolgindachbaporn et al. (2022) modelaram o comportamento térmico com redes neurais
+autorregressivas e máquinas de vetores de suporte, treinadas com o histórico de nove unidades de
+180 MVA a 1 000 MVA, e com elas identificaram uma anomalia térmica em medição de campo. Na linha do
+gêmeo digital, Novkovic et al. (2023) e Radakovic et al. (2025) calcularam a distribuição de
+temperatura da parte ativa em tempo real por uma rede termo-hidráulica detalhada, enraizada na
+física e nos dados construtivos da unidade, e Souza et al. (2024) revisaram os modelos térmicos
+baseados em inteligência artificial, com ênfase nos de caixa cinza e adaptativos, e o seu papel nos
+gêmeos digitais de transformadores.
+
+O que este trabalho faz de diferente está em três pontos. A incerteza da identificação é propagada
+até o resíduo, que entra no detector normalizado por ela, em vez de comparado a um limiar em
+kelvin. O limiar do detector sequencial é calibrado contra uma taxa de falso alarme medida, e não
+escolhido. E o tempo de detecção é medido contra um instante de injeção conhecido, em um conjunto
+de falhas repetido sobre dezenas de realizações de ruído, com o controle sem falha avaliado da
+mesma forma — o que permite reportar não só que uma falha é detectada, mas em quanto tempo e a que
+custo em alarmes falsos.
 
 # 4 Materiais e Métodos
 
@@ -793,8 +835,16 @@ assistência de IA. Preencher a ferramenta e a finalidade com o que de fato foi 
 dos últimos 10 anos. Normas e datasheets contam. Completar os campos entre colchetes. A norma de
 formatação em si não entra na lista: só entra referência citada no corpo do texto. -->
 
-INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-7:** power transformers — part 7: loading
-guide for mineral-oil-immersed power transformers. 2. ed. Genebra: IEC, 2018.
+BRANCH, M. A.; COLEMAN, T. F.; LI, Y. A subspace, interior, and conjugate gradient method for
+large-scale bound-constrained minimization problems. **SIAM Journal on Scientific Computing**, v. 21,
+n. 1, p. 1-23, 1999. DOI: 10.1137/S1064827595289108.
+
+CIGRE. **Transformer reliability survey**. Paris: CIGRE, 2015. (Technical Brochure, 642). Working
+Group A2.37.
+
+DOOLGINDACHBAPORN, A.; CALLENDER, G.; LEWIN, P. L.; SIMONSON, E.; WILSON, G. Data driven
+transformer thermal model for condition monitoring. **IEEE Transactions on Power Delivery**, v. 37,
+n. 4, p. 3133-3141, 2022. DOI: 10.1109/TPWRD.2021.3123957.
 
 INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-1:** power transformers — part 1: general.
 3. ed. Genebra: IEC, 2011.
@@ -802,14 +852,58 @@ INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-1:** power transformers �
 INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-2:** power transformers — part 2:
 temperature rise for liquid-immersed transformers. 3. ed. Genebra: IEC, 2011.
 
+INTERNATIONAL ELECTROTECHNICAL COMMISSION. **IEC 60076-7:** power transformers — part 7: loading
+guide for mineral-oil-immersed power transformers. 2. ed. Genebra: IEC, 2018.
+
+ISERMANN, R. **Fault-diagnosis systems:** an introduction from fault detection to fault tolerance.
+Berlin: Springer, 2006. DOI: 10.1007/3-540-30368-5.
+
+JIN, L.; KIM, D.; ABU-SIADA, A.; KUMAR, S. Oil-immersed power transformer condition monitoring
+methodologies: a review. **Energies**, v. 15, n. 9, 3379, 2022. DOI: 10.3390/en15093379.
+
+MANSOUR, D.-E. A. et al. Applications of IoT and digital twin in electrical power systems: a
+comprehensive survey. **IET Generation, Transmission & Distribution**, v. 17, n. 20, p. 4457-4479,
+2023. DOI: 10.1049/gtd2.12940.
+
+MONTGOMERY, D. C. **Introduction to statistical quality control**. 8. ed. Hoboken: Wiley, 2020.
+
+NIAC — NATIONAL INFRASTRUCTURE ADVISORY COUNCIL. **Addressing the critical shortage of power
+transformers to ensure reliability of the U.S. grid**. Washington, DC: NIAC, 2024.
+
+NIST/SEMATECH. Bonferroni method. *In*: **NIST/SEMATECH e-Handbook of statistical methods**.
+Gaithersburg: NIST, 2012. Seção 7.4.7.3. Disponível em:
+https://itl.nist.gov/div898/handbook/prc/section4/prc473.htm. Acesso em: 14 dez. 2026.
+
+NOVKOVIC, M.; RADAKOVIC, Z.; TORRIANO, F.; PICHER, P. Proof of the concept of detailed dynamic
+thermal-hydraulic network model of liquid immersed power transformers. **Energies**, v. 16, n. 9,
+3808, 2023. DOI: 10.3390/en16093808.
+
 PAGE, E. S. Continuous inspection schemes. **Biometrika**, v. 41, n. 1-2, p. 100-115, 1954.
 DOI: 10.1093/biomet/41.1-2.100.
+
+RADAKOVIC, Z.; PICHER, P.; NOVKOVIC, M.; TORRIANO, F. Dynamic thermal digital twin of
+liquid-immersed power transformer. **IEEE Access**, v. 13, p. 153308-153319, 2025.
+DOI: 10.1109/ACCESS.2025.3604720.
+
+SEBER, G. A. F.; WILD, C. J. **Nonlinear regression**. Hoboken: Wiley-Interscience, 2003.
+
+SOUZA, J. P. C.; PICHER, P.; ZINFLOU, A.; FOFANA, I.; BEHESHTI ASL, M. A comprehensive review on
+artificial intelligence-based applications for transformer thermal modeling: background and
+perspectives. **IEEE Access**, v. 12, p. 152310-152329, 2024. DOI: 10.1109/ACCESS.2024.3480789.
+
+SUSA, D.; LEHTONEN, M.; NORDMAN, H. Dynamic thermal modelling of power transformers. **IEEE
+Transactions on Power Delivery**, v. 20, n. 1, p. 197-204, 2005. DOI: 10.1109/TPWRD.2004.835255.
+
+TAO, F.; ZHANG, H.; LIU, A.; NEE, A. Y. C. Digital twin in industry: state-of-the-art. **IEEE
+Transactions on Industrial Informatics**, v. 15, n. 4, p. 2405-2415, 2019.
+DOI: 10.1109/TII.2018.2873186.
 
 VIRTANEN, P. et al. SciPy 1.0: fundamental algorithms for scientific computing in Python.
 **Nature Methods**, v. 17, n. 3, p. 261-272, 2020. DOI: 10.1038/s41592-019-0686-2.
 
-[ + 7 referências: um livro de estimação de parâmetros ou identificação de sistemas, que é o que
-§3.3 pede entre colchetes; um livro de detecção de falhas baseada em modelo, para §3.4; um livro ou
-norma de manutenção de transformadores; três artigos de periódico dos últimos 10 anos sobre gêmeo
-digital, monitoramento térmico ou detecção por resíduo em ativos elétricos; e o guia de controle
-estatístico de processo ou o verbete do NIST usado na Seção 3.4. ]
+WANG, L.; ZUO, W.; YANG, Z.-X.; ZHANG, J.; CAI, Z. A method for fans' potential malfunction detection
+of ONAF transformer using top-oil temperature monitoring. **IEEE Access**, v. 9, p. 129881-129889,
+2021. DOI: 10.1109/ACCESS.2021.3114301.
+<!-- Conferir no IEEE Xplore antes da submissão: a ordem dos autores de RADAKOVIC et al. (2025) veio
+     de uma citação de terceiros, e a de SOUZA et al. (2024) do DOAJ. A data 2012 do e-Handbook do
+     NIST é a da última revisão usual; conferir no rodapé da página. -->
